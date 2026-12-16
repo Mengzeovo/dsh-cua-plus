@@ -4,10 +4,12 @@ import assert from 'node:assert/strict'
 import { startListFixture } from '../fixtures/web/server.mjs'
 import { openFixtureWindow } from '../harness/fixture-window.mjs'
 import { connectCua } from '../harness/dsh-mcp.mjs'
+import { skipIfLocked } from '../harness/desktop.mjs'
 import { record } from '../harness/results.mjs'
 
+const skip = skipIfLocked()
 let cua
-before(async () => { cua = await connectCua({ allowApps: [/edge/i] }) })
+before(async () => { if (!skip) cua = await connectCua({ allowApps: [/edge/i] }) })
 after(async () => { await cua?.close() })
 
 /** 先用默认参数读树；目标不在树里时，把元素上限提到 Windows 允许的最大值 10000 再读。按下目标后输出各段耗时。 */
@@ -30,7 +32,7 @@ function findAndPress(target) {
 }
 
 for (const items of [100, 1000, 3000]) {
-  describe(`${items} 行列表`, () => {
+  describe(`${items} 行列表`, { skip }, () => {
     let fixture, browser, firstContent
     before(async () => {
       ;({ fixture, browser, firstContent } = await openFixtureWindow(cua, () => startListFixture({ items }), { role: 'Button', automationId: 'item-1' }))

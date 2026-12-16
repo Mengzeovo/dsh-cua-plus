@@ -21,12 +21,14 @@ function killByProfile(profile) {
  *   不开时 Chromium 要等被读树后才开启网页无障碍，偶尔 30 秒都不出现页面内容，基线数字会被这种抖动淹没；
  *   这个开启过程单独用例测量。
  */
-export async function openAppWindow(url, { browser = process.env.DSH_CUA_BROWSER ?? 'edge', width = 900, height = 1000, forceAccessibility = true, position } = {}) {
+export async function openAppWindow(url, { browser = process.env.DSH_CUA_BROWSER ?? 'edge', width = 900, height = 1000, forceAccessibility = true, position, noBackgrounding = false } = {}) {
   mkdirSync(tmp, { recursive: true })
   const profile = await mkdtemp(join(tmp, `${browser}-`))
   const child = spawn(browserPath(browser), [
     `--user-data-dir=${profile}`, '--no-first-run', '--no-default-browser-check', '--disable-extensions', '--disable-sync',
-    `--window-size=${width},${height}`, ...(position ? [`--window-position=${position.x},${position.y}`] : []), ...(forceAccessibility ? ['--force-renderer-accessibility'] : []), `--app=${url}`,
+    `--window-size=${width},${height}`, ...(position ? [`--window-position=${position.x},${position.y}`] : []), ...(forceAccessibility ? ['--force-renderer-accessibility'] : []),
+    ...(noBackgrounding ? ['--disable-backgrounding-occluded-windows', '--disable-renderer-backgrounding', '--disable-background-timer-throttling'] : []),
+    `--app=${url}`,
   ], { stdio: 'ignore' })
   return {
     browser,

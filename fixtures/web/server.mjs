@@ -43,6 +43,27 @@ document.addEventListener('click', e => {
     `<body><h1>${title}</h1><ul>${rows}</ul><script>${script}</script></body></html>`
 }
 
+function dynamicHtml(title, delayMs) {
+  const script = reporter + `
+let round = 0;
+const slot = document.getElementById('slot');
+document.getElementById('start').addEventListener('click', () => {
+  const r = ++round;
+  slot.replaceChildren();
+  setTimeout(() => {
+    const b = document.createElement('button');
+    b.id = 'confirm';
+    b.textContent = '确认';
+    b.addEventListener('click', () => send('clicked-' + r, String(performance.now()), 'click'));
+    slot.append(b);
+    send('shown-' + r, String(performance.now()), 'timer');
+  }, ${delayMs});
+});
+`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head>` +
+    `<body><h1>${title}</h1><button id="start">开始</button><div id="slot"></div><script>${script}</script></body></html>`
+}
+
 /**
  * 起一个本地页面服务：GET 页面，POST /event 记录页面上报的 { field, value, via, t }。
  * state 保存每个 field 的最新值，events 保存全部上报，作为判断对错的真值。
@@ -76,6 +97,12 @@ async function servePage(path, title, html) {
     title,
     state,
     events,
+    /** 等某个字段出现（任意值）；超时返回 undefined。 */
+    async waitForField(field, timeoutMs = 5000) {
+      const until = Date.now() + timeoutMs
+      while (state[field] === undefined && Date.now() < until) await delay(25)
+      return state[field]
+    },
     /** 等某个字段变成期望值；超时返回当时的值。 */
     async waitFor(field, value, timeoutMs = 5000) {
       const until = Date.now() + timeoutMs
@@ -92,6 +119,12 @@ const suffix = () => randomBytes(3).toString('hex')
 export async function startFormFixture({ fields = 50 } = {}) {
   const title = `dsh-cua form ${fields} ${suffix()}`
   return servePage('/form', title, formHtml(title, fields))
+}
+
+/** 动态按钮靶子：每次按下“开始”（id=start），延迟 delayMs 后插入“确认”（id=confirm）；上报 shown-轮次、clicked-轮次（页面时钟毫秒）。 */
+export async function startDynamicFixture({ delayMs = 1000 } = {}) {
+  const title = `dsh-cua dynamic ${delayMs} ${suffix()}`
+  return servePage('/dynamic', title, dynamicHtml(title, delayMs))
 }
 
 /** 长列表靶子：items 个按钮，id 为 item-1…；按下时上报 field=pressed。 */

@@ -3,6 +3,7 @@
 // 这里等 10 秒还没内容就关掉重开一次，并把这件事记进结果，不让它淹没后面的耗时数字。
 import { openAppWindow } from './browser.mjs'
 import { selectWindow } from './programs.mjs'
+import { externalFind } from './uia-external.mjs'
 
 /**
  * @param {object} cua connectCua 返回的连接
@@ -21,9 +22,15 @@ export async function openFixtureWindow(cua, start, probe) {
         'inspect(JSON.stringify({ reads: r.reads, ms: Math.round(r.ms) }));',
       ].join('\n'), 'Wait for page content')
       attempts.push(JSON.parse(out.text.split('\n').find(l => l.startsWith('{'))))
-      return { fixture, browser, firstContent: { ...attempts.at(-1), relaunched: attempt > 1, failedAttempts: attempt - 1 } }
+      return { fixture, browser, firstContent: { ...attempts.at(-1), relaunched: attempt > 1, failedAttempts: attempts.slice(0, -1) } }
     } catch (e) {
-      attempts.push({ error: String(e.message).slice(0, 300) })
+      // 用另一个 UIA 客户端看同一个窗口，积累“是 Chromium 没给内容，还是 DSH 这一侧没读到”的证据。
+      let external
+      try {
+        const hwnd = JSON.parse((await cua.run('inspect(JSON.stringify(fx.info.windowId))', 'Window id')).text.split('\n')[0])
+        if (probe.automationId) external = externalFind(hwnd, probe.automationId)
+      } catch {}
+      attempts.push({ error: String(e.message).slice(0, 300), external })
       await browser.close().catch(() => {})
       if (attempt === 2) { await fixture.close().catch(() => {}); throw e }
     }

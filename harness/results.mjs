@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process'
 import os from 'node:os'
 import { join } from 'node:path'
 import { dshCli, dshExe, root } from './paths.mjs'
+import { desktopState } from './desktop.mjs'
 
 let version
 /** 被测 DSH 的版本，只查一次。 */
@@ -33,7 +34,7 @@ export async function record(caseId, data) {
   const file = join(dir, `${at.replace(/[:.]/g, '-')}-${caseId}.json`)
   const cpu = os.cpus()
   writeFileSync(file, JSON.stringify({
-    caseId, at, dsh: dshVersion(), node: process.version,
+    caseId, at, dsh: dshVersion(), node: process.version, desktop: desktopState(),
     host: { platform: process.platform, release: os.release(), cpu: cpu[0]?.model, cores: cpu.length },
     ...data,
   }, null, 2))

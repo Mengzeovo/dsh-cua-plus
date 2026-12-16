@@ -23,18 +23,20 @@ export function selectWindow({ app, title, timeoutMs = 20_000 }) {
     '}',
     'if (!found) throw new Error(`找不到靶子窗口：${TITLE}`);',
     // 一行控件的格式：- [元素ID] 角色 若干标记 "名称" = "值" automationId="…" patterns=[…]
+    // showDiff 的变化通知把“- ”换成事件名，例如：ChildAdded [元素ID] Button "确认" automationId="confirm" …
     'found.findControl = (tree, want) => {',
     '  const hits = [];',
     '  for (const line of tree.split("\\n")) {',
-    '    const m = /^\\s*- \\[([^\\]]+)\\] (\\w+)(.*)$/.exec(line); if (!m) continue;',
+    '    const m = /^\\s*(?:- |[A-Za-z]+ )\\[([^\\]]+)\\] (\\w+)(.*)$/.exec(line); if (!m) continue;',
     '    const [, id, role, rest] = m;',
     '    if (want.role && role !== want.role) continue;',
     '    if (want.automationId && !rest.includes(`automationId=${JSON.stringify(want.automationId)}`)) continue;',
     '    if (want.name && !rest.split(" = ")[0].includes(` ${JSON.stringify(want.name)}`)) continue;',
     '    hits.push(id);',
     '  }',
-    '  if (hits.length !== 1) throw new Error(`控件 ${JSON.stringify(want)} 匹配到 ${hits.length} 个`);',
-    '  return hits[0];',
+    '  const unique = [...new Set(hits)];',
+    '  if (unique.length !== 1) throw new Error(`控件 ${JSON.stringify(want)} 匹配到 ${unique.length} 个`);',
+    '  return unique[0];',
     '};',
     // Chromium 首次被读时页面内容可能还没进控件树：反复读树直到目标出现，并记下读了几次、花了多久。
     'found.waitControl = async (want, { timeoutMs = 5000, intervalMs = 200 } = {}) => {',
@@ -56,5 +58,48 @@ export function selectWindow({ app, title, timeoutMs = 20_000 }) {
     '};',
     'globalThis.fx = found;',
     'inspect(JSON.stringify(found.info));',
+  ].join('\n')
+}
+/**
+ * 生成一段程序：按下 start 按钮，然后反复读树，直到新的 target 按钮出现就按下它。
+ * strategy = 'full'：每次读整棵树。
+ * strategy = 'diff'：一直用 showDiff 只取变化通知；第一次在这个窗口上用时先普通读一次、再 showDiff 读一次（返回整棵树）拿到 start 的 ID，之后沿用。
+ *   不要每轮在普通读和 showDiff 之间来回切换：实测切换时约 1/8 的轮次通知一直为空，连普通读都看不到新按钮（树停在旧状态）。
+ * 上一轮留下的 target 会在按下 start 后被移除；跳过它的 ID 和 ChildRemoved 通知，避免把它当成新按钮。
+ * 输出 { reads, readMs[], invokeMs, loopMs }。
+ */
+export function waitAndPress({ start, target, strategy = 'full', timeoutMs = 15_000 }) {
+  return [
+    `const OPTS = ${strategy === 'diff' ? '{ showDiff: true }' : 'undefined'};`,
+    `const START = { role: 'Button', automationId: ${JSON.stringify(start)} };`,
+    `const TARGET_RE = new RegExp(${JSON.stringify(`automationId="${target}"`)});`,
+    'const newTargets = (text, skip) => text.split("\\n").filter(l => TARGET_RE.test(l) && / Button /.test(l) && !/^\\s*ChildRemoved /.test(l))',
+    '  .map(l => /\\[([^\\]]+)\\]/.exec(l)?.[1]).filter(id => id && id !== skip);',
+    'let startId, oldId;',
+    'if (OPTS) {',
+    '  if (!fx.diffStartId) {',
+    '    await fx.win.getAccessibilityTree();',
+    '    const base = await fx.win.getAccessibilityTree(OPTS);',
+    '    fx.diffStartId = fx.findControl(base, START);',
+    '    fx.lastTargetId = newTargets(base)[0];',
+    '  }',
+    '  startId = fx.diffStartId; oldId = fx.lastTargetId;',
+    '} else {',
+    '  const base = await fx.win.getAccessibilityTree();',
+    '  startId = fx.findControl(base, START); oldId = newTargets(base)[0];',
+    '}',
+    'await fx.win.invoke(startId);',
+    'const t0 = performance.now(); const readMs = []; let id, tree = "";',
+    'while (!id) {',
+    `  if (performance.now() - t0 > ${timeoutMs}) {`,
+    '    const lines = tree.split("\\n");',
+    "    throw new Error('等待按钮出现超时 | 读了 ' + readMs.length + ' 次，最后一次 ' + lines.length + ' 行：' + lines.slice(0, 4).map(l => l.trim().slice(0, 120)).join(' / '));",
+    '  }',
+    '  const t = performance.now(); tree = await fx.win.getAccessibilityTree(OPTS); readMs.push(Math.round(performance.now() - t));',
+    '  id = newTargets(tree, oldId)[0];',
+    '}',
+    'fx.lastTargetId = id;',
+    'const ti = performance.now(); await fx.win.invoke(id); const invokeMs = Math.round(performance.now() - ti);',
+    'inspect(JSON.stringify({ reads: readMs.length, readMs, invokeMs, loopMs: Math.round(performance.now() - t0) }));',
   ].join('\n')
 }

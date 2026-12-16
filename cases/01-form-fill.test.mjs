@@ -6,10 +6,12 @@ import assert from 'node:assert/strict'
 import { startFormFixture } from '../fixtures/web/server.mjs'
 import { openFixtureWindow } from '../harness/fixture-window.mjs'
 import { connectCua } from '../harness/dsh-mcp.mjs'
+import { skipIfLocked } from '../harness/desktop.mjs'
 import { record, stats } from '../harness/results.mjs'
 
+const skip = skipIfLocked()
 let cua
-before(async () => { cua = await connectCua({ allowApps: [/edge/i] }) })
+before(async () => { if (!skip) cua = await connectCua({ allowApps: [/edge/i] }) })
 after(async () => { await cua?.close() })
 
 /** 为一组测试准备一个新的表单页面，并让 cua 选中它的窗口。 */
@@ -57,7 +59,7 @@ function fillProgram(n, method) {
   ].join('\n')
 }
 
-describe('1 个字段', () => {
+describe('1 个字段', { skip }, () => {
   const ctx = useForm(1)
   test('setValue 填一个字段后，网页收到这个值', async () => {
     await cua.run("const { id } = await fx.waitControl({ role: 'Edit', automationId: 'field-1' }); await fx.win.setValue(id, 'hello');", 'Fill one field')
@@ -66,7 +68,7 @@ describe('1 个字段', () => {
 })
 
 for (const method of ['setValue', 'typeText']) {
-  describe(`50 个字段 · ${method}`, () => {
+  describe(`50 个字段 · ${method}`, { skip }, () => {
     const ctx = useForm(50)
     test(`${method} 填 50 个字段：全部到达，并记录每个操作的耗时`, async () => {
       const expected = values(50)
