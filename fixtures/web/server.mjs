@@ -64,6 +64,27 @@ document.getElementById('start').addEventListener('click', () => {
     `<body><h1>${title}</h1><button id="start">开始</button><div id="slot"></div><script>${script}</script></body></html>`
 }
 
+function controlsHtml(title) {
+  const script = reporter + `
+let clicks = 0;
+const t = document.getElementById('text1');
+t.addEventListener('input', () => send('text1', t.value, 'input'));
+document.getElementById('button1').addEventListener('click', () => send('button1', String(++clicks), 'click'));
+const c = document.getElementById('check1');
+c.addEventListener('change', () => send('check1', String(c.checked), 'change'));
+const s = document.getElementById('combo1');
+s.addEventListener('change', () => send('combo1', s.value, 'change'));
+let last = '';
+setInterval(() => { if (t.value !== last) { last = t.value; send('text1', t.value, 'poll'); } }, 100);
+`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head><body><h1>${title}</h1>` +
+    '<p><input id="text1" aria-label="文本 1" autocomplete="off"></p>' +
+    '<p><button id="button1">确定</button></p>' +
+    '<p><label><input type="checkbox" id="check1"> 选项</label></p>' +
+    '<p><select id="combo1" aria-label="下拉 1"><option value="甲">甲</option><option value="乙">乙</option><option value="丙">丙</option></select></p>' +
+    `<script>${script}</script></body></html>`
+}
+
 /**
  * 起一个本地页面服务：GET 页面，POST /event 记录页面上报的 { field, value, via, t }。
  * state 保存每个 field 的最新值，events 保存全部上报，作为判断对错的真值。
@@ -125,6 +146,12 @@ export async function startFormFixture({ fields = 50 } = {}) {
 export async function startDynamicFixture({ delayMs = 1000 } = {}) {
   const title = `dsh-cua dynamic ${delayMs} ${suffix()}`
   return servePage('/dynamic', title, dynamicHtml(title, delayMs))
+}
+
+/** 控件靶子：文本框 text1、按钮 button1、复选框 check1、下拉框 combo1，和原生靶子是同一组控件。 */
+export async function startControlsFixture() {
+  const title = `dsh-cua controls ${suffix()}`
+  return servePage('/controls', title, controlsHtml(title))
 }
 
 /** 长列表靶子：items 个按钮，id 为 item-1…；按下时上报 field=pressed。 */

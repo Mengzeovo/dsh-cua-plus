@@ -8,15 +8,17 @@ import { externalFind } from './uia-external.mjs'
 /**
  * @param {object} cua connectCua 返回的连接
  * @param {() => Promise<object>} start 启动靶子的函数，返回 servePage 的结果
- * @param {{ role: string, automationId: string }} probe 用来判断页面内容已进树的控件
+ * @param {{ role?: string, automationId: string }} probe 用来判断窗口内容已进树的控件
+ * @param {{ app?: RegExp }} options app：按应用 ID 选窗口，默认是 Edge 应用窗口
+ * 原生靶子（没有 url）本身就是窗口，不打开浏览器，也不重开。
  */
-export async function openFixtureWindow(cua, start, probe) {
+export async function openFixtureWindow(cua, start, probe, { app = /127\.0\.0\.1_/ } = {}) {
   const fixture = await start()
   const attempts = []
   for (let attempt = 1; attempt <= 2; attempt++) {
-    const browser = await openAppWindow(fixture.url)
+    const browser = fixture.url ? await openAppWindow(fixture.url) : null
     try {
-      await cua.run(selectWindow({ app: /127\.0\.0\.1_/, title: fixture.title }), 'Select the fixture window')
+      await cua.run(selectWindow({ app, title: fixture.title }), 'Select the fixture window')
       const out = await cua.run([
         `const r = await fx.waitControl(${JSON.stringify(probe)}, { timeoutMs: ${attempt === 1 ? 10_000 : 20_000} });`,
         'inspect(JSON.stringify({ reads: r.reads, ms: Math.round(r.ms) }));',
@@ -31,8 +33,8 @@ export async function openFixtureWindow(cua, start, probe) {
         if (probe.automationId) external = externalFind(hwnd, probe.automationId)
       } catch {}
       attempts.push({ error: String(e.message).slice(0, 300), external })
-      await browser.close().catch(() => {})
-      if (attempt === 2) { await fixture.close().catch(() => {}); throw e }
+      await browser?.close().catch(() => {})
+      if (attempt === 2 || !browser) { await fixture.close().catch(() => {}); throw e }
     }
   }
 }
