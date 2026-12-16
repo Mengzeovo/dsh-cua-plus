@@ -1,0 +1,10 @@
+{
+  "name": "dsh-cua",
+  "private": true,
+  "type": "module",
+  "description": "Representative cases and measurements for DSH Computer Use (object-interface layer first)",
+  "engines": { "node": ">=22" },
+  "scripts": {
+    "test": "node --test --test-concurrency=1 \"cases/**/*.test.mjs\""
+  }
+}

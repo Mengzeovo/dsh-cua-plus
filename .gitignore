@@ -1,0 +1,7 @@
+# Isolated DSH home used by the cua-mcp server (consent store, sessions, screenshots)
+.dsh-home/
+# Scratch browser profiles and temporary files
+tmp/
+node_modules/
+# Raw per-run output; curated baselines live in results/baseline/
+results/runs/
