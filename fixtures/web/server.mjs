@@ -24,18 +24,36 @@ setInterval(() => { for (const el of document.querySelectorAll('input')) if ((se
     `<body><h1>${title}</h1><form onsubmit="return false">${rows}</form><script>${script}</script></body></html>`
 }
 
+const reporter = `
+function send(field, value, via) {
+  fetch('/event', { method: 'POST', headers: { 'content-type': 'application/json' }, keepalive: true,
+    body: JSON.stringify({ field, value, via, t: performance.now() }) });
+}
+`
+
+function listHtml(title, items) {
+  const rows = Array.from({ length: items }, (_, i) => `<li><button id="item-${i + 1}">条目 ${i + 1}</button></li>`).join('')
+  const script = reporter + `
+document.addEventListener('click', e => {
+  const b = e.target.closest('button[id^="item-"]');
+  if (b) send('pressed', b.id, 'click');
+});
+`
+  return `<!doctype html><html lang="zh-CN"><head><meta charset="utf-8"><title>${title}</title></head>` +
+    `<body><h1>${title}</h1><ul>${rows}</ul><script>${script}</script></body></html>`
+}
+
 /**
- * 启动表单靶子。
- * @param {{ fields?: number }} options 字段数量
+ * 起一个本地页面服务：GET 页面，POST /event 记录页面上报的 { field, value, via, t }。
+ * state 保存每个 field 的最新值，events 保存全部上报，作为判断对错的真值。
  */
-export async function startFormFixture({ fields = 50 } = {}) {
-  const title = `dsh-cua form ${fields} ${randomBytes(3).toString('hex')}`
+async function servePage(path, title, html) {
   const state = {}
   const events = []
   const server = http.createServer((req, res) => {
-    if (req.method === 'GET' && req.url === '/form') {
+    if (req.method === 'GET' && req.url === path) {
       res.writeHead(200, { 'content-type': 'text/html; charset=utf-8' })
-      return res.end(formHtml(title, fields))
+      return res.end(html)
     }
     if (req.method === 'POST' && req.url === '/event') {
       let body = ''
@@ -54,7 +72,7 @@ export async function startFormFixture({ fields = 50 } = {}) {
   await new Promise(resolve => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address()
   return {
-    url: `http://127.0.0.1:${port}/form`,
+    url: `http://127.0.0.1:${port}${path}`,
     title,
     state,
     events,
@@ -66,4 +84,18 @@ export async function startFormFixture({ fields = 50 } = {}) {
     },
     close: () => new Promise(resolve => { server.closeAllConnections(); server.close(() => resolve()) }),
   }
+}
+
+const suffix = () => randomBytes(3).toString('hex')
+
+/** 表单靶子：fields 个输入框，id 为 field-1…，标签为“字段 1”…。 */
+export async function startFormFixture({ fields = 50 } = {}) {
+  const title = `dsh-cua form ${fields} ${suffix()}`
+  return servePage('/form', title, formHtml(title, fields))
+}
+
+/** 长列表靶子：items 个按钮，id 为 item-1…；按下时上报 field=pressed。 */
+export async function startListFixture({ items = 1000 } = {}) {
+  const title = `dsh-cua list ${items} ${suffix()}`
+  return servePage('/list', title, listHtml(title, items))
 }

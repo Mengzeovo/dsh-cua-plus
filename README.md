@@ -18,10 +18,14 @@ fixtures/   测试靶子：网页、PowerShell 起的 WinForms/WPF 窗口等，�
 harness/    MCP 客户端、浏览器启动等测试工具
 cases/      用例，一个文件一个，用 node --test 运行
 results/    baseline/ 存原版的固定结果；runs/ 是每次运行的原始输出（不入库）
-docs/       方法、指标定义、结论
+docs/       方法、指标定义、结论（findings.md 是目前的基线和发现）
 ```
 
+`harness/` 里的 `explore.mjs`、`probe-*.mjs` 是排查用的小工具，不属于用例。
+
 ## 运行
+
+前提：桌面解锁，运行期间不要操作键盘鼠标（打字类操作会等你停手）。测试会临时打开 Edge 应用窗口，结束后自动关闭。
 
 ```powershell
 npm test

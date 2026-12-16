@@ -1,0 +1,38 @@
+{
+  "caseId": "02-list-1000",
+  "at": "2026-12-16T15:29:50.990Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "items": 1000,
+  "target": "item-991",
+  "firstContent": {
+    "reads": 1,
+    "ms": 1428,
+    "reacquired": false
+  },
+  "callMs": 3528.2402999999995,
+  "attempts": [
+    {
+      "options": "default",
+      "ms": 1721.3887000000013,
+      "lines": 2001,
+      "found": false
+    },
+    {
+      "options": {
+        "maxElements": 10000,
+        "maxDepth": 60
+      },
+      "ms": 1756.8107,
+      "lines": 2025,
+      "found": true
+    }
+  ],
+  "invokeMs": 44.784600000000864
+}

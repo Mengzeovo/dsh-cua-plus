@@ -4,9 +4,8 @@
 import { test, describe, before, after } from 'node:test'
 import assert from 'node:assert/strict'
 import { startFormFixture } from '../fixtures/web/server.mjs'
-import { openAppWindow } from '../harness/browser.mjs'
+import { openFixtureWindow } from '../harness/fixture-window.mjs'
 import { connectCua } from '../harness/dsh-mcp.mjs'
-import { selectWindow } from '../harness/programs.mjs'
 import { record, stats } from '../harness/results.mjs'
 
 let cua
@@ -17,9 +16,7 @@ after(async () => { await cua?.close() })
 function useForm(fields) {
   const ctx = {}
   before(async () => {
-    ctx.fixture = await startFormFixture({ fields })
-    ctx.browser = await openAppWindow(ctx.fixture.url)
-    await cua.run(selectWindow({ app: /edge/i, title: ctx.fixture.title }), 'Select the fixture window')
+    Object.assign(ctx, await openFixtureWindow(cua, () => startFormFixture({ fields }), { role: 'Edit', automationId: 'field-1' }))
   })
   after(async () => {
     await ctx.browser?.close()
@@ -40,7 +37,8 @@ function fillProgram(n, method) {
     : {
         scrollIntoView: "await fx.win.performAction(ids[i], 'ScrollItem.ScrollIntoView');",
         click: 'await fx.win.click(ids[i]);',
-        typeText: 'await fx.win.typeText(VALUES[i]);',
+        // 用户正在操作电脑时 typeText 会报 USER_ACTIVE（要求桌面安静 0.5 秒）：等 250 毫秒重试，并记下重试次数。
+        typeText: 'for (const t1 = performance.now();;) { try { await fx.win.typeText(VALUES[i]); break; } catch (e) { if (!/USER_ACTIVE/.test(String(e)) || performance.now() - t1 > 30000) throw e; userActiveRetries++; await new Promise(r => setTimeout(r, 250)); } }',
       }
   return [
     `const VALUES = ${JSON.stringify(values(n))};`,
@@ -49,13 +47,13 @@ function fillProgram(n, method) {
     `const ids = Array.from({ length: ${n} }, (_, i) => fx.findControl(first.tree, { role: 'Edit', automationId: 'field-' + (i + 1) }));`,
     'const locateMs = performance.now() - t0;',
     `const parts = ${JSON.stringify(Object.fromEntries(Object.keys(steps).map(k => [k, []])))};`,
-    'const ops = [];',
+    'const ops = []; let userActiveRetries = 0;',
     'for (let i = 0; i < ids.length; i++) {',
     '  const start = performance.now(); let t;',
     ...Object.entries(steps).map(([k, code]) => `  t = performance.now(); ${code} parts.${k}.push(performance.now() - t);`),
     '  ops.push(performance.now() - start);',
     '}',
-    'inspect(JSON.stringify({ totalMs: performance.now() - t0, locateMs, treeReads: first.reads, ops, parts }));',
+    'inspect(JSON.stringify({ totalMs: performance.now() - t0, locateMs, treeReads: first.reads, ops, parts, userActiveRetries }));',
   ].join('\n')
 }
 
@@ -79,7 +77,7 @@ for (const method of ['setValue', 'typeText']) {
       const settleMs = Date.now() - settleStart
       const got = Array.from({ length: 50 }, (_, i) => ctx.fixture.state[`field-${i + 1}`])
       const via = ctx.fixture.events.reduce((acc, e) => ({ ...acc, [e.via]: (acc[e.via] ?? 0) + 1 }), {})
-      await record(`01-form-50-${method}`, { method, fields: 50, callMs: run.ms, ...m, op: stats(m.ops), part: Object.fromEntries(Object.entries(m.parts).map(([k, v]) => [k, stats(v)])), settleMs, via, correct: got.filter((v, i) => v === expected[i]).length })
+      await record(`01-form-50-${method}`, { method, fields: 50, firstContent: ctx.firstContent, callMs: run.ms, ...m, op: stats(m.ops), part: Object.fromEntries(Object.entries(m.parts).map(([k, v]) => [k, stats(v)])), settleMs, via, correct: got.filter((v, i) => v === expected[i]).length })
       assert.deepEqual(got, expected)
     })
   })
