@@ -20,7 +20,9 @@ after(async () => { await cua?.close() })
 
 const targets = [
   { name: 'chromium', start: () => startControlsFixture(), app: /127\.0\.0\.1_/ },
+  // winforms 不声明 DPI 感知（老式程序常见），高缩放下由系统拉伸；winforms-dpi 声明系统级 DPI 感知。
   { name: 'winforms', start: () => startNativeFixture({ mode: 'forms' }), app: /dsh-cua-fixture\.exe$/i },
+  { name: 'winforms-dpi', start: () => startNativeFixture({ mode: 'forms-dpi' }), app: /dsh-cua-fixture\.exe$/i },
   { name: 'wpf', start: () => startNativeFixture({ mode: 'wpf' }), app: /dsh-cua-fixture\.exe$/i },
 ]
 

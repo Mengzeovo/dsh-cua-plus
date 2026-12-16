@@ -5,6 +5,7 @@
   "description": "Representative cases and measurements for DSH Computer Use (object-interface layer first)",
   "engines": { "node": ">=22" },
   "scripts": {
-    "test": "node --test --test-concurrency=1 \"cases/**/*.test.mjs\""
+    "test": "node --test --test-concurrency=1 \"cases/**/*.test.mjs\"",
+    "baseline": "node harness/promote-baseline.mjs"
   }
 }

@@ -30,13 +30,13 @@ export function ensureNativeFixture() {
 
 /**
  * 启动原生靶子。返回和网页靶子相同的接口：title、state（每个控件的最新值）、events、waitFor、waitForField、close。
- * @param {{ mode: 'forms'|'wpf', position?: { x: number, y: number } }} options
+ * @param {{ mode: 'forms'|'forms-dpi'|'wpf'|'drag', position?: { x: number, y: number }, size?: { width: number, height: number } }} options
  */
-export async function startNativeFixture({ mode, position = { x: 120, y: 120 } }) {
+export async function startNativeFixture({ mode, position = { x: 120, y: 120 }, size = { width: 520, height: 360 } }) {
   const exe = ensureNativeFixture()
   const title = `dsh-cua ${mode} ${randomBytes(3).toString('hex')}`
   // 不能用 windowsHide：它会让进程的第一个窗口以隐藏状态出现。
-  const child = spawn(exe, [mode, title, String(position.x), String(position.y)], { stdio: ['ignore', 'pipe', 'pipe'] })
+  const child = spawn(exe, [mode, title, String(position.x), String(position.y), String(size.width), String(size.height)], { stdio: ['ignore', 'pipe', 'pipe'] })
   const state = {}
   const events = []
   let stderr = ''
@@ -67,5 +67,24 @@ export async function startNativeFixture({ mode, position = { x: 120, y: 120 } }
     async close() {
       if (child.exitCode === null) { child.kill(); await Promise.race([once(child, 'exit'), delay(5000)]) }
     },
+  }
+}
+/**
+ * 模拟“用户正在用电脑”：durationMs 内每隔 intervalMs 把系统鼠标来回移动 1 像素。这是真实的系统输入，运行前要先告知用户。
+ * 返回 { done: Promise<number>（移动次数）, stop() }。
+ */
+export async function startJiggle({ durationMs, intervalMs }) {
+  const exe = ensureNativeFixture()
+  const child = spawn(exe, ['jiggle', 'jiggle', String(durationMs), String(intervalMs)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
+  let ticks
+  let ready
+  const readyPromise = new Promise(r => { ready = r })
+  createInterface({ input: child.stdout }).on('line', line => {
+    try { const e = JSON.parse(line); if (e.field === 'ready') ready(); if (e.field === 'done') ticks = Number(e.value) } catch {}
+  })
+  await Promise.race([readyPromise, delay(10_000)])
+  return {
+    done: once(child, 'exit').then(() => ticks),
+    stop() { if (child.exitCode === null) child.kill() },
   }
 }

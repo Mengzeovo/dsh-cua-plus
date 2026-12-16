@@ -28,5 +28,15 @@ docs/       方法、指标定义、结论（findings.md 是目前的基线和�
 前提：桌面解锁，运行期间不要操作键盘鼠标（打字类操作会等你停手）。测试会临时打开 Edge 应用窗口，结束后自动关闭。
 
 ```powershell
-npm test
+npm test            # 跑全部用例；桌面锁定时界面用例自动跳过
+npm run baseline    # 把每个用例最近一次解锁状态下的结果复制到 results/baseline/
 ```
+
+环境变量：
+
+- `DSH_CUA_ALLOW_LOCKED=1`：锁屏时也强制运行（只用于调试，结果会标记 `desktop.locked: true`，不当基线）。
+- `DSH_CUA_ALLOW_INPUT=1`：运行用例 5，它会模拟系统鼠标输入，运行前先告知用户。
+- `DSH_CUA_HOME`：cua-mcp 用的 Harness home，默认 `%LOCALAPPDATA%\dsh-cua\home`。
+- `DSH_CUA_BROWSER`：`edge`（默认）或 `chrome`。
+
+原生靶子 `fixtures/win/Fixture.cs` 用 .NET Framework 自带的 `csc.exe` 自动编译到 `tmp/bin/`，不需要另装 .NET SDK。

@@ -8,13 +8,14 @@ import { dshCli, dshExe, dshHome } from './paths.mjs'
 
 /**
  * 连接 cua-mcp。
- * @param {{ allowApps?: RegExp[], consent?: 'elicit'|'allow', startupTimeoutMs?: number }} options
+ * @param {{ allowApps?: RegExp[], consent?: 'elicit'|'allow', startupTimeoutMs?: number, home?: string }} options
+ *   home：这个连接用的 Harness home，默认 paths.dshHome；并行用例用它区分“共用 home”和“各用各的 home”。
  *   allowApps：授权请求的文字匹配其中任一项才放行（本次会话），其余一律拒绝。
  */
-export async function connectCua({ allowApps = [], consent = 'elicit', startupTimeoutMs = 180_000 } = {}) {
-  mkdirSync(dshHome, { recursive: true })
+export async function connectCua({ allowApps = [], consent = 'elicit', startupTimeoutMs = 180_000, home = dshHome } = {}) {
+  mkdirSync(home, { recursive: true })
   const child = spawn(dshExe, ['--expose-internals', dshCli, '--profile', 'cua-mcp'], {
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: dshHome, DSH_CUA_CONSENT: consent },
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home, DSH_CUA_CONSENT: consent },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,
   })
