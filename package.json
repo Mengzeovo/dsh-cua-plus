@@ -4,6 +4,22 @@
   "private": true,
   "description": "Replaces the built-in Windows computer use provider of DeepSeek Harness with a tuned fork.",
   "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "git+https://github.com/Mengzeovo/dsh-cua-plus.git"
+  },
+  "homepage": "https://github.com/Mengzeovo/dsh-cua-plus#readme",
+  "bugs": {
+    "url": "https://github.com/Mengzeovo/dsh-cua-plus/issues"
+  },
+  "keywords": [
+    "dsh-plugin",
+    "deepseek-harness",
+    "deepseek-harness-plugin",
+    "cordis-plugin",
+    "windows",
+    "computer-use"
+  ],
   "type": "module",
   "exports": {
     ".": "./lib/windows.js",
@@ -38,6 +54,7 @@
     "locale/*.json",
     "icon.svg",
     "LICENSE",
+    "upstream/LICENSE",
     "README.md"
   ],
   "scripts": {

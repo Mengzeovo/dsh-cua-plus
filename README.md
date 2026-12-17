@@ -43,7 +43,15 @@ npm run build
 
 ## 安装
 
-在 DSH 的 **插件 > 添加插件** 里选择本目录（本地目录安装会链接到这里，重新构建后重新加载即可生效）。
+- **从 GitHub Release 预构建包安装（推荐，无需本机安装 .NET SDK）**：
+  在 DSH 的 **插件 > 添加插件** 中使用 Release 中的 `.tgz` 链接，或命令行执行：
+
+  ```powershell
+  dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.1.0/dsh-cua-plus-0.1.0.tgz
+  ```
+
+- **从本地源码目录安装**：
+  先执行 `npm install && npm run build`，再在 DSH 的 **插件 > 添加插件** 里选择本目录（本地目录安装会链接到这里，重新构建后重新加载即可生效）。
 
 ## 上游同步
 
