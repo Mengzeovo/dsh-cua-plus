@@ -1,0 +1,91 @@
+{
+  "caseId": "08-drag",
+  "at": "2026-12-17T01:35:46.172Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 3031
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "window": "120,120,800,600",
+  "tolerancePx": 10,
+  "rows": [
+    {
+      "from": [
+        250,
+        300
+      ],
+      "to": [
+        750,
+        700
+      ],
+      "shotMs": 249,
+      "dragMs": 623,
+      "down": [
+        325,
+        297
+      ],
+      "up": [
+        715,
+        534
+      ],
+      "moves": 20,
+      "downOffPx": 5,
+      "upOffPx": 6
+    },
+    {
+      "from": [
+        800,
+        200
+      ],
+      "to": [
+        200,
+        800
+      ],
+      "shotMs": 129,
+      "dragMs": 626,
+      "down": [
+        755,
+        238
+      ],
+      "up": [
+        285,
+        593
+      ],
+      "moves": 20,
+      "downOffPx": 5,
+      "upOffPx": 7
+    },
+    {
+      "from": [
+        500,
+        500
+      ],
+      "to": [
+        520,
+        480
+      ],
+      "shotMs": 128,
+      "dragMs": 630,
+      "down": [
+        520,
+        416
+      ],
+      "up": [
+        536,
+        404
+      ],
+      "moves": 31,
+      "downOffPx": 4,
+      "upOffPx": 4
+    }
+  ]
+}

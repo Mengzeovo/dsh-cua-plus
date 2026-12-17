@@ -1,0 +1,133 @@
+{
+  "caseId": "03-dynamic-3000-full",
+  "at": "2026-12-17T01:32:41.629Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 687
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "delayMs": 3000,
+  "strategy": "full",
+  "firstContent": {
+    "reads": 1,
+    "ms": 381,
+    "relaunched": false,
+    "failedAttempts": []
+  },
+  "reaction": {
+    "n": 5,
+    "p50": 152.9,
+    "p95": 363.8,
+    "max": 363.8,
+    "mean": 171.5,
+    "sum": 857.7
+  },
+  "read": {
+    "n": 44,
+    "p50": 351,
+    "p95": 399,
+    "max": 421,
+    "mean": 357.7,
+    "sum": 15740
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "reactionMs": 168.90000009536743,
+      "reads": 9,
+      "readMs": [
+        343,
+        351,
+        392,
+        352,
+        359,
+        339,
+        349,
+        336,
+        330
+      ],
+      "invokeMs": 24,
+      "loopMs": 3175
+    },
+    {
+      "round": 2,
+      "reactionMs": 55.200000047683716,
+      "reads": 9,
+      "readMs": [
+        357,
+        328,
+        326,
+        340,
+        328,
+        333,
+        345,
+        336,
+        344
+      ],
+      "invokeMs": 27,
+      "loopMs": 3063
+    },
+    {
+      "round": 3,
+      "reactionMs": 116.89999997615814,
+      "reads": 9,
+      "readMs": [
+        344,
+        344,
+        334,
+        346,
+        335,
+        351,
+        341,
+        365,
+        336
+      ],
+      "invokeMs": 23,
+      "loopMs": 3118
+    },
+    {
+      "round": 4,
+      "reactionMs": 363.7999999523163,
+      "reads": 9,
+      "readMs": [
+        354,
+        343,
+        379,
+        376,
+        399,
+        376,
+        371,
+        371,
+        372
+      ],
+      "invokeMs": 39,
+      "loopMs": 3379
+    },
+    {
+      "round": 5,
+      "reactionMs": 152.89999997615814,
+      "reads": 8,
+      "readMs": [
+        381,
+        371,
+        378,
+        375,
+        389,
+        421,
+        417,
+        383
+      ],
+      "invokeMs": 42,
+      "loopMs": 3158
+    }
+  ]
+}
