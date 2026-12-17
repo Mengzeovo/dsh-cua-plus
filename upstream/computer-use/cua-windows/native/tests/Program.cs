@@ -119,6 +119,7 @@ await NotificationCleanupChecks.Run(Check);
 AccessibilityTraversalChecks.Run(Check);
 ApplicationIconChecks.Run(Check);
 SharedJobChecks.Run(Check);
+DesktopSessionChecks.Run(Check);
 
 var request = NativeRequest.Parse(WireJson.Parse("""{"id":"one","method":"getState","params":{"appHandle":"app","maxElements":20,"maxDepth":5}}"""));
 Check(request.Method == "getState" && request.Id == "one", "Valid requests retain correlation and method");

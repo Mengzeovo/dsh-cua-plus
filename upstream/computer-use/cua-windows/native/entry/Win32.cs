@@ -30,6 +30,14 @@ internal static class Win32
     internal const uint MK_CONTROL = 0x0008;
     internal const uint MK_MBUTTON = 0x0010;
 
+    internal const int WtsCurrentSession = -1;
+    internal const int WtsConnectState = 8;
+    internal const int WtsSessionInfoEx = 25;
+    internal const int WtsActive = 0;
+    internal const int WtsSessionStateUnknown = unchecked((int)0xFFFFFFFF);
+    internal const int WtsSessionStateLock = 0;
+    internal const int WtsSessionStateUnlock = 1;
+
     [DllImport("combase.dll")] internal static extern int RoInitialize(uint initialization);
     [DllImport("combase.dll")] internal static extern void RoUninitialize();
     [DllImport("user32.dll", EntryPoint = "GetWindowLongPtrW")] internal static extern nint GetWindowLongPtr(nint window, int index);
@@ -66,6 +74,32 @@ internal static class Win32
         internal ushort Key, Scan;
         internal uint Flags, Time;
         internal nuint Extra;
+    }
+    // WTSINFOEX_LEVEL1_W and WTSINFOEXW from WtsApi32.h (WINSTATIONNAME_LENGTH=32, USERNAME_LENGTH=20, DOMAIN_LENGTH=17).
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] internal struct WtsInfoExLevel1
+    {
+        internal uint SessionId;
+        internal int SessionState;
+        internal int SessionFlags;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 33)] internal string WinStationName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 21)] internal string UserName;
+        [MarshalAs(UnmanagedType.ByValTStr, SizeConst = 18)] internal string DomainName;
+        internal long LogonTime;
+        internal long ConnectTime;
+        internal long DisconnectTime;
+        internal long LastInputTime;
+        internal long CurrentTime;
+        internal uint IncomingBytes;
+        internal uint OutgoingBytes;
+        internal uint IncomingFrames;
+        internal uint OutgoingFrames;
+        internal uint IncomingCompressedBytes;
+        internal uint OutgoingCompressedBytes;
+    }
+    [StructLayout(LayoutKind.Sequential, CharSet = CharSet.Unicode)] internal struct WtsInfoEx
+    {
+        internal uint Level;
+        internal WtsInfoExLevel1 Data;
     }
 
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool EnumWindows(WindowVisitor visitor, nint parameter);
@@ -106,7 +140,7 @@ internal static class Win32
     [DllImport("user32.dll", SetLastError = true)] internal static extern nint OpenInputDesktop(uint flags, [MarshalAs(UnmanagedType.Bool)] bool inherit, uint access);
     [DllImport("user32.dll")] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool CloseDesktop(nint desktop);
     [DllImport("user32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool GetUserObjectInformation(nint handle, int index, StringBuilder value, int length, out int needed);
-    [DllImport("wtsapi32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool WTSQuerySessionInformation(nint server, int session, int information, out nint buffer, out int bytes);
+    [DllImport("wtsapi32.dll", CharSet = CharSet.Unicode, SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool WTSQuerySessionInformation(nint server, int session, int information, out nint buffer, out int bytes);
     [DllImport("wtsapi32.dll")] internal static extern void WTSFreeMemory(nint memory);
 
     [DllImport("user32.dll", SetLastError = true)] [return: MarshalAs(UnmanagedType.Bool)] internal static extern bool OpenClipboard(nint owner);
