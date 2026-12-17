@@ -45,7 +45,9 @@ internal sealed class AppState(string handle, string appId, string name, Applica
 internal static class Applications
 {
     internal static int SessionId { get; } = CurrentSession();
-    private static int CurrentSession() { using var process = System.Diagnostics.Process.GetCurrentProcess(); return process.SessionId; }
+    private static int CurrentSession() => Win32.ProcessIdToSessionId(Win32.GetCurrentProcessId(), out var session)
+        ? checked((int)session)
+        : throw new NativeFailure("NATIVE_STARTUP", "The Windows session identity is unavailable");
 
     internal static object Icons(JsonElement parameters, RequestContext context)
     {

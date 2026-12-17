@@ -1,6 +1,4 @@
 // AppsFolder AUMID enumeration, exact-ordinal merge, and exact window identity resolution.
-using System.ComponentModel;
-using System.Diagnostics;
 using System.Runtime.InteropServices;
 using System.Text;
 using DeepSeek.Cua.Protocol;
@@ -12,15 +10,14 @@ namespace DeepSeek.Cua.Windows;
 
 internal sealed record ShellApplication(string AppId, string DisplayName, bool HasShellName);
 internal sealed record ShellCatalog(ShellApplication[] Applications, int Omitted);
-internal sealed record ResolvedWindow(nint Handle, string AppId, string? ExecutablePath, string ProcessName,
-    uint ProcessId, uint? IntegrityLevel);
 internal sealed record WindowObservation(ResolvedWindow[] Windows, int Denied, int Gone);
 internal sealed record CatalogApplication(string AppId, string DisplayName, string? ExecutablePath, bool IsRunning);
 
-internal static class DesktopWindows
+internal static partial class DesktopWindows
 {
     private const uint ProcessQueryLimitedInformation = 0x1000;
     private const int ErrorAccessDenied = 5;
+    private const int ErrorGenFailure = 31;
     private const int ErrorInvalidParameter = 87;
     private const int ErrorInsufficientBuffer = 122;
     private const int AppModelErrorNoApplication = 15703;
@@ -238,21 +235,58 @@ internal static class DesktopWindows
     // Supplied HWNDs already belong to the caller's application and need no process metadata lookup.
     internal static WindowObservation Observe(RequestContext context, ISet<nint>? knownWindows = null)
     {
-        var windows = new List<ResolvedWindow>();
+        var handles = EnumerateHandles(context, knownWindows);
+        if (handles.Count == 0) return new([], 0, 0);
+
+        var candidates = new List<(nint Handle, uint ProcessId, nint Process, string ProcessImagePath, string ProcessName)>(handles.Count);
         var denied = 0;
         var gone = 0;
-        foreach (var handle in EnumerateHandles(context, knownWindows))
+        try
         {
-            context.Check();
-            try
+            foreach (var handle in handles)
             {
-                var window = ResolveWindow(handle, context);
-                if (window is null) gone++;
-                else windows.Add(window);
+                context.Check();
+                try
+                {
+                    if (TryOpenWindowCandidate(handle, context) is { } candidate) candidates.Add(candidate);
+                    else gone++;
+                }
+                catch (NativeFailure error) when (error.Code == "PERMISSION_DENIED") { denied++; }
             }
-            catch (NativeFailure error) when (error.Code == "PERMISSION_DENIED") { denied++; }
+            if (candidates.Count == 0) return new([], denied, gone);
+
+            // Batch all SHGetPropertyStoreForWindow calls into a single STA hop instead of one marshal per window.
+            var candidateHandles = new nint[candidates.Count];
+            for (var i = 0; i < candidates.Count; i++) candidateHandles[i] = candidates[i].Handle;
+            var aumids = context.Sta.InvokeSync(
+                _ => ReadWindowAumidsBatch(candidateHandles, handle => ReadWindowAumidCore(handle, context), context.Check),
+                context.Cancellation);
+
+            var windows = new List<ResolvedWindow>(candidates.Count);
+            for (var i = 0; i < candidates.Count; i++)
+            {
+                context.Check();
+                var candidate = candidates[i];
+                try
+                {
+                    var aumid = aumids[i];
+                    if (aumid.Error is not null) throw aumid.Error;
+                    var resolved = BuildResolvedWindow(
+                        candidate.Handle, candidate.ProcessId, candidate.ProcessName, candidate.ProcessImagePath, aumid.Value,
+                        () => ReadProcessAumid(candidate.Process, context),
+                        () => ProcessIntegrity.Read(candidate.Process),
+                        context.Check);
+                    if (resolved is null) gone++;
+                    else windows.Add(resolved);
+                }
+                catch (NativeFailure error) when (error.Code == "PERMISSION_DENIED") { denied++; }
+            }
+            return new(windows.ToArray(), denied, gone);
         }
-        return new(windows.ToArray(), denied, gone);
+        finally
+        {
+            foreach (var candidate in candidates) Win32.CloseHandle(candidate.Process);
+        }
     }
 
     internal static bool Eligible(nint window)
@@ -284,35 +318,51 @@ internal static class DesktopWindows
         return handles;
     }
 
-    internal static ResolvedWindow? ResolveWindow(nint handle, RequestContext context)
+    private static (nint Handle, uint ProcessId, nint Process, string ProcessImagePath, string ProcessName)? TryOpenWindowCandidate(
+        nint handle, RequestContext context)
     {
         context.Check();
         Win32.GetWindowThreadProcessId(handle, out var rawProcessId);
         if (rawProcessId == 0 || rawProcessId > int.MaxValue) return null;
-        var processId = (int)rawProcessId;
         if (!Win32.ProcessIdToSessionId(rawProcessId, out var session) || session != Applications.SessionId) return null;
         var process = Win32.OpenProcess(ProcessQueryLimitedInformation, false, rawProcessId);
-        if (process == 0) return OpenFailure();
+        if (process == 0)
+        {
+            OpenFailure();
+            return null;
+        }
         try
         {
-            var processName = ReadProcessName(processId);
-            if (string.IsNullOrEmpty(processName)) return null;
+            var processImagePath = ReadExecutablePath(process, context);
+            var processName = ProcessNameFromExecutablePath(processImagePath);
+            if (string.IsNullOrEmpty(processName))
+            {
+                Win32.CloseHandle(process);
+                return null;
+            }
+            return (handle, rawProcessId, process, processImagePath!, processName!);
+        }
+        catch
+        {
+            Win32.CloseHandle(process);
+            throw;
+        }
+    }
+
+    internal static ResolvedWindow? ResolveWindow(nint handle, RequestContext context)
+    {
+        if (TryOpenWindowCandidate(handle, context) is not { } candidate) return null;
+        try
+        {
             context.Check();
             var windowAumid = ReadWindowAumid(handle, context);
-            string? executablePath = null;
-            string? appId = null;
-            if (!string.IsNullOrEmpty(windowAumid)) appId = windowAumid;
-            else
-            {
-                appId = ReadProcessAumid(process, context);
-                if (string.IsNullOrEmpty(appId)) executablePath = ReadExecutablePath(process, context);
-                appId ??= executablePath;
-            }
-            if (appId is null) return null;
-            context.Check();
-            return new(handle, appId, executablePath, processName!, rawProcessId, ProcessIntegrity.Read(process));
+            return BuildResolvedWindow(
+                candidate.Handle, candidate.ProcessId, candidate.ProcessName, candidate.ProcessImagePath, windowAumid,
+                () => ReadProcessAumid(candidate.Process, context),
+                () => ProcessIntegrity.Read(candidate.Process),
+                context.Check);
         }
-        finally { Win32.CloseHandle(process); }
+        finally { Win32.CloseHandle(candidate.Process); }
     }
 
     internal static ApplicationAuthorization ReadAuthorization(AppState app, RequestContext context)
@@ -359,19 +409,6 @@ internal static class DesktopWindows
         ErrorInvalidParameter => null,
         _ => throw Unavailable(),
     };
-
-    private static string? ReadProcessName(int processId)
-    {
-        try
-        {
-            using var process = Process.GetProcessById(processId);
-            return process.ProcessName;
-        }
-        catch (ArgumentException) { return null; }
-        catch (InvalidOperationException) { return null; }
-        catch (Win32Exception error) when (error.NativeErrorCode == ErrorAccessDenied) { throw PermissionDenied(); }
-        catch (Win32Exception) { throw Unavailable(); }
-    }
 
     private static string? ReadWindowAumid(nint handle, RequestContext context)
     {
@@ -468,7 +505,7 @@ internal static class DesktopWindows
             var error = Marshal.GetLastWin32Error();
             if (error == ErrorInsufficientBuffer) continue;
             if (error == ErrorAccessDenied) throw PermissionDenied();
-            if (error == ErrorInvalidParameter) return null;
+            if (error is ErrorInvalidParameter or ErrorGenFailure) return null;
             throw Unavailable();
         }
         throw Unavailable();

@@ -1,4 +1,3 @@
-using System.Diagnostics;
 using System.IO.Pipes;
 using System.Runtime.InteropServices;
 using System.Security.Principal;
@@ -16,9 +15,8 @@ internal static class SharedRuntime
     internal static string PipeName(string runtime)
     {
         using var identity = WindowsIdentity.GetCurrent();
-        using var process = Process.GetCurrentProcess();
         var user = identity.User?.Value ?? throw new NativeFailure("NATIVE_STARTUP", "The Windows user identity is unavailable");
-        var scope = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes($"{user}:{process.SessionId}")));
+        var scope = Convert.ToHexStringLower(System.Security.Cryptography.SHA256.HashData(Encoding.UTF8.GetBytes($"{user}:{Applications.SessionId}")));
         return $"dsh-cua-{scope}-{runtime}";
     }
 
