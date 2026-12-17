@@ -1,0 +1,51 @@
+{
+  "caseId": "02-list-1000",
+  "at": "2026-12-17T05:46:54.972Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 96563
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "items": 1000,
+  "target": "item-991",
+  "firstContent": {
+    "reads": 1,
+    "ms": 2423,
+    "relaunched": false,
+    "failedAttempts": []
+  },
+  "callMs": 5004.278699999999,
+  "attempts": [
+    {
+      "options": "default",
+      "ms": 2502.9583000000002,
+      "lines": 2001,
+      "found": false
+    },
+    {
+      "options": {
+        "maxElements": 10000,
+        "maxDepth": 60
+      },
+      "ms": 2470.0404,
+      "lines": 2025,
+      "found": true
+    }
+  ],
+  "invokeMs": 24.296900000001187
+}

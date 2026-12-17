@@ -1,0 +1,111 @@
+{
+  "caseId": "05-user-active-100",
+  "at": "2026-12-17T05:49:08.649Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 221235
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "intervalMs": 100,
+  "jiggleMs": 5335,
+  "setValue": {
+    "ok": 5,
+    "n": 5,
+    "ms": {
+      "n": 5,
+      "p50": 9,
+      "p95": 27,
+      "max": 27,
+      "mean": 12.6,
+      "sum": 63
+    },
+    "codes": {}
+  },
+  "typing": {
+    "ok": 0,
+    "n": 5,
+    "ms": {
+      "n": 5,
+      "p50": 1028,
+      "p95": 1058,
+      "max": 1058,
+      "mean": 1031.4,
+      "sum": 5157
+    },
+    "codes": {
+      "USER_ACTIVE": 5
+    }
+  },
+  "rows": [
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 27
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 9
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 8
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 9
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 10
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1058,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1028,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1030,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1024,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1017,
+      "code": "USER_ACTIVE"
+    }
+  ]
+}

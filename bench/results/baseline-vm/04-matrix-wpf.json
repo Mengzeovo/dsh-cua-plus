@@ -1,0 +1,85 @@
+{
+  "caseId": "04-matrix-wpf",
+  "at": "2026-12-17T05:48:52.464Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 214079
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "target": "wpf",
+  "firstContent": {
+    "reads": 1,
+    "ms": 129,
+    "relaunched": false,
+    "failedAttempts": []
+  },
+  "rows": [
+    {
+      "op": "read",
+      "ms": 104,
+      "lines": 15,
+      "missing": [],
+      "effective": true
+    },
+    {
+      "op": "invoke 按钮",
+      "ms": 16,
+      "dispatched": true,
+      "effective": true
+    },
+    {
+      "op": "setValue 文本框",
+      "ms": 29,
+      "effective": true
+    },
+    {
+      "op": "click 按钮（模拟点击）",
+      "ms": 8,
+      "effective": false,
+      "observed": []
+    },
+    {
+      "op": "click + typeText",
+      "ms": 17,
+      "effective": true
+    },
+    {
+      "op": "Toggle 复选框",
+      "ms": 14,
+      "effective": true
+    },
+    {
+      "op": "下拉框选“乙”（展开后选列表项）",
+      "ms": 591,
+      "effective": true
+    },
+    {
+      "op": "组合键 Ctrl+A 再 Delete 清空文本框",
+      "ms": 398,
+      "effective": false,
+      "observed": []
+    },
+    {
+      "op": "截图",
+      "ms": 153,
+      "width": 762,
+      "height": 531,
+      "effective": true
+    }
+  ]
+}

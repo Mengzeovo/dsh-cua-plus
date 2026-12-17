@@ -1,0 +1,104 @@
+{
+  "caseId": "06-screenshot-1024x768",
+  "at": "2026-12-17T05:49:33.843Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 10125
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "window": {
+    "width": 1024,
+    "height": 768
+  },
+  "image": {
+    "width": 1006,
+    "height": 759,
+    "mime": "image/png"
+  },
+  "ms": {
+    "n": 5,
+    "p50": 110,
+    "p95": 160,
+    "max": 160,
+    "mean": 114.6,
+    "sum": 573
+  },
+  "callMs": {
+    "n": 5,
+    "p50": 116,
+    "p95": 166,
+    "max": 166,
+    "mean": 120,
+    "sum": 600
+  },
+  "bytes": {
+    "n": 5,
+    "p50": 12037,
+    "p95": 12037,
+    "max": 12037,
+    "mean": 12030.6,
+    "sum": 60153
+  },
+  "shots": [
+    {
+      "ms": 110,
+      "width": 1006,
+      "height": 759,
+      "callMs": 116,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 12037
+    },
+    {
+      "ms": 104,
+      "width": 1006,
+      "height": 759,
+      "callMs": 109,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 12037
+    },
+    {
+      "ms": 81,
+      "width": 1006,
+      "height": 759,
+      "callMs": 86,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 12037
+    },
+    {
+      "ms": 160,
+      "width": 1006,
+      "height": 759,
+      "callMs": 166,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 12021
+    },
+    {
+      "ms": 118,
+      "width": 1006,
+      "height": 759,
+      "callMs": 123,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 12021
+    }
+  ]
+}

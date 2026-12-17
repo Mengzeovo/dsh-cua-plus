@@ -1,0 +1,133 @@
+{
+  "caseId": "03-dynamic-500-diff",
+  "at": "2026-12-17T05:47:36.110Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 137750
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "delayMs": 500,
+  "strategy": "diff",
+  "firstContent": {
+    "reads": 1,
+    "ms": 92,
+    "relaunched": false,
+    "failedAttempts": []
+  },
+  "reaction": {
+    "n": 5,
+    "p50": 120.9,
+    "p95": 165.7,
+    "max": 165.7,
+    "mean": 118.7,
+    "sum": 593.5
+  },
+  "read": {
+    "n": 38,
+    "p50": 79,
+    "p95": 100,
+    "max": 106,
+    "mean": 80.8,
+    "sum": 3072
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "reactionMs": 165.69999999995343,
+      "reads": 8,
+      "readMs": [
+        87,
+        80,
+        79,
+        86,
+        86,
+        75,
+        87,
+        79
+      ],
+      "invokeMs": 12,
+      "loopMs": 672
+    },
+    {
+      "round": 2,
+      "reactionMs": 120.9000000001397,
+      "reads": 7,
+      "readMs": [
+        83,
+        79,
+        88,
+        90,
+        84,
+        106,
+        85
+      ],
+      "invokeMs": 12,
+      "loopMs": 627
+    },
+    {
+      "round": 3,
+      "reactionMs": 141.5,
+      "reads": 8,
+      "readMs": [
+        84,
+        78,
+        80,
+        75,
+        75,
+        75,
+        83,
+        79
+      ],
+      "invokeMs": 13,
+      "loopMs": 642
+    },
+    {
+      "round": 4,
+      "reactionMs": 82.9000000001397,
+      "reads": 7,
+      "readMs": [
+        88,
+        100,
+        98,
+        74,
+        69,
+        77,
+        76
+      ],
+      "invokeMs": 10,
+      "loopMs": 593
+    },
+    {
+      "round": 5,
+      "reactionMs": 82.5,
+      "reads": 8,
+      "readMs": [
+        76,
+        72,
+        78,
+        71,
+        73,
+        73,
+        71,
+        73
+      ],
+      "invokeMs": 11,
+      "loopMs": 597
+    }
+  ]
+}

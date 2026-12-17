@@ -1,0 +1,104 @@
+{
+  "caseId": "05-user-active-800",
+  "at": "2026-12-17T05:49:18.091Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 1000
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "intervalMs": 800,
+  "jiggleMs": 817,
+  "setValue": {
+    "ok": 5,
+    "n": 5,
+    "ms": {
+      "n": 5,
+      "p50": 9,
+      "p95": 14,
+      "max": 14,
+      "mean": 9.8,
+      "sum": 49
+    },
+    "codes": {}
+  },
+  "typing": {
+    "ok": 5,
+    "n": 5,
+    "ms": {
+      "n": 5,
+      "p50": 29,
+      "p95": 543,
+      "max": 543,
+      "mean": 131.4,
+      "sum": 657
+    },
+    "codes": {}
+  },
+  "rows": [
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 9
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 9
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 8
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 9
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 14
+    },
+    {
+      "name": "click+typeText",
+      "ok": true,
+      "ms": 543
+    },
+    {
+      "name": "click+typeText",
+      "ok": true,
+      "ms": 30
+    },
+    {
+      "name": "click+typeText",
+      "ok": true,
+      "ms": 28
+    },
+    {
+      "name": "click+typeText",
+      "ok": true,
+      "ms": 27
+    },
+    {
+      "name": "click+typeText",
+      "ok": true,
+      "ms": 29
+    }
+  ]
+}

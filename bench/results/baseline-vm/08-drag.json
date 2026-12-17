@@ -1,0 +1,97 @@
+{
+  "caseId": "08-drag",
+  "at": "2026-12-17T05:50:09.687Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 46593
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "window": "120,120,800,600",
+  "tolerancePx": 10,
+  "rows": [
+    {
+      "from": [
+        250,
+        300
+      ],
+      "to": [
+        750,
+        700
+      ],
+      "shotMs": 220,
+      "dragMs": 663,
+      "down": [
+        325,
+        297
+      ],
+      "up": [
+        715,
+        534
+      ],
+      "moves": 20,
+      "downOffPx": 5,
+      "upOffPx": 6
+    },
+    {
+      "from": [
+        800,
+        200
+      ],
+      "to": [
+        200,
+        800
+      ],
+      "shotMs": 106,
+      "dragMs": 637,
+      "down": [
+        755,
+        238
+      ],
+      "up": [
+        285,
+        593
+      ],
+      "moves": 20,
+      "downOffPx": 5,
+      "upOffPx": 7
+    },
+    {
+      "from": [
+        500,
+        500
+      ],
+      "to": [
+        520,
+        480
+      ],
+      "shotMs": 96,
+      "dragMs": 642,
+      "down": [
+        520,
+        416
+      ],
+      "up": [
+        536,
+        404
+      ],
+      "moves": 20,
+      "downOffPx": 4,
+      "upOffPx": 4
+    }
+  ]
+}

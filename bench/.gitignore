@@ -5,3 +5,5 @@ tmp/
 node_modules/
 # Raw per-run output; curated baselines live in results/baseline/
 results/runs/
+# A/B 交替运行的日志和每次的完整输出
+results/ab/

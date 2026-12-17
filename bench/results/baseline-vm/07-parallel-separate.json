@@ -1,0 +1,81 @@
+{
+  "caseId": "07-parallel-separate",
+  "at": "2026-12-17T05:49:56.523Z",
+  "dsh": "0.3.0-rc.2",
+  "env": "vm",
+  "variant": "native",
+  "patch": null,
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 39375
+  },
+  "helpers": [
+    "C:\\DeepseekHarness\\resources\\app.asar.unpacked\\dsh\\node_modules\\@deepseek-ai\\dsh-cua-windows\\native\\bin\\win-x64\\dsh-cua-windows.exe"
+  ],
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 8
+  },
+  "homes": "separate",
+  "n": 10,
+  "sequentialMs": 587,
+  "parallelMs": 1043,
+  "ratio": 1.78,
+  "sequential": [
+    {
+      "side": "winforms",
+      "totalMs": 106,
+      "op": {
+        "n": 10,
+        "p50": 9,
+        "p95": 28,
+        "max": 28,
+        "mean": 10.7,
+        "sum": 107
+      }
+    },
+    {
+      "side": "wpf",
+      "totalMs": 204,
+      "op": {
+        "n": 10,
+        "p50": 17,
+        "p95": 53,
+        "max": 53,
+        "mean": 20.6,
+        "sum": 206
+      }
+    }
+  ],
+  "parallel": [
+    {
+      "side": "winforms",
+      "totalMs": 821,
+      "op": {
+        "n": 10,
+        "p50": 79,
+        "p95": 121,
+        "max": 121,
+        "mean": 82.2,
+        "sum": 822
+      }
+    },
+    {
+      "side": "wpf",
+      "totalMs": 749,
+      "op": {
+        "n": 10,
+        "p50": 78,
+        "p95": 87,
+        "max": 87,
+        "mean": 74.8,
+        "sum": 748
+      }
+    }
+  ]
+}
