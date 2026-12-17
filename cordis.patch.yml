@@ -1,0 +1,14 @@
+# dsh-cua-plus：用本插件的 Windows 后端替换 DSH 自带的 cua-windows。
+# 同一时间只能有一个电脑操作后端，所以先停用自带的那一行，再把本插件插入同一个 cua-runtime 组，
+# 继续受“自动电脑操作”开关（cuaEnabled）控制。卸载本插件后，这份补丁消失，自带后端自动恢复。
+- id: cua-windows
+  disabled: true
+
+- id: cua-runtime
+  insert:
+    - id: cua-plus-windows
+      name: 'dsh-cua-plus'
+      inject: [cuaEnabled]
+      disabled: !!js process.platform !== 'win32'
+      config:
+        agentPreset: ptc

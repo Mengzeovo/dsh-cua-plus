@@ -1,0 +1,6 @@
+{
+  "meta": {
+    "title": "Computer use plus",
+    "description": "Replaces the built-in Windows provider of Computer use with the dsh-cua-plus fork: the same object API, application consent and preferences, run by a separately built Windows helper. Turn on Computer use under Plugins > Built-in plugin configuration as usual; nothing else changes. While this bundle is installed and enabled, the built-in cua-windows row stays off, because only one desktop provider can run at a time. Remove or disable the bundle to return to the built-in provider. Windows only. Version 0.1.0 reproduces DSH 0.3.0-rc.2 behavior; later versions add measured performance changes. The helper is built locally and is not signed by DeepSeek."
+  }
+}

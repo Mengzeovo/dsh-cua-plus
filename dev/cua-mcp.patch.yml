@@ -1,0 +1,16 @@
+# 测试用叠加层：让 `dsh --profile cua-mcp` 改用本仓库构建出的 Windows 后端。
+# 用法：先把本仓库装进该配置（dsh plugin --profile cua-mcp add link:<本仓库>），再 dsh --profile cua-mcp --patch <本文件>。
+# 包要先装进配置：DSH 只给已选中的插件包提供自带包（@deepseek-ai/*）的解析，直接按文件路径加载会找不到依赖。
+# cua-mcp 配置里自带后端的行 id 和桌面版不同（cua-mcp-provider-windows），也没有 cua-runtime 组，所以单独一份。
+- id: cua-mcp-provider-windows
+  disabled: true
+
+- insert:
+    - id: cua-plus-mcp-provider-windows
+      name: 'dsh-cua-plus'
+      disabled: !!js process.platform !== 'win32'
+      config:
+        agentPreset: ptc
+        screenshotTarget:
+          longEdge: 2048
+          maxBytes: 2097152

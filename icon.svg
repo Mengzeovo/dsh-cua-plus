@@ -1,0 +1,22 @@
+<svg width="36" height="36" viewBox="0 0 36 36" fill="none" xmlns="http://www.w3.org/2000/svg">
+  <!--
+    dsh-cua-plus 图标：沿用 DSH 自动电脑操作图标的指针造型和配色，右上角加一个“加号”表示增强版。
+    指针改编自 Lucide "mouse-pointer-click"（https://lucide.dev/icons/mouse-pointer-click），ISC 许可：
+    Copyright (c) 2026 Lucide Icons and Contributors. Permission to use, copy, modify, and/or distribute this
+    software for any purpose with or without fee is hereby granted, provided that the above copyright notice
+    and this permission notice appear in all copies. THE SOFTWARE IS PROVIDED "AS IS".
+  -->
+  <g transform="translate(1.5 5.5) scale(1.12)">
+    <path d="M9.037 9.69a.498.498 0 0 1 .653-.653l11 4.5a.5.5 0 0 1-.074.949l-4.349 1.041a1 1 0 0 0-.74.739l-1.04 4.35a.5.5 0 0 1-.95.074z" fill="url(#dsh-cua-plus-g)" stroke="url(#dsh-cua-plus-g)" stroke-width="2" stroke-linejoin="round" />
+    <path d="m5.1 8-2.9-.8" stroke="#51CFDB" stroke-width="2" stroke-linecap="round" />
+    <path d="m6 12-1.9 2" stroke="#51CFDB" stroke-width="2" stroke-linecap="round" />
+    <path d="M7.2 2.2 8 5.1" stroke="#51CFDB" stroke-width="2" stroke-linecap="round" />
+  </g>
+  <path d="M27 4.5v9M22.5 9h9" stroke="#2FB5A3" stroke-width="2.6" stroke-linecap="round" />
+  <defs>
+    <linearGradient id="dsh-cua-plus-g" x1="9" y1="9" x2="21" y2="21" gradientUnits="userSpaceOnUse">
+      <stop stop-color="#86B8F5" />
+      <stop offset="1" stop-color="#5269E1" />
+    </linearGradient>
+  </defs>
+</svg>

@@ -1,0 +1,51 @@
+{
+  "name": "dsh-cua-plus",
+  "version": "0.1.0",
+  "private": true,
+  "description": "Replaces the built-in Windows computer use provider of DeepSeek Harness with a tuned fork.",
+  "license": "MIT",
+  "type": "module",
+  "exports": {
+    ".": "./lib/windows.js",
+    "./locale/*.json": "./locale/*.json",
+    "./icon": "./icon.svg",
+    "./package.json": "./package.json"
+  },
+  "engines": {
+    "node": ">=22.12",
+    "dsh": ">=0.3.0-rc.2 <0.3.1"
+  },
+  "peerDependencies": {
+    "@deepseek-ai/dsh-cua": ">=0.3.0-rc.2 <0.3.1",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.3.1",
+    "@deepseek-ai/dsh-native-command": ">=0.3.0-rc.2 <0.3.1",
+    "@deepseek-ai/dsh-atomic-write": ">=0.3.0-rc.2 <0.3.1",
+    "@deepseek-ai/schemastery": "^3.20.0",
+    "zod": "^4.6.6"
+  },
+  "dsh": {
+    "bundle": {
+      "patch": "./cordis.patch.yml",
+      "platforms": [
+        "win32"
+      ]
+    }
+  },
+  "files": [
+    "lib/windows.js",
+    "native/bin/win-x64",
+    "cordis.patch.yml",
+    "locale/*.json",
+    "icon.svg",
+    "LICENSE",
+    "README.md"
+  ],
+  "scripts": {
+    "build": "node scripts/build.mjs",
+    "build:ts": "node scripts/build.mjs ts",
+    "build:native": "node scripts/build.mjs native"
+  },
+  "devDependencies": {
+    "esbuild": "^0.28.2"
+  }
+}
