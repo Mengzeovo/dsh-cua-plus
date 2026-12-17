@@ -52,7 +52,7 @@ document.getElementById('start').addEventListener('click', () => {
   slot.replaceChildren();
   setTimeout(() => {
     const b = document.createElement('button');
-    b.id = 'confirm';
+    b.id = 'confirm-' + r;
     b.textContent = '确认';
     b.addEventListener('click', () => send('clicked-' + r, String(performance.now()), 'click'));
     slot.append(b);
@@ -142,7 +142,7 @@ export async function startFormFixture({ fields = 50 } = {}) {
   return servePage('/form', title, formHtml(title, fields))
 }
 
-/** 动态按钮靶子：每次按下“开始”（id=start），延迟 delayMs 后插入“确认”（id=confirm）；上报 shown-轮次、clicked-轮次（页面时钟毫秒）。 */
+/** 动态按钮靶子：每次按下“开始”（id=start），延迟 delayMs 后插入“确认”（id=confirm-轮次，每轮不同，避免把上一轮的旧按钮当成新的）；上报 shown-轮次、clicked-轮次（页面时钟毫秒）。 */
 export async function startDynamicFixture({ delayMs = 1000 } = {}) {
   const title = `dsh-cua dynamic ${delayMs} ${suffix()}`
   return servePage('/dynamic', title, dynamicHtml(title, delayMs))

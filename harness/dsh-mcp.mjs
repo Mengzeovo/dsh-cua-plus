@@ -1,10 +1,28 @@
 // 最小 MCP stdio 客户端：启动 dsh --profile cua-mcp，调用 cua_run_code，并按白名单应答应用授权。
-import { spawn } from 'node:child_process'
-import { mkdirSync } from 'node:fs'
+import { spawn, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { dirname, join } from 'node:path'
 import { once } from 'node:events'
 import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { dshCli, dshExe, dshHome } from './paths.mjs'
+
+/**
+ * 用 DSH_CUA_PATCH 换后端时，补丁里按包名引用的插件必须先装进这个 home 的 cua-mcp 配置，
+ * 否则 DSH 不给它解析 @deepseek-ai/* 依赖。插件目录取 DSH_CUA_PLUS_DIR，默认是补丁文件上两级（<仓库>/dev/xxx.patch.yml）。
+ */
+function ensurePlusInstalled(home) {
+  const patch = process.env.DSH_CUA_PATCH
+  if (!patch) return
+  const plusDir = process.env.DSH_CUA_PLUS_DIR ?? dirname(dirname(patch))
+  const manifest = join(home, 'profiles', 'cua-mcp', 'package.json')
+  const name = JSON.parse(readFileSync(join(plusDir, 'package.json'), 'utf8')).name
+  if (existsSync(manifest) && JSON.parse(readFileSync(manifest, 'utf8')).dependencies?.[name]) return
+  const r = spawnSync(dshExe, ['--expose-internals', dshCli, 'plugin', '--profile', 'cua-mcp', 'add', `link:${plusDir.replace(/\\/g, '/')}`], {
+    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home }, encoding: 'utf8', timeout: 300_000, windowsHide: true,
+  })
+  if (r.status !== 0) throw new Error(`把 ${name} 装进 ${home} 失败：${r.stdout}\n${r.stderr}`)
+}
 
 /**
  * 连接 cua-mcp。
@@ -14,7 +32,10 @@ import { dshCli, dshExe, dshHome } from './paths.mjs'
  */
 export async function connectCua({ allowApps = [], consent = 'elicit', startupTimeoutMs = 180_000, home = dshHome } = {}) {
   mkdirSync(home, { recursive: true })
-  const child = spawn(dshExe, ['--expose-internals', dshCli, '--profile', 'cua-mcp'], {
+  ensurePlusInstalled(home)
+  // DSH_CUA_PATCH：额外的补丁层（例如 dsh-cua-plus/dev/cua-mcp.patch.yml），用来换成被测的 Windows 后端。
+  const patch = process.env.DSH_CUA_PATCH ? ['--patch', process.env.DSH_CUA_PATCH] : []
+  const child = spawn(dshExe, ['--expose-internals', dshCli, '--profile', 'cua-mcp', ...patch], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home, DSH_CUA_CONSENT: consent },
     stdio: ['pipe', 'pipe', 'pipe'],
     windowsHide: true,

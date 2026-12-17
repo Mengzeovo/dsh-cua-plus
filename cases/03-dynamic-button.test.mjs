@@ -31,7 +31,7 @@ for (const delayMs of [500, 3000]) {
         for (let round = 1; round <= ROUNDS; round++) {
           let run
           try {
-            run = await cua.run(waitAndPress({ start: 'start', target: 'confirm', strategy, timeoutMs: delayMs + 15_000 }), `Round ${round}: wait and press (${strategy})`, delayMs + 60_000)
+            run = await cua.run(waitAndPress({ start: 'start', target: `confirm-${round}`, strategy, timeoutMs: delayMs + 15_000 }), `Round ${round}: wait and press (${strategy})`, delayMs + 60_000)
           } catch (e) {
             throw new Error(`第 ${round} 轮失败：${e.message.slice(0, 600)} | 页面记录：${JSON.stringify(fixture.state)}`)
           }

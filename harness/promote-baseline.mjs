@@ -10,6 +10,8 @@ const latest = new Map()
 for (const name of readdirSync(runs).filter(n => n.endsWith('.json')).sort()) {
   const data = JSON.parse(readFileSync(join(runs, name), 'utf8'))
   if (data.desktop?.locked !== false) continue
+  // 基线只收原版（没有替换后端）的结果。
+  if ((data.variant ?? 'native') !== 'native') continue
   latest.set(data.caseId, name)
 }
 for (const [caseId, name] of latest) {

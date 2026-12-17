@@ -6,6 +6,14 @@ import { join } from 'node:path'
 import { dshCli, dshExe, root } from './paths.mjs'
 import { desktopState } from './desktop.mjs'
 
+/** 正在运行的 Windows 辅助程序路径，用来确认这次结果确实来自被测的后端。 */
+function helperPaths() {
+  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+    "Get-CimInstance Win32_Process -Filter \"Name='dsh-cua-windows.exe'\" | ForEach-Object { $_.ExecutablePath } | Sort-Object -Unique"],
+    { encoding: 'utf8', timeout: 30_000, windowsHide: true })
+  return (r.stdout ?? '').trim().split(/\r?\n/).filter(Boolean)
+}
+
 let version
 /** 被测 DSH 的版本，只查一次。 */
 export function dshVersion() {
@@ -34,7 +42,8 @@ export async function record(caseId, data) {
   const file = join(dir, `${at.replace(/[:.]/g, '-')}-${caseId}.json`)
   const cpu = os.cpus()
   writeFileSync(file, JSON.stringify({
-    caseId, at, dsh: dshVersion(), node: process.version, desktop: desktopState(),
+    caseId, at, dsh: dshVersion(), variant: process.env.DSH_CUA_VARIANT ?? 'native', patch: process.env.DSH_CUA_PATCH ?? null,
+    node: process.version, desktop: desktopState(), helpers: helperPaths(),
     host: { platform: process.platform, release: os.release(), cpu: cpu[0]?.model, cores: cpu.length },
     ...data,
   }, null, 2))
