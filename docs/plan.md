@@ -19,18 +19,18 @@
 | 7. 两个应用并行 | 网页 + 记事本 | 桌面操作排队对并行的影响 |
 | 8. 画布拖拽 | 网页 canvas | 只能靠坐标和截图时的表现 |
 
-## 用例状态（2026-12-17）
+## 用例状态（2026-12-17 上午）
 
 | 用例 | 文件 | 状态 |
 | --- | --- | --- |
 | 1 批量填字段 | `cases/01-form-fill.test.mjs` | 有解锁基线 |
 | 2 长列表 | `cases/02-long-list.test.mjs` | 有解锁基线 |
-| 3 动态按钮 | `cases/03-dynamic-button.test.mjs` | 能跑；正式基线待解锁重跑 |
-| 4 框架矩阵（Chromium、WinForms 两种 DPI、WPF） | `cases/04-framework-matrix.test.mjs` | 能跑；锁屏时跑过一次，待解锁重跑；UWP（计算器）待加 |
+| 3 动态按钮 | `cases/03-dynamic-button.test.mjs` | 有解锁基线 |
+| 4 框架矩阵（Chromium、WinForms 两种 DPI、WPF） | `cases/04-framework-matrix.test.mjs` | 有解锁基线；UWP（计算器）待加 |
 | 5 用户同时在操作 | `cases/05-user-active.test.mjs` | 已写好；会模拟系统鼠标输入，默认跳过，告知用户后设置 `DSH_CUA_ALLOW_INPUT=1` 运行 |
-| 6 截图成本 | `cases/06-screenshot-cost.test.mjs` | 能跑；待解锁重跑，并补一个内容复杂的窗口 |
-| 7 两个连接并行 | `cases/07-parallel-apps.test.mjs` | 能跑（共用 home / 分开 home）；待解锁重跑 |
-| 8 坐标拖拽 | `cases/08-coordinate-drag.test.mjs` | 能跑；待解锁重跑；网页 canvas 版待加 |
+| 6 截图成本 | `cases/06-screenshot-cost.test.mjs` | 有解锁基线；内容复杂的窗口待加 |
+| 7 两个连接并行 | `cases/07-parallel-apps.test.mjs` | 有解锁基线（共用 home / 分开 home） |
+| 8 坐标拖拽 | `cases/08-coordinate-drag.test.mjs` | 有解锁基线；网页 canvas 版待加 |
 
 ## 指标（初稿）
 

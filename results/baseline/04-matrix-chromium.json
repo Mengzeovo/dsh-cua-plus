@@ -1,0 +1,77 @@
+{
+  "caseId": "04-matrix-chromium",
+  "at": "2026-12-17T01:39:38.833Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 36860
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "target": "chromium",
+  "firstContent": {
+    "reads": 1,
+    "ms": 420,
+    "relaunched": false,
+    "failedAttempts": []
+  },
+  "rows": [
+    {
+      "op": "read",
+      "ms": 396,
+      "lines": 28,
+      "missing": [],
+      "effective": true
+    },
+    {
+      "op": "invoke 按钮",
+      "ms": 39,
+      "dispatched": true,
+      "effective": true
+    },
+    {
+      "op": "setValue 文本框",
+      "ms": 24,
+      "effective": true
+    },
+    {
+      "op": "click 按钮（模拟点击）",
+      "ms": 8,
+      "effective": true
+    },
+    {
+      "op": "click + typeText",
+      "ms": 38,
+      "effective": true
+    },
+    {
+      "op": "Toggle 复选框",
+      "ms": 37,
+      "effective": true
+    },
+    {
+      "op": "下拉框选“乙”（展开后选列表项）",
+      "ms": 869,
+      "effective": true
+    },
+    {
+      "op": "组合键 Ctrl+A 再 Delete 清空文本框",
+      "ms": 384,
+      "effective": true
+    },
+    {
+      "op": "截图",
+      "ms": 280,
+      "width": 1332,
+      "height": 1491,
+      "effective": true
+    }
+  ]
+}

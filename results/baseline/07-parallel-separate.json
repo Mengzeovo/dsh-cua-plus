@@ -1,0 +1,75 @@
+{
+  "caseId": "07-parallel-separate",
+  "at": "2026-12-17T01:35:23.251Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 938
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "homes": "separate",
+  "n": 10,
+  "sequentialMs": 1410,
+  "parallelMs": 1657,
+  "ratio": 1.18,
+  "sequential": [
+    {
+      "side": "winforms",
+      "totalMs": 250,
+      "op": {
+        "n": 10,
+        "p50": 25,
+        "p95": 27,
+        "max": 27,
+        "mean": 25.1,
+        "sum": 251
+      }
+    },
+    {
+      "side": "wpf",
+      "totalMs": 291,
+      "op": {
+        "n": 10,
+        "p50": 26,
+        "p95": 52,
+        "max": 52,
+        "mean": 29.2,
+        "sum": 292
+      }
+    }
+  ],
+  "parallel": [
+    {
+      "side": "winforms",
+      "totalMs": 1134,
+      "op": {
+        "n": 10,
+        "p50": 75,
+        "p95": 455,
+        "max": 455,
+        "mean": 113.4,
+        "sum": 1134
+      }
+    },
+    {
+      "side": "wpf",
+      "totalMs": 749,
+      "op": {
+        "n": 10,
+        "p50": 73,
+        "p95": 81,
+        "max": 81,
+        "mean": 74.8,
+        "sum": 748
+      }
+    }
+  ]
+}

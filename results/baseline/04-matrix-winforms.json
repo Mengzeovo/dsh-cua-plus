@@ -1,0 +1,77 @@
+{
+  "caseId": "04-matrix-winforms",
+  "at": "2026-12-17T01:38:00.058Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 4437
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "target": "winforms",
+  "firstContent": {
+    "reads": 1,
+    "ms": 480,
+    "relaunched": false,
+    "failedAttempts": []
+  },
+  "rows": [
+    {
+      "op": "read",
+      "ms": 428,
+      "lines": 16,
+      "missing": [],
+      "effective": true
+    },
+    {
+      "op": "invoke 按钮",
+      "ms": 47,
+      "dispatched": true,
+      "effective": true
+    },
+    {
+      "op": "setValue 文本框",
+      "ms": 22,
+      "effective": true
+    },
+    {
+      "op": "click 按钮（模拟点击）",
+      "ms": 7,
+      "effective": true
+    },
+    {
+      "op": "click + typeText",
+      "ms": 552,
+      "effective": true
+    },
+    {
+      "op": "Toggle 复选框",
+      "ms": 35,
+      "effective": true
+    },
+    {
+      "op": "下拉框选“乙”（展开后选列表项）",
+      "ms": 1258,
+      "effective": true
+    },
+    {
+      "op": "组合键 Ctrl+A 再 Delete 清空文本框",
+      "ms": 396,
+      "effective": true
+    },
+    {
+      "op": "截图",
+      "ms": 204,
+      "width": 758,
+      "height": 529,
+      "effective": true
+    }
+  ]
+}

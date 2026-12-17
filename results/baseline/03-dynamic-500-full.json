@@ -1,0 +1,99 @@
+{
+  "caseId": "03-dynamic-500-full",
+  "at": "2026-12-17T01:32:10.455Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 158907
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "delayMs": 500,
+  "strategy": "full",
+  "firstContent": {
+    "reads": 1,
+    "ms": 358,
+    "relaunched": false,
+    "failedAttempts": []
+  },
+  "reaction": {
+    "n": 5,
+    "p50": 207.6,
+    "p95": 283.9,
+    "max": 283.9,
+    "mean": 226.4,
+    "sum": 1132.1
+  },
+  "read": {
+    "n": 10,
+    "p50": 346,
+    "p95": 402,
+    "max": 402,
+    "mean": 353.8,
+    "sum": 3538
+  },
+  "rounds": [
+    {
+      "round": 1,
+      "reactionMs": 207.60000002384186,
+      "reads": 2,
+      "readMs": [
+        348,
+        337
+      ],
+      "invokeMs": 23,
+      "loopMs": 707
+    },
+    {
+      "round": 2,
+      "reactionMs": 239,
+      "reads": 2,
+      "readMs": [
+        346,
+        374
+      ],
+      "invokeMs": 28,
+      "loopMs": 748
+    },
+    {
+      "round": 3,
+      "reactionMs": 283.89999997615814,
+      "reads": 2,
+      "readMs": [
+        362,
+        402
+      ],
+      "invokeMs": 26,
+      "loopMs": 791
+    },
+    {
+      "round": 4,
+      "reactionMs": 198.30000007152557,
+      "reads": 2,
+      "readMs": [
+        346,
+        339
+      ],
+      "invokeMs": 22,
+      "loopMs": 707
+    },
+    {
+      "round": 5,
+      "reactionMs": 203.29999995231628,
+      "reads": 2,
+      "readMs": [
+        344,
+        340
+      ],
+      "invokeMs": 23,
+      "loopMs": 707
+    }
+  ]
+}

@@ -2,7 +2,8 @@
 
 /**
  * 生成一段程序：按标题找到靶子窗口，存进 globalThis.fx = { app, win, info, findControl }。
- * findControl(tree, { role, name, automationId }) 在控件树文本里找唯一匹配的控件，返回它的元素 ID。
+ * findControl(tree, { role, name, automationId, pattern }) 在控件树文本里找唯一匹配的控件，返回它的元素 ID。
+ * pattern：要求这一行的 patterns 里有它，例如 WPF 下拉框展开后同名列表项出现两份，只有一份带 SelectionItem。
  * @param {{ app: RegExp, title: string, timeoutMs?: number }} target
  */
 export function selectWindow({ app, title, timeoutMs = 20_000 }) {
@@ -32,6 +33,7 @@ export function selectWindow({ app, title, timeoutMs = 20_000 }) {
     '    if (want.role && role !== want.role) continue;',
     '    if (want.automationId && !rest.includes(`automationId=${JSON.stringify(want.automationId)}`)) continue;',
     '    if (want.name && !rest.split(" = ")[0].includes(` ${JSON.stringify(want.name)}`)) continue;',
+    '    if (want.pattern && !rest.includes(`"${want.pattern}"`)) continue;',
     '    hits.push(id);',
     '  }',
     '  const unique = [...new Set(hits)];',

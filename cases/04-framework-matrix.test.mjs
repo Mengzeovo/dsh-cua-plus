@@ -26,7 +26,9 @@ const targets = [
   { name: 'wpf', start: () => startNativeFixture({ mode: 'wpf' }), app: /dsh-cua-fixture\.exe$/i },
 ]
 
-for (const target of targets) {
+// DSH_CUA_TARGETS=chromium,wpf 只跑指定的框架。
+const only = process.env.DSH_CUA_TARGETS?.split(',')
+for (const target of targets.filter(t => !only || only.includes(t.name))) {
   describe(`能力矩阵 · ${target.name}`, { skip }, () => {
     let fixture, browser, firstContent
     before(async () => {
@@ -39,6 +41,7 @@ for (const target of targets) {
       for (const op of matrixOperations) {
         const row = { op: op.name }
         const before = { ...fixture.state }
+        const seen = fixture.events.length
         try {
           const run = await cua.run(op.program, `Matrix ${target.name}: ${op.name}`, 60_000)
           Object.assign(row, JSON.parse(run.text.split('\n').find(l => l.startsWith('{')) ?? '{}'))
@@ -47,6 +50,8 @@ for (const target of targets) {
           row.error = /([A-Z][A-Z_]{3,}):/.exec(e.message)?.[1] ?? e.message.slice(0, 160)
           row.effective = false
         }
+        // 没生效时记下靶子实际上报了什么，方便判断是操作没到还是核对条件不对。
+        if (!row.effective) row.observed = fixture.events.slice(seen).map(e => [e.field, e.value, e.via]).slice(0, 10)
         rows.push(row)
       }
       await record(`04-matrix-${target.name}`, { target: target.name, firstContent, rows })

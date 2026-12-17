@@ -1,0 +1,98 @@
+{
+  "caseId": "06-screenshot-480x360",
+  "at": "2026-12-17T01:34:37.317Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 859
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "window": {
+    "width": 480,
+    "height": 360
+  },
+  "image": {
+    "width": 462,
+    "height": 351,
+    "mime": "image/png"
+  },
+  "ms": {
+    "n": 5,
+    "p50": 131,
+    "p95": 246,
+    "max": 246,
+    "mean": 162,
+    "sum": 810
+  },
+  "callMs": {
+    "n": 5,
+    "p50": 135,
+    "p95": 252,
+    "max": 252,
+    "mean": 166.8,
+    "sum": 834
+  },
+  "bytes": {
+    "n": 5,
+    "p50": 9032,
+    "p95": 9045,
+    "max": 9045,
+    "mean": 9032,
+    "sum": 45160
+  },
+  "shots": [
+    {
+      "ms": 246,
+      "width": 462,
+      "height": 351,
+      "callMs": 252,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 9019
+    },
+    {
+      "ms": 131,
+      "width": 462,
+      "height": 351,
+      "callMs": 135,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 9045
+    },
+    {
+      "ms": 123,
+      "width": 462,
+      "height": 351,
+      "callMs": 127,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 9032
+    },
+    {
+      "ms": 190,
+      "width": 462,
+      "height": 351,
+      "callMs": 196,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 9032
+    },
+    {
+      "ms": 120,
+      "width": 462,
+      "height": 351,
+      "callMs": 124,
+      "images": 1,
+      "mime": "image/png",
+      "bytes": 9032
+    }
+  ]
+}

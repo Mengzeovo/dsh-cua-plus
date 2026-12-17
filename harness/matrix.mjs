@@ -65,7 +65,7 @@ export const matrixOperations = [
         "await fx.win.performAction(combo1, 'ExpandCollapse.Expand');",
         'await new Promise(r => setTimeout(r, 300));',
         'const open = await fx.win.getAccessibilityTree({ includeMenus: true });',
-        "const item = fx.findControl(open, { role: 'ListItem', name: '乙' });",
+        "const item = fx.findControl(open, { role: 'ListItem', name: '乙', pattern: 'SelectionItem' });",
         "await fx.win.performAction(item, 'SelectionItem.Select');",
         "try { await fx.win.performAction(combo1, 'ExpandCollapse.Collapse'); } catch {}",
       ].join('\n')),
