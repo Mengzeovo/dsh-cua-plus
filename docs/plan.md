@@ -27,7 +27,7 @@
 | 2 长列表 | `cases/02-long-list.test.mjs` | 有解锁基线 |
 | 3 动态按钮 | `cases/03-dynamic-button.test.mjs` | 有解锁基线 |
 | 4 框架矩阵（Chromium、WinForms 两种 DPI、WPF） | `cases/04-framework-matrix.test.mjs` | 有解锁基线；UWP（计算器）待加 |
-| 5 用户同时在操作 | `cases/05-user-active.test.mjs` | 已写好；会模拟系统鼠标输入，默认跳过，告知用户后设置 `DSH_CUA_ALLOW_INPUT=1` 运行 |
+| 5 用户同时在操作 | `cases/05-user-active.test.mjs` | 有解锁基线；约 27 秒，会模拟系统鼠标输入，默认跳过，告知用户后设置 `DSH_CUA_ALLOW_INPUT=1` 运行 |
 | 6 截图成本 | `cases/06-screenshot-cost.test.mjs` | 有解锁基线；内容复杂的窗口待加 |
 | 7 两个连接并行 | `cases/07-parallel-apps.test.mjs` | 有解锁基线（共用 home / 分开 home） |
 | 8 坐标拖拽 | `cases/08-coordinate-drag.test.mjs` | 有解锁基线；网页 canvas 版待加 |

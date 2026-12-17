@@ -87,8 +87,8 @@ export async function connectCua({ allowApps = [], consent = 'elicit', startupTi
     },
     async close() {
       child.stdin.end()
-      await Promise.race([exited, delay(15_000)])
-      if (child.exitCode === null) child.kill()
+      await Promise.race([exited, delay(3_000)])
+      if (child.exitCode === null) { child.kill(); await Promise.race([exited, delay(3_000)]) }
     },
   }
 }

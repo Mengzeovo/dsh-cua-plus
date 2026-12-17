@@ -1,0 +1,105 @@
+{
+  "caseId": "05-user-active-300",
+  "at": "2026-12-17T01:47:22.139Z",
+  "dsh": "0.3.0-rc.2",
+  "node": "v24.15.0",
+  "desktop": {
+    "locked": false,
+    "sessionFlags": 1,
+    "logonUI": false,
+    "idleMs": 579
+  },
+  "host": {
+    "platform": "win32",
+    "release": "10.0.26300",
+    "cpu": "AMD Ryzen 9 9950X 16-Core Processor            ",
+    "cores": 32
+  },
+  "intervalMs": 300,
+  "jiggleMs": 5644,
+  "setValue": {
+    "ok": 5,
+    "n": 5,
+    "ms": {
+      "n": 5,
+      "p50": 23,
+      "p95": 23,
+      "max": 23,
+      "mean": 22.6,
+      "sum": 113
+    },
+    "codes": {}
+  },
+  "typing": {
+    "ok": 0,
+    "n": 5,
+    "ms": {
+      "n": 5,
+      "p50": 1025,
+      "p95": 1036,
+      "max": 1036,
+      "mean": 1025.4,
+      "sum": 5127
+    },
+    "codes": {
+      "USER_ACTIVE": 5
+    }
+  },
+  "rows": [
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 22
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 23
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 23
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 22
+    },
+    {
+      "name": "setValue",
+      "ok": true,
+      "ms": 23
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1034,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1021,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1011,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1025,
+      "code": "USER_ACTIVE"
+    },
+    {
+      "name": "click+typeText",
+      "ok": false,
+      "ms": 1036,
+      "code": "USER_ACTIVE"
+    }
+  ]
+}

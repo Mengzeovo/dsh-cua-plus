@@ -71,20 +71,22 @@ export async function startNativeFixture({ mode, position = { x: 120, y: 120 }, 
 }
 /**
  * 模拟“用户正在用电脑”：durationMs 内每隔 intervalMs 把系统鼠标来回移动 1 像素。这是真实的系统输入，运行前要先告知用户。
- * 返回 { done: Promise<number>（移动次数）, stop() }。
+ * 返回 { stop(): number（模拟输入实际持续的毫秒数） }。
  */
 export async function startJiggle({ durationMs, intervalMs }) {
   const exe = ensureNativeFixture()
   const child = spawn(exe, ['jiggle', 'jiggle', String(durationMs), String(intervalMs)], { stdio: ['ignore', 'pipe', 'ignore'], windowsHide: true })
-  let ticks
   let ready
   const readyPromise = new Promise(r => { ready = r })
   createInterface({ input: child.stdout }).on('line', line => {
-    try { const e = JSON.parse(line); if (e.field === 'ready') ready(); if (e.field === 'done') ticks = Number(e.value) } catch {}
+    try { const e = JSON.parse(line); if (e.field === 'ready') ready() } catch {}
   })
   await Promise.race([readyPromise, delay(10_000)])
+  const startedAt = Date.now()
   return {
-    done: once(child, 'exit').then(() => ticks),
-    stop() { if (child.exitCode === null) child.kill() },
+    stop() {
+      if (child.exitCode === null) child.kill()
+      return Date.now() - startedAt
+    },
   }
 }

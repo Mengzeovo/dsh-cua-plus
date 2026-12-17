@@ -5,7 +5,15 @@
 // - Windows 11 锁屏时输入桌面名仍是 Default，DSH 按输入桌面名判断锁屏，getCapabilities().sessionLocked 会报 false。
 import { spawnSync } from 'node:child_process'
 
+let cached
+/** 采样结果缓存 10 秒：每次采样都要起一个 PowerShell 进程（约 0.5–1 秒）。 */
 export function desktopState() {
+  if (cached && Date.now() - cached.at < 10_000) return cached.value
+  cached = { at: Date.now(), value: sampleDesktop() }
+  return cached.value
+}
+
+function sampleDesktop() {
   const script = [
     "Add-Type -Namespace W5 -Name S -MemberDefinition '[DllImport(\"wtsapi32.dll\", SetLastError=true)] public static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes); [DllImport(\"wtsapi32.dll\")] public static extern void WTSFreeMemory(IntPtr p); [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; } [DllImport(\"user32.dll\")] public static extern bool GetLastInputInfo(ref LII p);'",
     '$sid = (Get-Process -Id $PID).SessionId; $buf = [IntPtr]::Zero; $n = 0; $flags = -1',

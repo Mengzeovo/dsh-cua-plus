@@ -35,7 +35,7 @@ npm run baseline    # 把每个用例最近一次解锁状态下的结果复制�
 环境变量：
 
 - `DSH_CUA_ALLOW_LOCKED=1`：锁屏时也强制运行（只用于调试，结果会标记 `desktop.locked: true`，不当基线）。
-- `DSH_CUA_ALLOW_INPUT=1`：运行用例 5，它会模拟系统鼠标输入，运行前先告知用户。
+- `DSH_CUA_ALLOW_INPUT=1`：运行用例 5（约 27 秒），它会模拟系统鼠标输入（鼠标 1 像素抖动，合计约 12 秒），运行前先告知用户。
 - `DSH_CUA_HOME`：cua-mcp 用的 Harness home，默认 `%LOCALAPPDATA%\dsh-cua\home`。
 - `DSH_CUA_BROWSER`：`edge`（默认）或 `chrome`。
 
