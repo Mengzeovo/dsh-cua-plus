@@ -130,3 +130,59 @@
 - 大树反过来是测试机慢：每 1000 个元素约 0.9 秒，宿主机约 0.4 秒，虚拟化下跨进程调用更贵。
 - plus-0.1.0（本地重新编译、代码未改）与原版一致：稳定的指标比值在 0.95–1.03；反应延迟这类抖动大的指标在 0.9–1.2 之间来回，没有一致方向。
 - `typeText` 填 50 个字段偶发出错，两边都有：6 次里原版 1 次、plus 2 次。其中一次 50 个字段里有 7 个没收到完整的值，另外两次在填写途中报错退出（当时没留完整输出，`harness/ab.mjs` 已改为保存）。要单独排查。
+
+## 第一轮优化与复测（2026-12-17）
+
+针对上述三项问题，在 `upstream/computer-use/cua-windows/` 完成了三笔独立修复与单元测试补齐（`Protocol.Tests.csproj` 累计 **1566/1566** 全通过），并在宿主机与测试机完成前后对照和全量回归：
+
+### 1. Win11 锁屏检测修复与 SessionId 热点消除（`5a8379f`）
+
+- **补充根因**：Win11 默认锁屏先显示现代锁屏幕布（`LockApp`），此时输入桌面名仍为 `Default`；只有跳过幕布直达 Winlogon 密码页（例如测试机首次配置 `dsh-cua-setup.cmd` 设置了 `NoLockScreen=1`）时 `OpenInputDesktop` 才会返回 `ERROR_ACCESS_DENIED (5)`。此外，`DesktopSession.Locked()` 每次新建 `Process.GetCurrentProcess().SessionId`，在 `net48` 下触发全系统进程快照，宿主机单次耗时约 15.5 毫秒。
+- **改动**：`Win32.cs` 将 `WTSQuerySessionInformation` 显式设为 `CharSet.Unicode` 并定义精确的 `WTSINFOEXW`（232 字节，`SessionState` 偏移 12、`SessionFlags` 偏移 16）；`DesktopSession.cs` 改用 `WTS_CURRENT_SESSION (-1)` 优先查 `WTSSessionInfoEx (25)`（兼容 Win7/2008R2 标志反转、异常回退 `WTSConnectState (8)`、始终 `WTSFreeMemory`），同时保留 `OpenInputDesktop` + `"Default"` 检测覆盖 UAC 安全桌面与独立屏保，严格维持 `true / false / null` 三态与 fail-closed 语义。
+- **测试机（Win11 26300）三态对照**（临时置 `NoLockScreen=0` 复现 Win11 默认锁屏幕布，靶子为 WinForms `dsh-cua-fixture.exe`，测完已还原 `NoLockScreen=1`）：
+
+| 阶段 / 系统实测状态 | 操作 | 原版 DSH（0.3.0-rc.2） | `dsh-cua-plus`（`5a8379f`） |
+| --- | --- | --- | --- |
+| **解锁态**（`Default`, `flags=1`, `LogonUI=false`） | `getCapabilities` / 5 项操作 | `sessionLocked: false` (39 ms)；5 项全通过 | `sessionLocked: false` (17 ms)；5 项全通过 |
+| **Win11 默认锁屏态**（`Default`, `flags=0`, `LogonUI=true`, `LockApp=true`） | `getCapabilities`<br>`listApps` / `setValue` / `invoke` / `getState` / `screenshot`<br>靶子状态 / `idleMs` | **误报 `sessionLocked: false`** (22 ms)<br>全部放行（13 / **2024** / **4045** / **2150** / 102 ms）<br>靶子被改写，`idleMs` 被清零（140453 → 3296 ms） | **准确 `sessionLocked: true`** (7 ms)<br>全部 **`SESSION_LOCKED`**（23 / **15** / **15** / **14** / **14** ms）<br>靶子零改动，`idleMs` 正常递增（3296 → 4500 ms）；新连接同报 `true` |
+| **VNC 解锁恢复态**（`Default`, `flags=1`, `LogonUI=false`, `LockApp=true` 挂起） | 同连接与新连接验证 | — | 立即恢复 `sessionLocked: false` (11 ms)，5 项操作全部通过，不受挂起 `LockApp` 影响 |
+
+### 2. 宿主机读树 ~350 毫秒固定开销定位与消除（`30735e2`）
+
+- **根因更正**（更新上节判断）：宿主机额外 300–350 毫秒固定开销**并非第三方软件拖慢 UIA**（宿主机纯 UIA 读小窗口仅 4–44 毫秒），而是 `net48` 下 `DesktopWindows.ResolveWindow` 对桌面全部其他可见顶层窗口逐一调用 `Process.GetProcessById(pid).ProcessName`，每次触发 `NtQuerySystemInformation(SystemProcessInformation)` 枚举全机进程与线程（宿主机 ~650 进程 / 17,400 线程 × ~20 窗口 ≈ 330–365 毫秒；干净测试机窗口与进程少，因此未显现）。
+- **改动**：移除热路径 `Process.ProcessName` 与 `Process.SessionId`，直接复用已打开的 `PROCESS_QUERY_LIMITED_INFORMATION` 句柄调用一次 `QueryFullProcessImageNameW` 经 `Path.GetFileNameWithoutExtension` 提取进程名；`DesktopWindows.Observe` 将多窗口 `SHGetPropertyStoreForWindow` 合并为单次 STA 批量调用；`Applications.CurrentSession` 改用 `ProcessIdToSessionId`。
+- **宿主机只读前后对照**（662 进程 / 17,378 线程 / 20 可见顶层窗口；真实 `dsh-cua-windows.exe` 私有管道读取已有 8 行微信窗口，p50 / mean）：
+
+| 指标（宿主机只读） | 优化前（`5a8379f`，已除 SessionId 热点） | 优化后（`30735e2`） | 提速 |
+| --- | --- | --- | --- |
+| `DesktopWindows.Observe`（20 窗口微基准） | 370.00 / 361.70 ms | **1.87 / 2.20 ms** | **198×** |
+| ├ `ProcessName` / `Image+ProcName` | 364.11 / 354.05 ms | **0.39 / 0.41 ms** | **934×** |
+| └ `ReadWindowAumid`（STA + COM） | 4.28 ms | **0.21 ms** | **20×** |
+| `listApps`（14 应用，完全一致） | 331.16 / 326.55 ms | **2.19 / 2.74 ms** | **151×** |
+| `listWindows` | 292.20 / 298.85 ms | **3.00 / 2.82 ms** | **97×** |
+| `getState`（8 行窗口） | 330.05 / 334.70 ms | **9.71 / 9.98 ms** | **34×** |
+| `getState(showDiff: true)` | 320.76 / 317.98 ms | **10.08 / 10.21 ms** | **32×** |
+
+### 3. 表单 `typeText` 偶发丢字/报错根因修复与后台输入加固（`28ecffd`）
+
+- **根因**：并非 `typeText` 本身丢字符或安静期触发（所有失败样本 `userActiveRetries=0`），而是 Chromium/Edge 的 `ScrollItem.ScrollIntoView` 触发异步 60Hz 平滑滚动且 UIA `BoundingRectangle` 延迟同步，紧随其后的 `click(elementId)` 读到过时或滚动中途坐标——坐标仍在窗口外时直接报 `INVALID_ARGUMENT: Coordinates must be inside the observed window`，落在空白表单或下方字段时则导致失焦空值或跨字段串字。原版与未改代码在测试机累计复现 6/14（43%）失败。
+- **改动**：`ScrollSettling.cs` + `AccessibilityActions.cs` 在 `ScrollItem.ScrollIntoView` 后做短轮询稳态等待（已在窗内未移位 0ms 快放行，否则等中心入窗且连续两帧四边变化 ≤1px，上限 450ms）；`WindowState` 记录 `LastScrollTick`（涵盖 `ScrollItem.ScrollIntoView`、`Scroll.*`、`scroll()`），`ResolvePointerTargetAsync` 在滚动后 500ms 窗口期或首采越界时做同样稳态确认（无滚动的普通点击保持零开销快路径）；`InputFocus.cs` + `Input.cs` 保护已有子控件焦点免冗余 `SetFocus(window.Handle)`，并校验 `PostMessage` 返回值及时抛出 `WINDOW_CHANGED` / `INPUT_BLOCKED`。
+- **测试机专项验收与全量 8 用例回归**（保持 `01-form-fill.test.mjs` 原版不变）：
+  - **10 轮连续 `01-form-fill.test.mjs` 专项**：**10/10 全通过（0 失败）**，500/500 字段全部精确一致（每轮 `via={"input":482,"change":49}`，`retries=0`）；10 轮中位数：`setValue` 1275.9 ms，`typeText` 3822.7 ms（其中 `scrollIntoView` 11.8 ms、`click` 43.4 ms 含滚动窗口期 1 帧确认、**`typeText` 自身从 ~14.0 ms 降至 8.9 ms**）。
+  - **全量 8 用例回归（23/23 全通过，0 失败）对比 `results/baseline-vm/` 原版基线**：
+
+| 用例 | 核心指标 | 原版 VM 基线 | 优化后 `plus`（`28ecffd`） | 说明 |
+| --- | --- | --- | --- | --- |
+| `01-form-50-setValue` | totalMs / op.p50 / 正确数 | 1151 / 15.5 ms / 50 | **1149 / 15.8 ms / 50** | 持平 |
+| `01-form-50-typeText` | totalMs / op.p50 / 正确数 | 2261 / 37.1 ms / 50（43% 失败） | **3790 / 63.1 ms / 50**（含专项 11/11 全过） | 彻底消除滚动点击竞态 |
+| `02-list-100 / 1000 / 3000` | readMs / invokeMs | 310/35, 2470/24, 7516/32 | **306/50, 2552/36, 7430/32** | 全部通过，大树持平 |
+| `03-dynamic-500 / 3000` (full/diff) | read.p50 | 73 / 79 / 73 / 71 ms | **72 / 73 / 67 / 69 ms** | 均略快 |
+| `04-matrix-chromium` | 生效 / read / click / click+type | 9/9 / 79 / 28 / 33 ms | **9/9 / 75 / 36 / 31 ms** | 全生效，无回归 |
+| `04-matrix-winforms` / `dpi` | 生效 / read / click / click+type | 9/9 / 110 / 7 / 26(25) ms | **9/9 / 112(106) / 8(7) / 18(15) ms** | 普通 click 无开销，打字快 **31–40%** |
+| `04-matrix-wpf` | 生效 / read / click+type | 7/9 / 104 / 17 ms | **7/9 / 110 / 21 ms** | 与原版能力边界一致 |
+| `05-user-active` (800ms) | setValue / typing 成功与 p50 | 5/5 & 5/5 (29 ms) | **5/5 & 5/5 (21 ms)** | 后台打字快 **28%** |
+| `06-screenshot` (480/1024/1600) | ms.p50 | 100 / 110 / 123 ms | **110 / 116 / 123 ms** | 波动范围内 |
+| `07-parallel` (shared / sep) | seq / par | 612/603, 587/1043 ms | **574/595, 560/1014 ms** | 全面略快 |
+| `08-drag` | dragMs / maxOff | [663, 637, 642] ms / 7 px | **[674, 655, 659] ms / 7 px** | 精度一致 |
+
+- **测试机运维备注**：隔离测试机原 Win11 默认账户锁定策略（`Lockout threshold=10 / duration=10min`）在高频 `vmrun` 复现中偶发 4625/4740 导致 10 分钟冷却，已通过 `net accounts /lockoutthreshold:0`（`Never`）解除。
