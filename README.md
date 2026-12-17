@@ -1,6 +1,19 @@
 # dsh-cua-plus
 
-DeepSeek Harness（DSH）自动电脑操作的 Windows 后端分支。目标：像普通插件一样安装，就能替换 DSH 自带的 Windows 后端；卸载后自动恢复。
+基于 **DeepSeek Harness（DSH）原版**（`deepseek-harness` 标签 `dsh-v0.3.0-rc.2`，提交 `3c8592f541`）的 `packages/computer-use` 做的 Windows 自动电脑操作后端优化插件。
+
+本项目并非独立重写的新框架：核心接口、授权机制、通信协议与界面体验全部沿用 DSH 原版，仅在原版 Windows 后端代码之上做可对照验证的增量修复与性能优化。目标是像普通插件一样安装即可替换自带 Windows 后端，卸载后自动恢复原版。
+
+## 相对原版的优化
+
+所有改动均基于 `upstream` 分支原样导入的上游代码，按「一次一处、先基准后复测」推进，完整测试方法与前后对照数据见 `bench/docs/findings.md`：
+
+1. **修复 Windows 11 锁屏检测漏判并消除 `SessionId` 热点（`5a8379f`）**
+   - 原版仅凭输入桌面名是否为 `Default` 判锁，在 Win11 默认锁屏幕布（`LockApp`）下会误报未锁屏并继续放行操作；改用 `WTSQuerySessionInformationW(WTSSessionInfoEx)` 判断会话锁屏状态，保留原输入桌面名检测覆盖 UAC 安全桌面与屏保，并将热路径的 `Process.GetCurrentProcess().SessionId` 改为 `WTS_CURRENT_SESSION`。
+2. **消除窗口发现热路径的进程快照开销（`30735e2`）**
+   - 原版在 `net48` 下枚举桌面其他可见顶层窗口时调用 `Process.GetProcessById(pid).ProcessName`，多进程/多窗口宿主机每次读树会重复触发全机进程快照；改为复用已打开句柄直接调用 `QueryFullProcessImageNameW` 提取进程名，并将多窗口 AUMID 查询合并为单次 STA 批量调用。宿主机只读实测 8 行窗口 `getState` 从约 330 ms 降至约 9.7 ms，`listApps` 从约 331 ms 降至约 2.2 ms。
+3. **修复 `ScrollIntoView` 异步滚动与元素点击竞态并加固后台输入（`28ecffd`）**
+   - 原版在 Chromium/Edge 触发异步平滑滚动后立即点击元素，容易读到滚动前或滚动中途的过时坐标，导致越界报错、失焦空填或跨字段串字；为 `ScrollIntoView` 与滚动后窗口期内的元素点击补充坐标稳态等待（无滚动普通点击保持零额外开销），并在后台打字路径保护已有子控件焦点、校验 `PostMessage` 返回值。隔离测试机 50 字段表单 `typeText` 从 43% 失败率恢复至 11/11 全通过。
 
 ## 工作方式
 
@@ -42,4 +55,4 @@ npm run build
 
 ## 许可
 
-MIT。上游代码版权归 DeepSeek，见 `upstream/LICENSE`。
+本项目增量代码采用 MIT 协议（见 `LICENSE`）。`upstream/computer-use/` 下来自 DeepSeek Harness 原版的代码版权归 DeepSeek（MIT），详见 `upstream/LICENSE`。
