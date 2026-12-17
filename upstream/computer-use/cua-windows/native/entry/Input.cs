@@ -192,11 +192,14 @@ internal static class Input
             throw new NativeFailure("UNSUPPORTED", $"Windows could not attach to the target UI thread (Win32 error {Marshal.GetLastWin32Error()}). Possible causes include UWP restrictions, an inactive or different desktop, or a missing input queue");
         try
         {
-            // SetFocus will fail for minimized window. Send to top level window anyway.
-            Win32.SetFocus(window.Handle);
-            var info = new Win32.GuiThreadInfo { Size = (uint)Marshal.SizeOf<Win32.GuiThreadInfo>() };
-            var recipient = Win32.GetGUIThreadInfo(targetThread, ref info) && info.Focus != 0
-                ? info.Focus : window.Handle;
+            // Preserve focus already held by the window or one of its child controls; SetFocus may fail for minimized windows,
+            // in which case InputFocus.ResolveRecipient falls back to the top-level window handle.
+            nint ReadFocused()
+            {
+                var info = new Win32.GuiThreadInfo { Size = (uint)Marshal.SizeOf<Win32.GuiThreadInfo>() };
+                return Win32.GetGUIThreadInfo(targetThread, ref info) ? info.Focus : 0;
+            }
+            var recipient = InputFocus.ResolveRecipient(window.Handle, ReadFocused, Win32.IsChild, handle => Win32.SetFocus(handle));
             return action(targetThread, recipient);
         }
         finally
@@ -296,7 +299,12 @@ internal static class Input
                 if (recipient == 0)
                     recipient = await context.Sta.Invoke(_ => WindowInputRecipient(window, context), context.Cancellation);
                 context.Check();
-                Win32.PostMessage(recipient, 0x0102u, (nuint)(ushort)character, (nint)1);
+                if (!Win32.PostMessage(recipient, 0x0102u, (nuint)(ushort)character, (nint)1))
+                {
+                    var error = Marshal.GetLastWin32Error();
+                    InputFocus.RequirePosted(false, () => window.IsCurrent && Win32.IsWindow(recipient)
+                        && (recipient == window.Handle || Win32.IsChild(window.Handle, recipient)), error);
+                }
                 posted();
                 if (context.Config.TextEventIntervalMs > 0)
                     await Task.Delay(TimeSpan.FromMilliseconds(context.Config.TextEventIntervalMs * 2), context.Cancellation);

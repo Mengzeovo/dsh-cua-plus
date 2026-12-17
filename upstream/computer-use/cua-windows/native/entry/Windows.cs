@@ -39,6 +39,19 @@ internal sealed class WindowState(ResolvedWindow window)
     internal WindowMouseCapture? MouseCapture { get; set; }
     internal WindowMouseDown? LastMouseDown { get; set; }
     private WindowGeometry? observation;
+    private long lastScrollTick = long.MinValue;
+
+    internal void MarkScrolled() => Interlocked.Exchange(ref lastScrollTick, Environment.TickCount64);
+    internal long? LastScrollTick
+    {
+        get
+        {
+            var tick = Interlocked.Read(ref lastScrollTick);
+            return tick == long.MinValue ? null : tick;
+        }
+    }
+    internal bool WasScrolledWithin(int windowMs = ScrollSettling.RecentScrollWindowMs)
+        => ScrollSettling.IsRecentlyScrolled(LastScrollTick, Environment.TickCount64, windowMs);
 
     internal void RequireCurrent(AppState app, RequestContext context)
     {
@@ -67,7 +80,7 @@ internal sealed class WindowState(ResolvedWindow window)
             : throw new NativeFailure("WINDOW_CHANGED", "The selected window geometry is unavailable; read fresh application state");
     }
 
-    private bool TryGeometry(out WindowGeometry geometry)
+    internal bool TryGeometry(out WindowGeometry geometry)
     {
         geometry = default;
         if (Win32.DwmGetWindowAttribute(Handle, 9, out Win32.Rect rectangle, Marshal.SizeOf<Win32.Rect>()) != 0

@@ -28,8 +28,26 @@ internal static class AccessibilityActions
     {
         var operation = PatternActions.Resolve(action, argument);
         var pattern = Pattern<BasePattern>(reference.Element, operation.Pattern, context);
+        var isScrollIntoView = ScrollSettling.IsScrollIntoViewAction(action);
+        var isScroll = ScrollSettling.IsScrollAction(action);
         return () =>
         {
+            (ElementBounds? Bounds, Win32.Rect WindowPixels) TrySampleBounds()
+            {
+                context.Check();
+                if (!reference.Window.TryGeometry(out var geometry)) return (null, default);
+                try
+                {
+                    var rect = context.Ax(() => reference.Element.Current.BoundingRectangle);
+                    return (ElementBounds.FromRect(rect), geometry.Pixels);
+                }
+                catch (ElementNotAvailableException)
+                {
+                    return (null, geometry.Pixels);
+                }
+            }
+
+            (ElementBounds? Bounds, Win32.Rect WindowPixels) before = isScrollIntoView ? TrySampleBounds() : default;
             try { context.Ax(() => { operation.Invoke(pattern); return true; }); }
             catch (ArgumentException)
             {
@@ -38,6 +56,17 @@ internal static class AccessibilityActions
             catch (InvalidOperationException error) when (error is not ElementNotEnabledException)
             {
                 throw new NativeFailure("UNSUPPORTED", $"The control could not complete {action} in its current state; read fresh state before further input");
+            }
+            if (isScroll) reference.Window.MarkScrolled();
+            if (isScrollIntoView)
+            {
+                ScrollSettling.WaitAfterScrollIntoView(
+                    before.Bounds,
+                    before.WindowPixels,
+                    TrySampleBounds,
+                    () => Environment.TickCount64,
+                    delay => ScrollSettling.Wait(context.Cancellation, delay),
+                    context.Check);
             }
         };
     }

@@ -375,7 +375,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var geometry = pointer.Window.RequireObservation(app, context);
                 var scroll = Input.ResolveScroll(app, pointer.Window, geometry, pointer.X, pointer.Y,
                     parameters.GetProperty("deltaLinesX").GetInt32(), parameters.GetProperty("deltaLinesY").GetInt32(), context);
-                return new(() => { scroll(); return Task.FromResult<object>(completed(pointer.Window, foreground, true)); },
+                return new(() => { scroll(); pointer.Window.MarkScrolled(); return Task.FromResult<object>(completed(pointer.Window, foreground, true)); },
                     new(app, pointer.Window, geometry, new(pointer.Window.Id, pointer.X, pointer.Y, new PointerGesture.Move())));
             }
             case "listActions":

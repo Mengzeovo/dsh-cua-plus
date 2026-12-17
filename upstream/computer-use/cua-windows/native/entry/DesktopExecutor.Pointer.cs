@@ -18,11 +18,24 @@ internal sealed partial class DesktopExecutor
         return await context.Mta.Invoke(() =>
         {
             var element = Accessibility.Element(app, window, String(parameters, "snapshotId"), elementId.GetString()!, context);
-            var bounds = context.Ax(() => element.Element.Current.BoundingRectangle);
-            if (bounds.IsEmpty) throw new NativeFailure("UNSUPPORTED", "The element has no pointer bounds");
-            var geometry = element.Window.RequireObservation(app, context);
-            return (element.Window, geometry, bounds.X + bounds.Width / 2 - geometry.Pixels.Left,
-                bounds.Y + bounds.Height / 2 - geometry.Pixels.Top);
+            PointerBoundsSample<WindowGeometry> ReadSample()
+            {
+                var bounds = ElementBounds.FromRect(context.Ax(() => element.Element.Current.BoundingRectangle));
+                var geometry = element.Window.RequireObservation(app, context);
+                return new(bounds, geometry.Pixels, geometry);
+            }
+            var first = ReadSample();
+            var settled = ScrollSettling.WaitForStablePointerBounds(
+                first,
+                element.Window.WasScrolledWithin(),
+                ReadSample,
+                () => Environment.TickCount64,
+                delay => ScrollSettling.Wait(context.Cancellation, delay),
+                context.Check);
+            if (settled.Bounds is not { } finalBounds)
+                throw new NativeFailure("UNSUPPORTED", "The element has no pointer bounds");
+            return (element.Window, settled.Geometry, finalBounds.CenterX - settled.Geometry.Pixels.Left,
+                finalBounds.CenterY - settled.Geometry.Pixels.Top);
         }, context.Cancellation);
     }
 
