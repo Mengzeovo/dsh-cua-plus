@@ -15,6 +15,41 @@
 3. **修复 `ScrollIntoView` 异步滚动与元素点击竞态并加固后台输入（`28ecffd`）**
    - 原版在 Chromium/Edge 触发异步平滑滚动后立即点击元素，容易读到滚动前或滚动中途的过时坐标，导致越界报错、失焦空填或跨字段串字；为 `ScrollIntoView` 与滚动后窗口期内的元素点击补充坐标稳态等待（无滚动普通点击保持零额外开销），并在后台打字路径保护已有子控件焦点、校验 `PostMessage` 返回值。隔离测试机 50 字段表单 `typeText` 从 43% 失败率恢复至 11/11 全通过。
 
+## 基准对照数据与优化来源
+
+所有数据均对照 **DeepSeek Harness 原版 `0.3.0-rc.2`** 实测获得（完整用例、靶子与原始基线在 `bench/` 目录，详细记录见 `bench/docs/findings.md`）。
+
+### 1. 日常多窗口宿主机（只读直测真实 `dsh-cua-windows.exe`）
+
+测试环境：Win11 专业版 26300，Ryzen 9 9950X，2560×1440，测时 662 个进程 / 17,378 个线程 / 20 个可见顶层窗口，零弹窗只读读取已有 8 行窗口（p50）：
+
+| 指标 | 优化前（`5a8379f`，已除 `SessionId` 热点） | `v0.1.0` | 变化幅度 | 幅度来源 |
+| --- | --- | --- | --- | --- |
+| `DesktopWindows.Observe`（20 窗口扫描） | 370.0 ms | **1.87 ms** | **-99.5%（198×）** | 去掉 `net48` 下 20 次 `Process.ProcessName` 全机进程快照（364.1 → 0.39 ms），并将 20 次跨 STA 线程 AUMID 查询合并为 1 次（4.28 → 0.21 ms） |
+| `listApps`（枚举 14 个运行中应用，集合一致） | 331.2 ms | **2.19 ms** | **-99.3%（151×）** | 同上，直接复用已有进程句柄调 `QueryFullProcessImageNameW` |
+| `listWindows` | 292.2 ms | **3.00 ms** | **-99.0%（97×）** | 同上 |
+| `getState`（8 行小窗口读树） | 330.1 ms | **9.71 ms** | **-97.1%（34×）** | `getState` 每次会先跑全桌面 `Windows.Refresh`，省去约 330 ms 固定开销（纯 UIA 读树本身只需几毫秒） |
+| `getState(showDiff: true)` | 320.8 ms | **10.08 ms** | **-96.9%（32×）** | 同上，消除了原版 `showDiff` 无变化时仍白等约 350 ms 的固定开销 |
+| 单次 `DesktopSession.Locked()`（对照原版 `0.3.0-rc.2`） | ~17.6 ms | **~0.5–1.3 ms** | **约 -93%** | `5a8379f` 去掉每次调用 `Process.GetCurrentProcess().SessionId` 的 1.83 MB 全机快照（~15.5 ms），连带让宿主机 `setValue`/`invoke` 单次少 ~15 ms、`screenshot` 少 ~35 ms |
+
+> 说明：在 `.NET Framework 4.8`（`net48`）运行时下，`Process.ProcessName` 与 `Process.SessionId` 内部都会调用 `NtQuerySystemInformation(SystemProcessInformation)` 抓全机进程与线程表快照。宿主机平时进程多、常开窗口多，放大为 `O(可见顶层窗口数 × 全机进程线程数)`；换成复用句柄的 `QueryFullProcessImageNameW`（单次 0.08 ms）和 `WTS_CURRENT_SESSION` 后，这部分固定开销基本归零。
+
+### 2. 隔离测试机（干净 Win11 VM，全量 8 用例对照原版基线）
+
+测试环境：VMware Win11 企业评估版 26300，8 核 16 GB，2560×1440 / 150% 缩放，仅运行测试本身。干净虚拟机窗口和进程很少，原本就没有宿主机上的多窗口快照放大效应，因此这里的差异主要来自**锁屏安全、滚动稳定性和后台输入路径**：
+
+| 维度 / 用例 | 原版 `0.3.0-rc.2` | `v0.1.0` | 变化幅度 | 幅度来源 |
+| --- | --- | --- | --- | --- |
+| **Win11 默认锁屏检测**（`LockApp`） | 误报 `sessionLocked: false`，UIA 动作耗时 **2024–4045 ms** 并改写靶子 | 准确 `sessionLocked: true`，**14–23 ms** 拦为 `SESSION_LOCKED`、零误改 | **从漏判到 100% 拦截** | 改用 `WTSQuerySessionInformationW(WTSSessionInfoEx)` 直接读系统会话锁屏标志，不再仅依赖 `OpenInputDesktop` 桌面名 |
+| **50 字段滚动表单 `typeText` 成功率** | 6/14 失败（**43% 失败率**：越界报错/空填/串字） | **11/11 全过**（550/550 字段 0 错） | **失败率 43% → 0%** | `ScrollIntoView` 与滚动后 500 ms 窗口内的 `click(elementId)` 等待 `BoundingRectangle` 入窗并连续两帧稳定（≤1 px） |
+| ├ 其中单字段纯 `typeText` p50 | ~14.0 ms | **8.9 ms** | **-36%** | `WithWindowInputThread` 先查 `GetGUIThreadInfo`，焦点已在目标窗口或子控件内时跳过冗余 `SetFocus` |
+| ├ 其中 `01-form-50-typeText` 总耗时 | 2261 ms（但 43% 失败） | **3790 ms**（稳过） | **+68%（刻意权衡）** | 滚动后点击多做 1 帧（~25 ms）稳态确认换取零失误；未滚动控件走快路径不增加等待 |
+| **WinForms / WinForms-DPI 后台打字**（`04-matrix`） | 26 / 25 ms | **18 / 15 ms** | **-31% / -40%** | 省去冗余 `SetFocus` 切换开销 |
+| **并发键鼠下后台打字**（`05-user-active` 800 ms） | 29 ms | **21 ms** | **-28%** | 同上 |
+| **小窗口读树**（`03-dynamic` 4 组 p50） | 73 / 79 / 73 / 71 ms | **72 / 73 / 67 / 69 ms** | **-1% ~ -8%** | 干净 VM 窗口少，仅消除少量进程快照与 STA 调度开销 |
+| **双连接并行**（`07-parallel`） | 612/603、587/1043 ms | **574/595、560/1014 ms** | **-1% ~ -6%** | 同上 |
+| **未滚动普通点击 / 大树（1000–3000 行）/ `setValue` / 截图 / 拖拽** | 7 ms / 2.47–7.52 s / 1.15 s / 100–123 ms / ~650 ms | 7–8 ms / 2.55–7.43 s / 1.15 s / 110–123 ms / ~660 ms | **基本持平** | 未滚动点击不进入稳态等待；大树 UIA 遍历与截图本轮未做专项改动 |
+
 ## 工作方式
 
 - `cordis.patch.yml` 停用自带的 `cua-windows` 行，把本插件插入同一个 `cua-runtime` 组，继续受“自动电脑操作”开关控制。同一时间只能有一个桌面后端。
