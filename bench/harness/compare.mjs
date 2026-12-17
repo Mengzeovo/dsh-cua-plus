@@ -1,14 +1,18 @@
 // 对比两个变体（默认 native 和最新的 plus-*）在每个用例上的关键指标：每个变体取解锁状态下所有运行的中位数。
-// 用法：node harness/compare.mjs [变体A] [变体B]
+// 只比同一个环境里的运行（宿主机 host、虚拟机 vm），默认取 DSH_CUA_ENV，再默认 host。
+// 用法：node harness/compare.mjs [变体A] [变体B] [--env host|vm]
 import { readdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { root } from './paths.mjs'
 
+const argv = process.argv.slice(2)
+const envAt = argv.indexOf('--env')
+const envName = envAt >= 0 ? argv.splice(envAt, 2)[1] : (process.env.DSH_CUA_ENV ?? 'host')
 const dir = join(root, 'results', 'runs')
 const all = readdirSync(dir).filter(n => n.endsWith('.json')).sort().map(n => JSON.parse(readFileSync(join(dir, n), 'utf8')))
-  .filter(r => r.desktop?.locked === false)
+  .filter(r => r.desktop?.locked === false && (r.env ?? 'host') === envName)
 const variants = [...new Set(all.map(r => r.variant ?? 'native'))]
-const [a = 'native', b = variants.filter(v => v !== 'native').sort().at(-1)] = process.argv.slice(2)
+const [a = 'native', b = variants.filter(v => v !== 'native').sort().at(-1)] = argv
 const median = xs => { const s = xs.filter(x => Number.isFinite(x)).sort((p, q) => p - q); return s.length ? s[Math.floor((s.length - 1) / 2)] : NaN }
 
 /** 每个用例要比的指标：名称 → 从一条记录里取值的函数。 */
@@ -37,7 +41,7 @@ for (const target of ['chromium', 'winforms', 'winforms-dpi', 'wpf']) {
 }
 
 const fmt = v => Number.isFinite(v) ? (Math.abs(v) >= 100 ? Math.round(v).toString() : (Math.round(v * 10) / 10).toString()) : '—'
-console.log(`对比：${a}（A） vs ${b}（B），每格是中位数，括号里是运行次数`)
+console.log(`对比（${envName}）：${a}（A） vs ${b}（B），每格是中位数，括号里是运行次数`)
 console.log('| 用例 | 指标 | A | B | B/A |')
 console.log('| --- | --- | --- | --- | --- |')
 for (const [caseId, fields] of Object.entries(metrics)) {

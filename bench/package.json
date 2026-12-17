@@ -6,6 +6,8 @@
   "engines": { "node": ">=22" },
   "scripts": {
     "test": "node --test --test-concurrency=1 \"cases/**/*.test.mjs\"",
-    "baseline": "node harness/promote-baseline.mjs"
+    "baseline": "node harness/promote-baseline.mjs",
+    "ab": "node harness/ab.mjs",
+    "compare": "node harness/compare.mjs"
   }
 }

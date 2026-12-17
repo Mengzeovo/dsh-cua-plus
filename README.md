@@ -16,6 +16,7 @@ scripts/build.mjs        构建：TS 打包 + dotnet publish 辅助程序
 dev/cua-mcp.patch.yml    测试用：让 dsh --profile cua-mcp 改用本插件
 cordis.patch.yml         插件补丁（桌面版 / web 配置）
 locale/、icon.svg        插件页显示的名称、说明和图标
+bench/                   测试：用例、测试工具和基线数据（原 dsh-cua 仓库，连同历史并入），见 bench/README.md
 ```
 
 ## 构建

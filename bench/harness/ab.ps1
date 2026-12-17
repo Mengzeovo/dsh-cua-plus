@@ -2,7 +2,7 @@
 param(
   [int]$Rounds = 2,
   [string[]]$Cases = @('cases/02-long-list.test.mjs', 'cases/03-dynamic-button.test.mjs', 'cases/06-screenshot-cost.test.mjs'),
-  [string]$Patch = 'D:\0-CodeVault\dsh-cua-plus\dev\cua-mcp.patch.yml',
+  [string]$Patch = (Join-Path $PSScriptRoot '..\..\dev\cua-mcp.patch.yml'),
   [string]$Variant = 'plus-0.1.0'
 )
 for ($i = 1; $i -le $Rounds; $i++) {

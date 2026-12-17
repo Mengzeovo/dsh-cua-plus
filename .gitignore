@@ -1,6 +1,6 @@
 node_modules/
-lib/
-native/
+/lib/
+/native/
 upstream/computer-use/**/bin/
 upstream/computer-use/**/obj/
 upstream/computer-use/**/.build/

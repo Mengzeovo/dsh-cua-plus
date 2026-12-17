@@ -42,7 +42,8 @@ export async function record(caseId, data) {
   const file = join(dir, `${at.replace(/[:.]/g, '-')}-${caseId}.json`)
   const cpu = os.cpus()
   writeFileSync(file, JSON.stringify({
-    caseId, at, dsh: dshVersion(), variant: process.env.DSH_CUA_VARIANT ?? 'native', patch: process.env.DSH_CUA_PATCH ?? null,
+    caseId, at, dsh: dshVersion(), env: process.env.DSH_CUA_ENV ?? 'host',
+    variant: process.env.DSH_CUA_VARIANT ?? 'native', patch: process.env.DSH_CUA_PATCH ?? null,
     node: process.version, desktop: desktopState(), helpers: helperPaths(),
     host: { platform: process.platform, release: os.release(), cpu: cpu[0]?.model, cores: cpu.length },
     ...data,
