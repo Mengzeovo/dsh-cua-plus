@@ -1,5 +1,4 @@
 // One connection listens to the subtree of its most recent opted-in window.
-using System.Globalization;
 using System.Runtime.InteropServices;
 using System.Windows.Automation;
 
@@ -65,8 +64,7 @@ internal sealed class WindowNotifications(int maxDiffNotifications)
         { return null; }
     }
 
-    internal static string? Id(int[]? parts) => parts is { Length: > 0 }
-        ? string.Join('/', parts.Select(part => part.ToString(CultureInfo.InvariantCulture))) : null;
+    internal static string? Id(int[]? parts) => AccessibilityTreeRead.FormatRuntimeId(parts);
 
     internal void Stop()
     {

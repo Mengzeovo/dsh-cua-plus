@@ -1,4 +1,5 @@
 // One traversal owns both the disclosed RuntimeIds and their retained UI Automation elements.
+using System.Collections;
 using System.Globalization;
 using System.Text;
 using System.Windows.Automation;
@@ -37,8 +38,6 @@ internal static class Accessibility
         if (!showDiff && notifications != null) context.Ax(() => { notifications.Stop(); return true; });
         var rows = new List<string>();
         var elements = new Dictionary<string, ElementReference>(StringComparer.Ordinal);
-        var cache = new CacheRequest { AutomationElementMode = AutomationElementMode.Full, TreeScope = TreeScope.Element };
-        foreach (var property in Properties.Concat(PatternActions.Patterns.Select(pattern => pattern.Available))) cache.Add(property);
         var bytes = 0;
         void Add(string row)
         {
@@ -47,41 +46,51 @@ internal static class Accessibility
             rows.Add(row);
         }
         var geometry = target.Geometry(app, context);
-        var source = new AccessibilitySource<AutomationElement>(
-            element => WindowNotifications.Id(context.Ax(element.GetRuntimeId))
-                ?? throw new NativeFailure("STALE_SNAPSHOT", "An element has no RuntimeId; read fresh state"),
-            element => Read(element, target, geometry, context),
-            element => context.Ax(() => TreeWalker.ControlViewWalker.GetFirstChild(element, cache)),
-            element => context.Ax(() => TreeWalker.ControlViewWalker.GetNextSibling(element, cache)),
-            error => error is ElementNotAvailableException,
-            context.Check);
-        var traversal = new AccessibilityTraversal<AutomationElement>(source, maximumElements, maximumDepth, includeMenus, details, Add,
-            (runtimeId, element, row) =>
-            {
-                (double X, double Y)? center = Property(element, AutomationElement.BoundingRectangleProperty) is System.Windows.Rect { IsEmpty: false } bounds
-                    ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
-                elements.Add(runtimeId, new(element, target, center));
-                if (eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
-            });
+        TreeReadOutcome outcome;
         try
         {
-            var root = context.Ax(() => AutomationElement.FromHandle(target.Handle).GetUpdatedCache(cache));
+            var plainRoot = context.Ax(() => AutomationElement.FromHandle(target.Handle));
             if (showDiff)
             {
-                batch = context.Ax(() => notifications!.Begin(root,
+                batch = context.Ax(() => notifications!.Begin(plainRoot,
                     new(target, maximumElements, maximumDepth, includeMenus, details), previous?.Id, Properties));
                 if (batch?.Notices is { } notices)
                     foreach (var notice in notices)
                         if (notice.Id is { } id) eventRows.TryAdd(id, null);
             }
-            traversal.Walk(root);
+            CacheRequest? elementCache = null;
+            CacheRequest ElementCache() => elementCache ??= CreateCache(TreeScope.Element);
+            var adapter = new AccessibilityTreeAdapter<AutomationElement>(
+                FetchRoot: strategy => strategy switch
+                {
+                    TreeReadStrategy.Subtree => context.Ax(() => plainRoot.GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Subtree))),
+                    TreeReadStrategy.ElementAndChildren => context.Ax(() => plainRoot.GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Children))),
+                    _ => context.Ax(() => plainRoot.GetUpdatedCache(ElementCache())),
+                },
+                IsWindowCurrent: () => target.IsCurrent,
+                TryCachedChildren: TryReadCachedChildren,
+                FirstChildLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetFirstChild(element, ElementCache())),
+                NextSiblingLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetNextSibling(element, ElementCache())),
+                TryCachedRuntimeId: TryReadCachedRuntimeId,
+                ReadLiveRuntimeId: element => context.Ax(element.GetRuntimeId),
+                ReadNode: element => Read(element, target, geometry, context),
+                IsDisappeared: error => error is ElementNotAvailableException,
+                Check: context.Check);
+            outcome = AccessibilityTreeRead.Walk(adapter, maximumElements, maximumDepth, includeMenus, details, Add,
+                (runtimeId, element, row) =>
+                {
+                    (double X, double Y)? center = Property(element, AutomationElement.BoundingRectangleProperty) is System.Windows.Rect { IsEmpty: false } bounds
+                        ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
+                    elements.Add(runtimeId, new(element, target, center));
+                    if (eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
+                });
         }
         catch (ElementNotAvailableException) { throw new NativeFailure("STALE_SNAPSHOT", "The window's accessibility root disappeared; read fresh state without repeating input"); }
         var after = target.Geometry(app, context);
         if (after.Pixels.Width != geometry.Pixels.Width || after.Pixels.Height != geometry.Pixels.Height || after.Dpi != geometry.Dpi)
             throw new NativeFailure("WINDOW_CHANGED", "The window changed during AX observation; read fresh state");
-        var truncated = traversal.Truncated;
-        var hasUnreadableElements = traversal.HasUnreadableElements;
+        var truncated = outcome.Truncated;
+        var hasUnreadableElements = outcome.HasUnreadableElements;
         // A partial tree is shown in full and never becomes the baseline of a later diff.
         var complete = !truncated && !hasUnreadableElements;
         if (truncated) Add($"[truncated: maxElements={maximumElements}, maxDepth={maximumDepth}]");
@@ -106,6 +115,52 @@ internal static class Accessibility
         return result;
     }
 
+    private static CacheRequest CreateCache(TreeScope scope)
+    {
+        var cache = new CacheRequest
+        {
+            AutomationElementMode = AutomationElementMode.Full,
+            TreeScope = scope,
+            TreeFilter = Automation.ControlViewCondition,
+        };
+        cache.Add(AutomationElement.RuntimeIdProperty);
+        foreach (var property in Properties) cache.Add(property);
+        foreach (var pattern in PatternActions.Patterns) cache.Add(pattern.Available);
+        return cache;
+    }
+
+    private static int[]? TryReadCachedRuntimeId(AutomationElement element)
+    {
+        try { return Property(element, AutomationElement.RuntimeIdProperty) as int[]; }
+        catch (InvalidOperationException) { return null; }
+    }
+
+    private static bool TryReadCachedChildren(AutomationElement element, out IReadOnlyList<AutomationElement>? children)
+    {
+        try
+        {
+            var items = element.CachedChildren;
+            children = items.Count == 0 ? Array.Empty<AutomationElement>() : new CachedElementList(items);
+            return true;
+        }
+        catch (InvalidOperationException)
+        {
+            children = null;
+            return false;
+        }
+    }
+
+    private sealed class CachedElementList(AutomationElementCollection items) : IReadOnlyList<AutomationElement>
+    {
+        public int Count => items.Count;
+        public AutomationElement this[int index] => items[index];
+        public IEnumerator<AutomationElement> GetEnumerator()
+        {
+            for (var i = 0; i < items.Count; i++) yield return items[i];
+        }
+        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
+    }
+
     private static object Property(AutomationElement element, AutomationProperty property) => element.GetCachedPropertyValue(property, true);
     private static bool Flag(AutomationElement element, AutomationProperty property) => Property(element, property) is true;
     private static string Text(AutomationElement element, AutomationProperty property) => Property(element, property) as string ?? "";
@@ -113,7 +168,11 @@ internal static class Accessibility
     private static AccessibilityNode Read(AutomationElement element, WindowState window, WindowGeometry geometry, RequestContext context)
     {
         var type = Property(element, AutomationElement.ControlTypeProperty) as ControlType;
-        var patterns = PatternActions.Patterns.Where(pattern => Flag(element, pattern.Available)).ToArray();
+        List<string>? patternNames = null;
+        foreach (var pattern in PatternActions.Patterns)
+        {
+            if (Flag(element, pattern.Available)) (patternNames ??= new List<string>(4)).Add(pattern.Name);
+        }
         var password = Flag(element, AutomationElement.IsPasswordProperty);
         string? value = null;
         var hasValue = false;
@@ -168,7 +227,7 @@ internal static class Accessibility
             Enabled = Property(element, AutomationElement.IsEnabledProperty) as bool?, Focused = Property(element, AutomationElement.HasKeyboardFocusProperty) as bool?,
             Selected = Property(element, SelectionItemPattern.IsSelectedProperty) as bool?, Expanded = expanded,
             HasSelection = hasSelection, Selection = selection, SelectedText = selectedText, SelectionWritable = selectionWritable,
-            Patterns = patterns.Select(pattern => pattern.Name).ToArray(), Bounds = bounds,
+            Patterns = patternNames is null ? [] : patternNames.ToArray(), Bounds = bounds,
         };
     }
 

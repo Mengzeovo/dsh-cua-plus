@@ -117,6 +117,7 @@ await ActivityChecks.Run(Check);
 NotificationChecks.Run(Check);
 await NotificationCleanupChecks.Run(Check);
 AccessibilityTraversalChecks.Run(Check);
+AccessibilityTreeReadChecks.Run(Check);
 ApplicationIconChecks.Run(Check);
 SharedJobChecks.Run(Check);
 DesktopSessionChecks.Run(Check);
