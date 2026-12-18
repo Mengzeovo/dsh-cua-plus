@@ -50,22 +50,20 @@
   3. **消除热路径 LINQ**：`Read()` 与 `FormatRuntimeId`（`WindowNotifications.Id` 统一委托）均去除每节点 LINQ 临时分配。
 - **验收状态**：`Protocol.Tests.csproj` 全通过；测试机用例 2 三轮 ABBA（100/1000/3000 行读树提速 **5.5× / 13.4× / 12.4×**）与全量 8 用例 23/23 全绿（详见 `bench/docs/findings.md`）。
 
-### P0-2：`showDiff` 真增量快路径与交替模式丢事件修复（主测用例 3）
+### P0-2：`showDiff` 空通知 O(1) 快路径与交替模式复核（主测用例 3，已完成）
 
 - **目标问题**：
-  1. `Accessibility.State` 在 `showDiff: true` 且 `Notices.Length == 0`（无任何 UIA 通知）时，仍先完整执行 `traversal.Walk(root)` 再把整树丢弃返回 `"No UIA notifications received."`，大页面与轮询场景毫无提速；
-  2. 普通读（`showDiff: false`）与 `showDiff: true` 交替调用时，`Accessibility.cs` 每次 `!showDiff` 均调用 `notifications.Stop()` 反注册全部 4 组 Subtree 监听并在下次重装，历史探针 25 轮有 3 轮丢失按钮且树停在旧状态。
-- **分步实施**：
-  1. **空通知 O(1) 快路径**：仅在同时满足以下 6 条门禁时跳过 `traversal.Walk(root)`，签发新 `snapshotId` 并只读复用 `previous.Elements`：
-     - `previous != null` 且上一快照 `complete`（未截断、无不可读节点）；
-     - `comparable == true`（同窗口、同 `maxElements`/`maxDepth`/`includeMenus`/`details`、`LastSnapshot == previous.Id`）；
-     - `batch.Notices` 非空引用且 `Length == 0`；
-     - `Windows.Refresh` + `Windows.Resolve` 确认窗口仍在；
-     - 当前 `WindowGeometry`（宽、高、DPI）与上一快照完全一致；
-     - 轻量探活 UIA 根节点未失效，且照常执行 `DesktopSession.RequireInteractive()` 与 `Windows.DescribeAll(...)`。
-     任一门禁不满足或存在通知（`Notices.Length > 0`）均自动走完整遍历（同时享受 P0-1 提速）。
-  2. **交替模式丢事件根因复现与修复**：先校准 `harness/probe-diff-rounds.mjs`（同步 `confirm-${round}` 规则）在测试机稳定复现，确认根因属于反复拆装 Chromium Subtree 监听还是 `CacheRequest` 生命周期问题，再做针对性修复，同时确保切窗、断连或非 `showDiff` 场景不会泄漏或长期悬挂无用 UIA 监听。
-- **验收标准**：空 `showDiff` 单次耗时压至 10ms 级（大树场景百倍级提速），高频轮询无 CPU/事件饥饿；用例 3（500ms / 3000ms）+ 新增大树 `showDiff` 轮询验证 + 交替模式多轮回归 100% 通过；全量单测与 8 用例回归全绿。
+  1. `Accessibility.State` 在 `showDiff: true` 且 `Notices.Length == 0`（无任何 UIA 通知）时，仍先完整执行 `AccessibilityTreeRead.Walk` 再整棵丢弃返回 `"No UIA notifications received."`，即使经过 P0-1 提速，3000 行大页空读仍需 ~641 ms、小页面需 ~39 ms；
+  2. 历史记录（`7d404c9`）中普通读与 `showDiff: true` 交替调用 25 轮有 3 轮丢事件，需校准 `harness/probe-diff-rounds.mjs`（同步 `confirm-${round}`）复现并判断是否需调整监听生命周期。
+- **收敛落地实现**（`DiffFastPath.cs`、`Accessibility.cs`、`AccessibilityTreeRead.cs`、`NotificationBuffer.cs`、`Windows.cs`）：
+  1. **六门禁 + 滚动保护 O(1) 快路径**：在 `DiffFastPath.TryReuseBaseline` 统一封装前置短路门禁，仅当同时满足全部条件时跳过整树遍历、签发新 `snapshotId`、只读复用 `previous.Elements` 并返回 `NotificationBatch.EmptyMessage`：
+     - `showDiff == true` 且 `batch` 非空（`comparable == true`，同窗口与同读取参数、`LastSnapshot == previous.Id`）且 `batch.Notices` 非空引用、`Length == 0`（溢出 `Notices == null` 绝不误走快路径）；
+     - `previous != null`、上一快照 `Complete == true`（未截断、无不可读节点）、作用域与单窗一致且持有真实 depth-0 `RootRuntimeId`（由 `AccessibilityTreeRead.Walk` 在 `Retain` 折叠过滤前采集，避免无保留根节点误抓子节点）；
+     - 窗口几何 `WindowMetrics`（宽、高、DPI）一致，且自上次快照以来未发生滚动（单调递增 `WindowState.ScrollGeneration` 未变且不在 `WasScrolledWithin()` 500 ms 平滑滚动稳态窗内）；
+     - 延迟核验 `target.IsCurrent` 确认窗口仍在，并做轻量 UIA 根探活 `plainRoot.GetRuntimeId()` 校验身份未变（根消失或缺失 ID 照常抛 `STALE_SNAPSHOT`，取消/`AX_TIMEOUT`/致命异常穿透，瞬态 COM/InvalidOperation 保守回退完整遍历）；
+     - 命中快路径后仍照常执行 `after` 几何复核、`DesktopSession.RequireInteractive()`、`Windows.DescribeAll(...)` 与最终 `context.Check()`，再更新 `app.Snapshots[selected]` 与 `notifications.LastSnapshot`。
+  2. **交替模式复核结论（克制不猜测改动）**：校准 `harness/probe-diff-rounds.mjs` 并在测试机（Edge `159.0.4402.55`，与宿主机同版本）覆盖 `plus-p0-1` 与原版 `native` 跑满 **7 组压力场景共 430 轮**（含 50ms 短延迟、变化中途 toggle、关闭 `--force-renderer-accessibility`、遮挡窗口、每轮 10 次连续 `Stop`/`Begin` 共 2000 次 Subtree 拆装、1000 行大页、`toggle + invoke(confirm)`），结果 **430/430 全过，0 丢事件、0 树停滞**。因无法复现红测，严格保持 `WindowNotifications.Stop()` 原语义不动（避免监听泄漏/悬挂），保留校准后的 `harness/probe-diff-rounds.mjs` 与新增大树专项验证 `harness/probe-diff-fastpath.mjs` 纳入回归。
+- **验收状态**：`Protocol.Tests.csproj` 全通过；大列表空 `showDiff` 压平至 **9–10 ms**（3000 行较 P0-1 快 **71×**、较原版快 **~800×**），3 秒紧循环零事件饥饿、CPU 有界；用例 3 三轮 ABBA（`500/3000ms diff` 读树提速 **7.9× / 6.9×**、反应降 **52% / 33%**）与全量 8 用例 23/23 全绿（详见 `bench/docs/findings.md`）。
 
 ### 后续待排项（P0-1 / P0-2 验收后再启动）
 

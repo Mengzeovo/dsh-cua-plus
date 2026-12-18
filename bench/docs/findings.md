@@ -211,3 +211,27 @@
 | `04-matrix-wpf` | 读树 / 生效项 | 107 ms / 7/9 | **80 ms / 7/9** | **1.3×**，能力边界一致 |
 | `01-form-50-setValue` | 总耗时 / 正确数 | 1198 ms / 50 | **1022 ms / 50** | 快 **15%** |
 | `01-form-50-typeText` / `05` / `06` / `07` / `08` | 回归结果 | 全部通过 | **全部通过（23/23）** | 无回归 |
+
+### P0-2. `showDiff` 空通知 O(1) 快路径与交替模式复核（用例 3）
+
+- **问题实测与交替模式复核**：
+  - 即使经过 P0-1 提速，`showDiff: true` 在无任何 UIA 通知时仍执行完整子树预取与序列化再整棵丢弃：测试机基线空读中位数为小动态页 `38–40 ms`、`list-100` `55 ms`、`list-1000` `190 ms`、`list-3000` **`641 ms`**。
+  - 校准 `harness/probe-diff-rounds.mjs`（对齐 `confirm-${round}`、过滤 `ChildRemoved` 并返回失败退出码）后，在测试机（Edge `159.0.4402.55`，与宿主机同版本）覆盖 `plus-p0-1` 与原版 `native` 对 7 组交替压力场景（标准 toggle、50ms 短延迟、变化中途 toggle、关闭 `--force-renderer-accessibility`、遮挡窗口、每轮 10 次连续 `Stop`/`Begin` 共 2000 次 Subtree 拆装、1000 行大页、`toggle + invoke(confirm)`）实测 **430/430 轮零失败**；遵循无复现不猜测修改原则，保持 `WindowNotifications.Stop()` 原生命周期不动，避免监听泄漏风险。
+- **改动**：新增 `DiffFastPath.cs`（`WindowMetrics` / `SnapshotBaseline` / `DiffReadState` / `DiffFastPath.TryReuseBaseline`），在 `NotificationBuffer.cs` 抽出 `NotificationBatch.EmptyMessage`，在 `AccessibilityTreeRead.cs` 抽出 `RequireRuntimeId` 并在 `Retain` 折叠过滤前采集真实 depth-0 `TreeReadOutcome.RootRuntimeId`，在 `Windows.cs` 增加单调递增 `WindowState.ScrollGeneration`，并在 `Accessibility.cs` 接入：
+  - 仅在同时满足全部 6 条门禁 + 未滚动/不在 500ms 平滑滚动稳态窗时跳过 `Walk`，签发新 `snapshotId`、只读复用 `previous.Elements`、刷新 `notifications.LastSnapshot`，并照常执行 `after` 几何复核、`DesktopSession.RequireInteractive()` 与 `Windows.DescribeAll(...)`；
+  - 截断基线（`Complete == false`）、通知溢出（`Notices == null`）、任一选项变更、窗口缩放/DPI 变更、滚动或根 `RuntimeId` 变化均保守回退完整遍历；根消失/缺失 ID 照常抛 `STALE_SNAPSHOT`，取消与 `AX_TIMEOUT` 绝不吞错。
+- **测试机专项验证（`harness/probe-diff-fastpath.mjs` + `probe-diff-rounds.mjs`）**：
+  - **大列表空 `showDiff`（20 次连续空读中位数，与 P0-1 对照）**：`list-100` `55 → 9 ms`（**6.1×**）、`list-1000` `190 → 10 ms`（**19×**）、`list-3000` `641 → 9 ms`（**71×**，较原版 `native` 7176 ms 快 **~800×**），全尺寸稳定 O(1)；连续 20 次快路径后直接 `invoke(item-90 / 990 / 2990)` 全部成功（21–34 ms）；
+  - **门禁与语义**：截断基线与 `details` 变更均正确回退完整树；连续 6 次空快路径后 `ChildRemoved (previous ID ...)` 精确保留；
+  - **3 秒零休眠紧循环 CPU/饥饿检查**：`266` 次读（`264` 次空读，`p50=11 ms`），`reactionMs = 63 ms` 零事件饥饿，`dsh-cua-windows` 占用 `1031 ms` CPU（33.2% 单核 / ~4.1% 整机），`msedge` 占用 `969 ms` CPU；
+  - **交替模式回归**：`probe-diff-rounds.mjs 25 toggle,continuous` 均 **25/25** 通过（空读 `p50 = 9 ms`）。
+- **测试机用例 3 三轮 ABBA 与全量 8 用例回归（23/23 全通过，0 失败）**：
+
+| 用例 | 指标 | 原版 `native`（VM 中位数） | 优化后 `plus-p0-2` | 比值（B/A）/ 提速 |
+| --- | --- | --- | --- | --- |
+| `03-dynamic-500-diff` | 读树 p50 / 反应 p50 | 79 / 121 ms (6) | **10 / 58.7 ms** (4) | **0.13 (7.9×)** / **0.48 (降 52%)** |
+| `03-dynamic-3000-diff` | 读树 p50 / 反应 p50 | 76 / 122 ms (6) | **11 / 81.9 ms** (4) | **0.14 (6.9×)** / **0.67 (降 33%)** |
+| `03-dynamic-500-full` | 读树 p50 / 反应 p50 | 83 / 79.8 ms (6) | **46 / 59.8 ms** (4) | **0.55 (1.8×)** / **0.75** |
+| `03-dynamic-3000-full` | 读树 p50 / 反应 p50 | 75 / 66.1 ms (6) | **42 / 38.1 ms** (4) | **0.56 (1.8×)** / **0.58** |
+| `02-list-100 / 1000 / 3000` | 读树 | 303 / 2532 / 7176 ms | **64 / 236 / 578 ms** | 保持 P0-1 收益 |
+| 全量 8 用例（`01`–`08`） | 回归结果 | 全部通过 | **全部通过（23/23）** | 无回归 |
