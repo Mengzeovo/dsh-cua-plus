@@ -186,3 +186,28 @@
 | `08-drag` | dragMs / maxOff | [663, 637, 642] ms / 7 px | **[674, 655, 659] ms / 7 px** | 精度一致 |
 
 - **测试机运维备注**：隔离测试机原 Win11 默认账户锁定策略（`Lockout threshold=10 / duration=10min`）在高频 `vmrun` 复现中偶发 4625/4740 导致 10 分钟冷却，已通过 `net accounts /lockoutthreshold:0`（`Never`）解除。
+
+## 第二轮优化与复测（2026-12-18）
+
+### P0-1. 大控件树读树批量预取与三档分流（用例 2）
+
+- **根因定位（只读微基准拆解）**：在测试机 3000 行列表（6025 节点）7428.2 ms 中，**98.7%（7331.0 ms）花在 `TreeScope.Element` + `TreeWalker.ControlViewWalker.GetFirstChild / GetNextSibling` 的逐节点跨进程 COM RPC**（12,049 次 × ~0.61 ms）；`GetRuntimeId` 仅占 21.6 ms（0.3%）、`RequestContext.Ax` Timer 仅占 34.6 ms（0.5%，批量预取后降至 0.0 ms）、`TextPattern` 仅命中 `Document` 等 3–5 个节点（~48 ms，协议必需）。
+- **跨框架等价性与 10,000 行压力验证**：同窗口逐行比对 Chromium（100 / 1000 / 3000 / 10,000 行及闭合/展开 ComboBox）、WinForms、WinForms-DPI、WPF（含展开 ComboBox 双份项），`TreeScope.Element | TreeScope.Subtree` 与 `ControlViewWalker` 输出 100% 逐行一致且保留活元素 `InvokePattern` / `BoundingRectangle`；10,000 行（20,025 节点）下 `maxElements=2000` 仍快于原版（1.49s vs 2.55s），`maxElements=10000` 从 11.33s 降至 1.44s（7.9×）；同时证实 `maxDepth=1/2` 必须分流避免多余全树抓取。
+- **改动**：新增 `AccessibilityTreeRead.cs`（含可测策略/遍历/回退 seam 与零 LINQ `FormatRuntimeId`，`WindowNotifications.Id` 统一复用）并接入 `Accessibility.cs`（不动 `AccessibilityTraversal.cs`、`Dispatchers.cs`、`AccessibilityActions.cs`、`PatternActions.cs`）：
+  - `maxElements <= 32 || maxDepth <= 1` 保持 `ElementWalker`（窄探针可逐节点取消且不固定整窗子树缓存）；`maxDepth == 2` 用 `Element | Children`；其余走 `Element | Subtree` + `RuntimeIdProperty` 缓存；
+  - 预取遇 `ElementNotAvailableException` / `COMException` / `InvalidOperationException` 且 `target.IsCurrent` 时透明回退 `ElementWalker`（绝不屏蔽窗口消失、`OperationCanceledException`、`AX_TIMEOUT` 或 `OutOfMemoryException`）；单节点 `CachedChildren` 不可用时就地回退活节点遍历且不丢缓存兄弟；
+  - `showDiff: true` 调整为先 `notifications.Begin(plainRoot, ...)` 再拉子树缓存，避免窗口期漏事件；保留 `BoundingRectangleProperty` 缓存供 `ObservedCenter` 动画使用。
+  - 已知权衡：单窗在 `maxElements > 32 && maxDepth >= 3` 下，`app.Snapshots[selected]` 持有预取元素会连带引用该窗最近一次完整预取子树，直至下次 `getState` 覆盖或断开释放（每窗至多 1 份，有界无泄漏）。
+- **测试机 ABBA（3 轮）与全量 8 用例回归（23/23 全通过，0 失败）**：
+
+| 用例 | 指标 | 原版 `native`（VM 中位数） | 优化后 `plus-p0-1` | 比值（B/A）/ 提速 |
+| --- | --- | --- | --- | --- |
+| `02-list-100` | 读树 / 整次调用 | 303 / 344 ms (6) | **55.1 / 96.4 ms** (4) | **0.18 (5.5×)** / **0.28 (3.6×)** |
+| `02-list-1000` | 读树 / 整次调用 | 2532 / 5095 ms (6) | **189 / 403 ms** (4) | **0.07 (13.4×)** / **0.08 (12.6×)** |
+| `02-list-3000` | 读树 / 整次调用 | 7176 / 9704 ms (6) | **579 / 1139 ms** (4) | **0.08 (12.4×)** / **0.12 (8.5×)** |
+| `03-dynamic-500 / 3000` (full/diff) | 读树 p50 / 反应 p50 | 74–78 / 71–133 ms | **38–40 / 41.9–80.2 ms** | 读树 **2×**，反应降 **34–41%** |
+| `04-matrix-chromium` | 读树 / 生效项 | 79 ms / 9/9 | **43 ms / 9/9** | **1.8×**，无回归 |
+| `04-matrix-winforms / dpi` | 读树 / 生效项 | 110 / 110 ms / 9/9 | **94 / 91 ms / 9/9** | 快 **15–17%**，无回归 |
+| `04-matrix-wpf` | 读树 / 生效项 | 107 ms / 7/9 | **80 ms / 7/9** | **1.3×**，能力边界一致 |
+| `01-form-50-setValue` | 总耗时 / 正确数 | 1198 ms / 50 | **1022 ms / 50** | 快 **15%** |
+| `01-form-50-typeText` / `05` / `06` / `07` / `08` | 回归结果 | 全部通过 | **全部通过（23/23）** | 无回归 |
