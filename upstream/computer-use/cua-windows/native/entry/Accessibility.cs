@@ -11,7 +11,7 @@ namespace DeepSeek.Cua.Windows;
 /// <summary>A retained element of a snapshot. <c>ObservedCenter</c> is the center of its bounding rectangle in the
 /// physical pixels of its window when the snapshot was read, or null when it had no bounds.</summary>
 internal sealed record ElementReference(AutomationElement Element, WindowState Window, (double X, double Y)? ObservedCenter);
-internal sealed record Snapshot(string Id, nint Scope, WindowState[] Windows, IReadOnlyDictionary<string, ElementReference> Elements);
+internal sealed record Snapshot(string Id, nint Scope, WindowState[] Windows, IReadOnlyDictionary<string, ElementReference> Elements, SnapshotBaseline Baseline);
 
 internal static class Accessibility
 {
@@ -34,19 +34,25 @@ internal static class Accessibility
         var targets = new[] { target };
         var previous = app.Snapshots.GetValueOrDefault(selected);
         NotificationBatch? batch = null;
-        var eventRows = new Dictionary<string, string?>(StringComparer.Ordinal);
         if (!showDiff && notifications != null) context.Ax(() => { notifications.Stop(); return true; });
-        var rows = new List<string>();
-        var elements = new Dictionary<string, ElementReference>(StringComparer.Ordinal);
+        var geometry = target.Geometry(app, context);
+        var metrics = new WindowMetrics(geometry.Pixels.Width, geometry.Pixels.Height, geometry.Dpi);
+        var scrollGeneration = target.ScrollGeneration;
+        var recentlyScrolled = target.WasScrolledWithin();
+        List<string>? rows = null;
+        Dictionary<string, string?>? eventRows = null;
+        IReadOnlyDictionary<string, ElementReference> elements;
         var bytes = 0;
         void Add(string row)
         {
+            rows ??= new List<string>();
             bytes += Encoding.UTF8.GetByteCount(row) + (rows.Count == 0 ? 0 : 1);
             if (bytes > context.Config.MaxResponseBytes) throw new NativeFailure("NATIVE_RESPONSE_LIMIT", "Accessibility text exceeds the response limit; select a narrower window or reduce traversal limits");
             rows.Add(row);
         }
-        var geometry = target.Geometry(app, context);
         TreeReadOutcome outcome;
+        string? rootRuntimeId;
+        var usedFastPath = false;
         try
         {
             var plainRoot = context.Ax(() => AutomationElement.FromHandle(target.Handle));
@@ -54,40 +60,63 @@ internal static class Accessibility
             {
                 batch = context.Ax(() => notifications!.Begin(plainRoot,
                     new(target, maximumElements, maximumDepth, includeMenus, details), previous?.Id, Properties));
-                if (batch?.Notices is { } notices)
+            }
+            var decision = DiffFastPath.TryReuseBaseline(
+                showDiff, batch, previous?.Baseline,
+                new(selected, metrics, scrollGeneration, recentlyScrolled),
+                () => target.IsCurrent,
+                () => context.Ax(plainRoot.GetRuntimeId),
+                context.Check);
+            if (decision.UsedFastPath)
+            {
+                usedFastPath = true;
+                rootRuntimeId = decision.RootRuntimeId;
+                elements = previous!.Elements;
+                outcome = default;
+            }
+            else
+            {
+                if (batch?.Notices is { Length: > 0 } notices)
+                {
+                    eventRows = new Dictionary<string, string?>(StringComparer.Ordinal);
                     foreach (var notice in notices)
                         if (notice.Id is { } id) eventRows.TryAdd(id, null);
+                }
+                var walkedElements = new Dictionary<string, ElementReference>(StringComparer.Ordinal);
+                CacheRequest? elementCache = null;
+                CacheRequest ElementCache() => elementCache ??= CreateCache(TreeScope.Element);
+                var adapter = new AccessibilityTreeAdapter<AutomationElement>(
+                    FetchRoot: strategy => strategy switch
+                    {
+                        TreeReadStrategy.Subtree => context.Ax(() => plainRoot.GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Subtree))),
+                        TreeReadStrategy.ElementAndChildren => context.Ax(() => plainRoot.GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Children))),
+                        _ => context.Ax(() => plainRoot.GetUpdatedCache(ElementCache())),
+                    },
+                    IsWindowCurrent: () => target.IsCurrent,
+                    TryCachedChildren: TryReadCachedChildren,
+                    FirstChildLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetFirstChild(element, ElementCache())),
+                    NextSiblingLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetNextSibling(element, ElementCache())),
+                    TryCachedRuntimeId: TryReadCachedRuntimeId,
+                    ReadLiveRuntimeId: element => context.Ax(element.GetRuntimeId),
+                    ReadNode: element => Read(element, target, geometry, context),
+                    IsDisappeared: error => error is ElementNotAvailableException,
+                    Check: context.Check);
+                outcome = AccessibilityTreeRead.Walk(adapter, maximumElements, maximumDepth, includeMenus, details, Add,
+                    (runtimeId, element, row) =>
+                    {
+                        (double X, double Y)? center = Property(element, AutomationElement.BoundingRectangleProperty) is System.Windows.Rect { IsEmpty: false } bounds
+                            ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
+                        walkedElements.Add(runtimeId, new(element, target, center));
+                        if (eventRows is not null && eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
+                    });
+                rootRuntimeId = outcome.RootRuntimeId;
+                elements = walkedElements;
             }
-            CacheRequest? elementCache = null;
-            CacheRequest ElementCache() => elementCache ??= CreateCache(TreeScope.Element);
-            var adapter = new AccessibilityTreeAdapter<AutomationElement>(
-                FetchRoot: strategy => strategy switch
-                {
-                    TreeReadStrategy.Subtree => context.Ax(() => plainRoot.GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Subtree))),
-                    TreeReadStrategy.ElementAndChildren => context.Ax(() => plainRoot.GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Children))),
-                    _ => context.Ax(() => plainRoot.GetUpdatedCache(ElementCache())),
-                },
-                IsWindowCurrent: () => target.IsCurrent,
-                TryCachedChildren: TryReadCachedChildren,
-                FirstChildLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetFirstChild(element, ElementCache())),
-                NextSiblingLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetNextSibling(element, ElementCache())),
-                TryCachedRuntimeId: TryReadCachedRuntimeId,
-                ReadLiveRuntimeId: element => context.Ax(element.GetRuntimeId),
-                ReadNode: element => Read(element, target, geometry, context),
-                IsDisappeared: error => error is ElementNotAvailableException,
-                Check: context.Check);
-            outcome = AccessibilityTreeRead.Walk(adapter, maximumElements, maximumDepth, includeMenus, details, Add,
-                (runtimeId, element, row) =>
-                {
-                    (double X, double Y)? center = Property(element, AutomationElement.BoundingRectangleProperty) is System.Windows.Rect { IsEmpty: false } bounds
-                        ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
-                    elements.Add(runtimeId, new(element, target, center));
-                    if (eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
-                });
         }
         catch (ElementNotAvailableException) { throw new NativeFailure("STALE_SNAPSHOT", "The window's accessibility root disappeared; read fresh state without repeating input"); }
         var after = target.Geometry(app, context);
-        if (after.Pixels.Width != geometry.Pixels.Width || after.Pixels.Height != geometry.Pixels.Height || after.Dpi != geometry.Dpi)
+        var afterMetrics = new WindowMetrics(after.Pixels.Width, after.Pixels.Height, after.Dpi);
+        if (afterMetrics != metrics)
             throw new NativeFailure("WINDOW_CHANGED", "The window changed during AX observation; read fresh state");
         var truncated = outcome.Truncated;
         var hasUnreadableElements = outcome.HasUnreadableElements;
@@ -98,10 +127,11 @@ internal static class Accessibility
         var descriptions = Windows.DescribeAll(app, all, context);
         if (!descriptions.Windows.Any(window => window.Id == selected))
             throw new NativeFailure("WINDOW_CHANGED", "The selected window disappeared during observation; read fresh application state");
-        var snapshot = new Snapshot(Guid.NewGuid().ToString("N"), selected, targets, elements);
-        var tree = string.Join('\n', rows);
-        if (batch is { } changes)
-            tree = changes.Format(eventRows.GetValueOrDefault, id => previous!.Elements.ContainsKey(id), tree, !complete);
+        var baseline = new SnapshotBaseline(complete, selected, target.Id, targets.Length, afterMetrics, rootRuntimeId, scrollGeneration);
+        var snapshot = new Snapshot(Guid.NewGuid().ToString("N"), selected, targets, elements, baseline);
+        var tree = usedFastPath ? NotificationBatch.EmptyMessage : (rows is null ? "" : string.Join('\n', rows));
+        if (!usedFastPath && batch is { } changes)
+            tree = changes.Format(id => eventRows?.GetValueOrDefault(id), id => previous!.Elements.ContainsKey(id), tree, !complete);
         var result = new
         {
             appHandle = app.Handle, windowId = selected.ToString(CultureInfo.InvariantCulture),

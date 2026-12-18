@@ -39,13 +39,14 @@ internal sealed class NotificationBuffer(int limit)
 // A missing notice array records overflow, including when the current tree is also incomplete.
 internal readonly record struct NotificationBatch(UiaNotice[]? Notices)
 {
+    internal const string EmptyMessage = "No UIA notifications received.";
     private const string TooLarge = "Diff too large. Showing the current tree instead.\n";
 
     internal string Format(Func<string, string?> currentRow, Func<string, bool> wasVisible, string fullTree, bool incomplete)
     {
         if (Notices == null) return TooLarge + fullTree;
         if (incomplete) return fullTree;
-        if (Notices.Length == 0) return "No UIA notifications received.";
+        if (Notices.Length == 0) return EmptyMessage;
         var lines = new HashSet<string>(StringComparer.Ordinal);
         long bytes = 0;
         var fullBytes = Encoding.UTF8.GetByteCount(fullTree);

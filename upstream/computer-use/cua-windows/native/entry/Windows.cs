@@ -40,8 +40,14 @@ internal sealed class WindowState(ResolvedWindow window)
     internal WindowMouseDown? LastMouseDown { get; set; }
     private WindowGeometry? observation;
     private long lastScrollTick = long.MinValue;
+    private long scrollGeneration;
 
-    internal void MarkScrolled() => Interlocked.Exchange(ref lastScrollTick, Environment.TickCount64);
+    internal void MarkScrolled()
+    {
+        Interlocked.Increment(ref scrollGeneration);
+        Interlocked.Exchange(ref lastScrollTick, Environment.TickCount64);
+    }
+    internal long ScrollGeneration => Interlocked.Read(ref scrollGeneration);
     internal long? LastScrollTick
     {
         get

@@ -32,6 +32,7 @@
     <Compile Include="../entry/ScrollSettling.cs" Link="ScrollSettling.cs" />
     <Compile Include="../entry/InputFocus.cs" Link="InputFocus.cs" />
     <Compile Include="../entry/AccessibilityTreeRead.cs" Link="AccessibilityTreeRead.cs" />
+    <Compile Include="../entry/DiffFastPath.cs" Link="DiffFastPath.cs" />
     <Compile Include="../entry/Win32.cs" Link="Win32.cs" />
   </ItemGroup>
 

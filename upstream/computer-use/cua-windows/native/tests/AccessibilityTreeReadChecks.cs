@@ -255,6 +255,37 @@ internal static class AccessibilityTreeReadChecks
                 ]),
                 "Per-node CachedChildren unavailability falls back locally without losing cached siblings");
         }
+
+        // RequireRuntimeId shared helper and true depth-0 RootRuntimeId capture even when the root is collapsed.
+        {
+            check(AccessibilityTreeRead.RequireRuntimeId([42, -7, 9]) == "42/-7/9",
+                "RequireRuntimeId formats valid multi-part including negative RuntimeIds");
+            foreach (var missing in new int[]?[] { null, [] })
+            {
+                try
+                {
+                    AccessibilityTreeRead.RequireRuntimeId(missing);
+                    check(false, "RequireRuntimeId rejects null/empty RuntimeId");
+                }
+                catch (NativeFailure failure)
+                {
+                    check(failure.Code == "STALE_SNAPSHOT", "RequireRuntimeId throws STALE_SNAPSHOT on missing RuntimeId");
+                }
+            }
+
+            // Unnamed Other root is collapsed by AccessibilityText.Retain, so retain() only receives child [99/1];
+            // TreeReadOutcome.RootRuntimeId must still report true depth-0 root [99].
+            var tree = new FakeNode([99], "",
+                new FakeNode([99, 1], "ChildButton")) { ControlType = "Other" };
+            var adapter = new FakeAdapter(tree);
+            var retained = new List<string>();
+            var outcome = AccessibilityTreeRead.Walk(
+                adapter.Build(), 2000, 25, false, false, _ => { }, (id, _, _) => retained.Add(id));
+            check(retained.SequenceEqual(["99/1"]),
+                "Collapsed unnamed Other root skips retain() while keeping its child");
+            check(outcome.RootRuntimeId == "99",
+                "TreeReadOutcome.RootRuntimeId captures true depth-0 root even when root is collapsed");
+        }
     }
 
     private sealed class FakeNode(int[] id, string name, params FakeNode[] children)

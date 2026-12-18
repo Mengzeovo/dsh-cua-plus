@@ -28,7 +28,7 @@ internal sealed record AccessibilityTreeAdapter<TElement>(
     Func<Exception, bool> IsDisappeared,
     Action Check) where TElement : class;
 
-internal readonly record struct TreeReadOutcome(bool Truncated, bool HasUnreadableElements);
+internal readonly record struct TreeReadOutcome(bool Truncated, bool HasUnreadableElements, string? RootRuntimeId = null);
 
 internal static class AccessibilityTreeRead
 {
@@ -59,6 +59,10 @@ internal static class AccessibilityTreeRead
         }
         return text.ToString();
     }
+
+    internal static string RequireRuntimeId(int[]? parts) =>
+        FormatRuntimeId(parts)
+        ?? throw new NativeFailure("STALE_SNAPSHOT", "An element has no RuntimeId; read fresh state");
 
     internal static TreeReadOutcome Walk<TElement>(
         AccessibilityTreeAdapter<TElement> adapter,
@@ -93,9 +97,15 @@ internal static class AccessibilityTreeRead
             }
         }
 
+        var rootNode = new TreeNode<TElement>(rootElement, null, 0, effectiveStrategy);
+        string? rootRuntimeId = null;
         var source = new AccessibilitySource<TreeNode<TElement>>(
-            node => ResolveRuntimeId(node.Element, adapter)
-                ?? throw new NativeFailure("STALE_SNAPSHOT", "An element has no RuntimeId; read fresh state"),
+            node =>
+            {
+                var id = ResolveRuntimeId(node.Element, adapter);
+                if (ReferenceEquals(node, rootNode)) rootRuntimeId = id;
+                return id;
+            },
             node => adapter.ReadNode(node.Element),
             node => FirstChild(node, adapter),
             node => NextSibling(node, adapter),
@@ -105,15 +115,15 @@ internal static class AccessibilityTreeRead
         var traversal = new AccessibilityTraversal<TreeNode<TElement>>(
             source, maximumElements, maximumDepth, includeMenus, details, add,
             (runtimeId, node, row) => retain(runtimeId, node.Element, row));
-        traversal.Walk(new TreeNode<TElement>(rootElement, null, 0, effectiveStrategy));
-        return new(traversal.Truncated, traversal.HasUnreadableElements);
+        traversal.Walk(rootNode);
+        return new(traversal.Truncated, traversal.HasUnreadableElements, rootRuntimeId);
     }
 
-    private static string? ResolveRuntimeId<TElement>(TElement element, AccessibilityTreeAdapter<TElement> adapter) where TElement : class
+    private static string ResolveRuntimeId<TElement>(TElement element, AccessibilityTreeAdapter<TElement> adapter) where TElement : class
     {
         var cached = FormatRuntimeId(adapter.TryCachedRuntimeId(element));
         if (cached is not null) return cached;
-        return FormatRuntimeId(adapter.ReadLiveRuntimeId(element));
+        return RequireRuntimeId(adapter.ReadLiveRuntimeId(element));
     }
 
     private static TreeNode<TElement>? FirstChild<TElement>(TreeNode<TElement> node, AccessibilityTreeAdapter<TElement> adapter) where TElement : class
