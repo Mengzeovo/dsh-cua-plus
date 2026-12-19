@@ -9,7 +9,7 @@ import { revisions } from '../abba/plan.mjs'
 export const backendRevision = revisions.B
 export function buildRevision(source, driverRevision) {
   assert.match(driverRevision, /^[0-9a-f]{40}$/)
-  if (source === 'clean-head') return driverRevision // internal only; no CLI mode maps here
+  if (source === 'clean-head') return driverRevision // only statically registered candidates, never a caller-supplied ref
   assert.ok(source === revisions.V || source === revisions.B, 'unknown backend')
   return source
 }

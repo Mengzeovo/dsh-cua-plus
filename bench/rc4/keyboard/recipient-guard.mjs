@@ -84,6 +84,8 @@ const expectedCases = {
   reuse: [...first, up('text1')],
 }
 
+export const imageNames = [...Object.keys(expectedCases), ...Array.from({ length: 5 }, (_, i) => `typing-${i}`)]
+
 export function evaluateRecipient(p) {
   assert.deepEqual(p.cases.map(c => c.name), Object.keys(expectedCases), 'missing recipient cases')
   assert.match(p.title, /^dsh-cua recipient [a-f0-9]{6}$/)

@@ -28,3 +28,16 @@ test('实验室仅允许已审查模式，后端、场景和证据分区彼此�
     assert.throws(() => scenario(invalid))
   }
 })
+
+import { requireKeyboardCandidate } from './scenarios.mjs'
+test('任务 04 的候选必须来自已审查工作树及允许的差异', () => {
+  const candidate = { partition: '04', keyboard: true, plus: true, backendRevision: 'clean-head' }
+  assert.deepEqual(scenario('candidate-keyboard'), candidate)
+  assert.deepEqual(scenario('candidate-recipient'), { ...candidate, recipient: true })
+  const allowed = ['bench/rc4/keyboard/recipient.mjs', 'upstream/computer-use/cua-windows/native/entry/HeldInputs.cs']
+  requireKeyboardCandidate('rc4/t04', allowed)
+  for (const branch of ['main', 'integration/rc4-sync', '', 'rc4/t04-alt']) assert.throws(() => requireKeyboardCandidate(branch, allowed))
+  for (const path of ['package.json', 'scripts/build.mjs', 'dev/cua-mcp.patch.yml', 'bench/rc4/abba/plan.mjs', 'upstream/computer-use/cua-windows/native/entry/Win32.csproj']) {
+    assert.throws(() => requireKeyboardCandidate('rc4/t04', [...allowed, path]))
+  }
+})

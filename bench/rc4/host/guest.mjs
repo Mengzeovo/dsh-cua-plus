@@ -118,12 +118,14 @@ async function verify() {
     assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
   }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
-  const scene = keyboard ? (await import('../keyboard/scenario.mjs')).run : (await import('./native.mjs')).smoke
+  const scene = mode.recipient ? (await import('../keyboard/recipient.mjs')).runRecipient
+    : keyboard ? (await import('../keyboard/scenario.mjs')).run : (await import('./native.mjs')).smoke
   const cua = await connectCua({ allowApps: [/dsh-cua-fixture/i] })
   try {
     const result = await cua.run('inspect(JSON.stringify(await cua.getCapabilities()))', 'Verify isolated Windows capabilities')
     const caps = JSON.parse(result.text.split('\n')[0])
     receipt.samples = []
+    let peerCaps
     async function recheck(pid) {
       const live = processes()
       const p = { ...caps, dsh, patch: receipt.launch.patch, ...live, desktop: await desktop() }
@@ -139,14 +141,38 @@ async function verify() {
       assert.deepEqual(live.fixtures, pid ? [{ ProcessId: pid, ExecutablePath: nativeFixtureExe }] : [])
       assert.ok(live.hosts.every(h => h.path === dshExe && (!h.patch || (plus && h.patchMatched))))
       const hosts = live.hosts.filter(h => h.parent === process.pid && h.profile)
-      assert.equal(hosts.length, 1, 'not the isolated cua-mcp process')
+      assert.equal(hosts.length, peerCaps ? 2 : 1, 'not the isolated cua-mcp processes')
       assert.deepEqual(live.hosts.filter(h => h.profile), hosts)
-      assert.equal(hosts[0].patch, plus)
+      assert.ok(hosts.every(h => h.patch === plus))
       if (!receipt.provider) receipt.provider = { server, host: hosts[0] }
-      assert.deepEqual(receipt.provider, { server, host: hosts[0] })
+      const host = hosts.find(h => h.pid === receipt.provider.host.pid)
+      assert.deepEqual(receipt.provider, { server, host })
+      if (peerCaps) {
+        assert.deepEqual(checkProvider({ ...p, ...peerCaps }, expectedPath, expectedPatch), server)
+        const peer = hosts.find(h => h.pid !== host.pid)
+        assert.ok(peer && peer.start && peer.patchMatched)
+        if (!receipt.peerHost) receipt.peerHost = peer
+        assert.deepEqual(receipt.peerHost, peer)
+      }
+    }
+    async function withPeer(pid, probe) {
+      assert.ok(mode.recipient && !receipt.peerHost && !peerCaps)
+      await recheck(pid)
+      const peer = await connectCua({ allowApps: [/dsh-cua-fixture/i], home })
+      try {
+        const call = await peer.run('inspect(JSON.stringify(await cua.getCapabilities()))', 'Check second connection')
+        receipt.peerCaps = peerCaps = JSON.parse(call.text.split('\n')[0])
+        assert.ok(peerCaps.methods.includes('sendKeyEvent'))
+        await recheck(pid)
+        await probe(peer)
+        receipt.peerGrants = peer.elicitations.map(e => e.result.action)
+        assert.deepEqual(receipt.peerGrants, ['accept'])
+        await recheck(pid)
+      } finally { await peer.close(); peerCaps = undefined }
+      await recheck(pid)
     }
     await recheck()
-    await scene({ cua, id, receipt, recheck })
+    await scene({ cua, id, receipt, recheck, withPeer })
     await recheck()
     receipt.grants = cua.elicitations.map(e => e.result.action)
     assert.deepEqual(receipt.grants, ['accept'])
@@ -158,6 +184,7 @@ async function verify() {
 
 try {
   await verify()
-  receipt.ok = !scenario(receipt.feature).keyboard || Object.values(receipt.keyboard.verdict).every(Boolean)
+  const mode = scenario(receipt.feature)
+  receipt.ok = !mode.keyboard || Object.values((mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean)
 } catch (error) { receipt.error = error.stack }
 emit(receipt)

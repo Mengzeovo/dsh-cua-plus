@@ -6,7 +6,7 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, wr
 import { dirname, join, relative, resolve } from 'node:path'
 import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
-import { scenario } from './scenarios.mjs'
+import { requireKeyboardCandidate, scenario } from './scenarios.mjs'
 
 assert.equal(process.platform, 'win32')
 const feature = process.argv[2]
@@ -14,7 +14,8 @@ assert.equal(process.argv.length, 3, 'expected one lab scenario')
 const mode = scenario(feature)
 const { keyboard, partition } = mode
 const plus = mode.plus ? await import('./plus.mjs') : null
-const checks = keyboard ? await import('../keyboard/guard.mjs') : null
+const checks = mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : null
+const imageNames = mode.recipient ? checks.imageNames : ['text1', 'text2', 'explicit', 'after']
 const repo = resolve(import.meta.dirname, '../../..')
 const git = (...args) => run('git', args, { cwd: repo })
 const main = dirname(resolve(repo, git('rev-parse', '--git-common-dir')))
@@ -38,6 +39,14 @@ console.log('Evidence:', evidence)
 function pack() {
   assert.equal(git('status', '--porcelain'), '', 'run from a clean worktree')
   report.revision = git('rev-parse', 'HEAD')
+  if (mode.backendRevision === 'clean-head') {
+    report.integration = git('rev-parse', 'refs/heads/integration/rc4-sync')
+    git('merge-base', '--is-ancestor', report.integration, report.revision)
+    git('merge-base', '--is-ancestor', plus.backendRevision, report.integration)
+    report.branch = git('branch', '--show-current')
+    report.changed = git('diff', '--no-renames', '--name-only', report.integration, report.revision).split(/\r?\n/)
+    requireKeyboardCandidate(report.branch, report.changed)
+  }
   const root = dirname(process.env.DSH_NODE_EXECUTABLE)
   report.runtime = runtime(root)
   const native = readdirSync(join(root, winBin)).filter(f => f.endsWith('.dll')).map(f => `${winBin}/${f}`)
@@ -62,7 +71,9 @@ function pack() {
     report.linkTools = plus.measureTools(root)
     files.push(...Object.keys(report.linkTools))
   }
-  const scene = keyboard ? ['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/keyboard/' + n)
+  const testFiles = mode.recipient ? ['RecipientFixture.cs', 'recipient.mjs', 'recipient-guard.mjs', 'guard.mjs']
+    : ['Fixture.cs', 'scenario.mjs', 'guard.mjs']
+  const scene = keyboard ? testFiles.map(n => 'bench/rc4/keyboard/' + n)
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
   const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
     'bench/rc4/abba/plan.mjs', ...['guest', 'runtime', 'guard', 'scenarios'].map(x => `bench/rc4/host/${x}.mjs`)]
@@ -148,7 +159,7 @@ function runGuest() {
   const { png, images, ...g } = JSON.parse(raw)
   report.guest = g
   if (png) save('native.png', Buffer.from(png, 'base64'))
-  if (keyboard) for (const name of ['text1', 'text2', 'explicit', 'after']) {
+  if (keyboard) for (const name of imageNames) {
     if (images?.[name]) save(`${name}.png`, Buffer.from(images[name], 'base64'))
   }
   assert.equal(g.id, id)
@@ -168,13 +179,13 @@ function runGuest() {
     assert.deepEqual(g.linkTools, report.linkTools)
   }
   if (keyboard) {
-    for (const name of ['text1', 'text2', 'explicit', 'after']) {
+    for (const name of imageNames) {
       const bytes = readFileSync(join(evidence, name + '.png'))
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
       assert.ok(bytes.readUInt32BE(16) && bytes.readUInt32BE(20))
     }
-    report.verdict = checks.evaluate(g.keyboard)
-    assert.deepEqual(report.verdict, g.keyboard.verdict)
+    report.verdict = mode.recipient ? checks.evaluateRecipient(g.recipient) : checks.evaluate(g.keyboard)
+    assert.deepEqual(report.verdict, (mode.recipient ? g.recipient : g.keyboard).verdict)
     assert.ok(Object.values(report.verdict).every(Boolean), `keyboard regression: ${json(report.verdict)}`)
     assert.equal(g.ok, true)
     return
