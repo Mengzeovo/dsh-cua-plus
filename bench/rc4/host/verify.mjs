@@ -15,6 +15,7 @@ const mode = scenario(feature)
 const { keyboard, partition } = mode
 const plus = mode.plus ? await import('./plus.mjs') : null
 const checks = mode.mouse ? await import('../mouse/guard.mjs') : mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : null
+const mixed = mode.mixed ? await import('../mouse/mixed.mjs') : null
 const imageNames = mode.mouse || mode.recipient ? checks.imageNames : ['text1', 'text2', 'explicit', 'after']
 const pairs = mode.pairs ? await import('../keyboard/pairs.mjs') : null
 if (pairs) imageNames.push(...pairs.pairImages)
@@ -126,7 +127,7 @@ function doctor() {
   checkDoctor(report.doctor)
 }
 
-async function runGuest() {
+function runGuest() {
   const source = join(share, relative(main, archive))
   const code = [
     `$ErrorActionPreference='Stop'`,
@@ -189,7 +190,8 @@ async function runGuest() {
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
       assert.ok(bytes.readUInt32BE(16) && bytes.readUInt32BE(20))
     }
-    report.verdict = mode.mixed ? (await import('../mouse/mixed.mjs')).evaluateMixed(g.mouse) : mode.mouse ? checks.evaluate(g.mouse, feature) : mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
+    report.verdict = mixed ? mixed.evaluateMixed(g.mouse) : mode.mouse ? checks.evaluate(g.mouse, feature)
+      : mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
     assert.deepEqual(report.verdict, (mode.mouse ? g.mouse : mode.recipient ? g.recipient : g.keyboard).verdict)
     assert.ok(Object.values(report.verdict).every(Boolean), `${mode.mouse ? 'mouse' : 'keyboard'} regression: ${json(report.verdict)}`)
     assert.equal(g.ok, true)
@@ -206,7 +208,7 @@ async function runGuest() {
 try {
   pack()
   doctor()
-  await runGuest()
+  runGuest()
   report.ok = true
 } catch (e) { report.error = e.stack.replace(/(Users[\\/]+)[^\\/]+/gi, '$1<REDACTED>') } finally {
   try {

@@ -42,7 +42,7 @@ internal sealed class RecipientWatch : IDisposable
         {
             // A zero PID would mean all processes. Current() rejects unknown ownership above.
             var hook = SetWinEventHook(kind, kind, 0, Callback, window.ProcessId, 0, 0);
-            if (hook == 0) throw new NativeFailure("INPUT_UNAVAILABLE", "Windows could not monitor the keyboard recipient");
+            if (hook == 0) throw new NativeFailure("INPUT_UNAVAILABLE", "Windows could not monitor the input recipient");
             hooks.Add(hook);
             (active ??= []).Add(hook, lifetime);
         }
@@ -51,7 +51,7 @@ internal sealed class RecipientWatch : IDisposable
     // Never wait for the event pump under the held-input lock. The live ownership check also observes
     // the callback flag. Win32 cannot make cross-process verification and PostMessage atomic.
     internal bool Current() => lifetime.Current();
-    internal static NativeFailure Changed() => new("WINDOW_CHANGED", "The original keyboard recipient changed; read fresh application state");
+    internal static NativeFailure Changed() => new("WINDOW_CHANGED", "The original input recipient changed; read fresh application state");
 
     private void Remove()
     {

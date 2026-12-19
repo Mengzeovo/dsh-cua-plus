@@ -123,7 +123,8 @@ for (const name of frames) {
   assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   assert.ok(image.readUInt32BE(16) && image.readUInt32BE(20))
 }
-const verdict = mode.mixed ? evaluateMixed(record) : mode.mouse ? mouse.evaluate(record, r.feature) : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
+const verdict = mode.mixed ? evaluateMixed(record) : mode.mouse ? mouse.evaluate(record, r.feature)
+  : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
 assert.deepEqual(verdict, r.verdict)
 assert.deepEqual(verdict, record.verdict)
 const ok = Object.values(verdict).every(Boolean)

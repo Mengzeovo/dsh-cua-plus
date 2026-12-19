@@ -78,7 +78,7 @@ export async function connectCua({ allowApps = [], consent = 'elicit', startupTi
     const id = ++seq
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} 超时（${timeoutMs} ms）\n${stderr.slice(-2000)}`)) }, timeoutMs)
-      pending.set(id, { resolve: v => { clearTimeout(timer); resolve(v) }, reject: e => { clearTimeout(timer); reject(e) } })
+      pending.set(id, { retire: () => clearTimeout(timer), resolve: v => { clearTimeout(timer); resolve(v) }, reject: e => { clearTimeout(timer); reject(e) } })
       send({ id, method, params })
     })
   }
@@ -126,7 +126,7 @@ export async function connectCua({ allowApps = [], consent = 'elicit', startupTi
       const sent = Date.now()
       send({ method: 'notifications/cancelled', params: { requestId, reason: 'rc4_mixed_cancel' } })
       pending.delete(requestId)
-      waiter.resolve(undefined) // retire the local timer only; no server receipt is inferred
+      waiter.retire() // retire the local timer only; no server receipt is inferred
       return { requestId, started, sent }
     },
     async close() {

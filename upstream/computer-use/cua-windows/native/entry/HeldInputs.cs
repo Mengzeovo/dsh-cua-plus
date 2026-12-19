@@ -15,7 +15,7 @@ internal sealed class HeldInputs(Action<Win32.Input> send)
         internal bool SendUp(CancellationToken cancellation = default)
         {
             if (Current?.Invoke() == false)
-                throw new NativeFailure("WINDOW_CHANGED", "The original keyboard recipient changed; read fresh application state");
+                throw new NativeFailure("WINDOW_CHANGED", "The original input recipient changed; read fresh application state");
             return Up(cancellation);
         }
         internal object Describe() => new
@@ -98,14 +98,20 @@ internal sealed class HeldInputs(Action<Win32.Input> send)
     }
 
     // The selected edit may have changed. Resolve the owner before sending anything.
-    internal bool WindowKeyUp(Guid connection, Target window, ushort control, CancellationToken cancellation, bool extended = false)
+    internal bool WindowKeyUp(Guid connection, Target window, ushort control, CancellationToken cancellation, bool extended = false) =>
+        WindowUp(connection, window, control, cancellation, keyboard: true, extended);
+
+    internal bool WindowButtonUp(Guid connection, Target window, ushort control, CancellationToken cancellation) =>
+        WindowUp(connection, window, control, cancellation, keyboard: false, extended: false);
+
+    private bool WindowUp(Guid connection, Target window, ushort control, CancellationToken cancellation, bool keyboard, bool extended)
     {
         lock (gate)
         {
             cancellation.ThrowIfCancellationRequested();
-            var index = pressed.FindLastIndex(p => !p.System && p.Keyboard && p.Connection == connection
+            var index = pressed.FindLastIndex(p => !p.System && p.Keyboard == keyboard && p.Connection == connection
                 && p.Target.AppHandle == window.AppHandle && p.Target.Window == window.Window && p.SameControl(control, extended));
-            if (index < 0) throw new NativeFailure("INPUT_NOT_HELD", "This connection did not hold that key on the selected window");
+            if (index < 0) throw new NativeFailure("INPUT_NOT_HELD", "This connection did not hold that input on the selected window");
             var press = pressed[index];
             try
             {
@@ -197,7 +203,7 @@ internal sealed class HeldInputs(Action<Win32.Input> send)
     {
         var released = pressed[index];
         pressed.RemoveAt(index);
-        released.Forgotten?.Invoke(pressed.Exists(p => !p.System && p.Keyboard && p.Connection == released.Connection
+        released.Forgotten?.Invoke(pressed.Exists(p => !p.System && p.Keyboard == released.Keyboard && p.Connection == released.Connection
             && p.Target.AppHandle == released.Target.AppHandle && p.Target.Window == released.Target.Window
             && ReferenceEquals(p.Target.Instance, released.Target.Instance) && p.SameControl(released.Control, released.Extended)));
     }

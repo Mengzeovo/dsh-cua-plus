@@ -284,6 +284,23 @@ internal static class HeldInputChecks
         }
         check(inputs.Release(b, default).Length == 1 && events.Last() == "peer left", "The peer keeps its own button");
 
+        start = events.Count;
+        check(Mouse(a, child, "original left"), "Capture the original recipient");
+        refuses(() => inputs.WindowButtonUp(b, target, 1, default), "INPUT_NOT_HELD");
+        refuses(() => inputs.WindowButtonUp(a, sibling, 1, default), "INPUT_NOT_HELD");
+        refuses(() => inputs.WindowButtonUp(a, target, 2, default), "INPUT_NOT_HELD");
+        try { inputs.WindowButtonUp(a, target, 1, new CancellationToken(true)); throw new Exception("Expected cancelled up"); }
+        catch (OperationCanceledException) { check(events.Count == start && inputs.Get(a).Length == 1, "Cancellation keeps the original capture"); }
+        check(inputs.WindowButtonUp(a, target, 1, default), "Explicit mouse up reaches the captured control");
+        refuses(() => inputs.WindowButtonUp(a, target, 1, default), "INPUT_NOT_HELD");
+        check(inputs.Release(a, default).Length == 0 && events.Skip(start).SequenceEqual(["original left"]),
+            "Only the owner delivers one matching up; neither duplicate nor cleanup re-sends it");
+        Mouse(a, child, "stale", () => false);
+        refuses(() => inputs.WindowButtonUp(a, target, 1, default), "WINDOW_CHANGED");
+        Mouse(a, child with { Instance = new object() }, "replaced");
+        refuses(() => inputs.WindowButtonUp(a, target, 1, default), "WINDOW_CHANGED");
+        check(inputs.Get(a).Length == 0 && events.Last() == "original left", "Retire changed mouse recipients without retargeting");
+
         Key(a, 87, "w");
         Key(b, 68, "d");
         var beforeRelease = events.Count;

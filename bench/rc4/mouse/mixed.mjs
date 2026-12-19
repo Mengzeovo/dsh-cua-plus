@@ -133,6 +133,11 @@ export function evaluateMixed(p) {
   assert.equal(p.window.title, p.title)
   assert.equal(p.peer.title, p.title)
   const [other, origin, outside, shown] = events
+  assert.ok(p.tree.startsWith(`- [42/${id}] Window `) && p.tree.includes(p.title))
+  assert.equal(origin.field, 'origin')
+  assert.equal(outside.field, 'outside')
+  assert.notEqual(origin.hwnd, outside.hwnd)
+  assert.ok(other.value.startsWith('Peer ') && other.value.endsWith(p.title.slice(-6)))
   assert.deepEqual(events.slice(0, 4).map(e => e.via), ['Sibling', 'Control', 'Control', 'Shown'])
   assert.notEqual(other.window, id)
   assert.equal(shown.hwnd, id)
@@ -193,7 +198,7 @@ export function evaluateMixed(p) {
         s.finished - started < 30000 && received.at(-1).at <= s.finished
       continue
     } else if (op === 'disconnect') {
-      verdict.disconnect &&= matched && !close.forced && close.code === 0 && close.finished >= close.started &&
+      verdict.disconnect &&= matched && close.forced === false && close.code === 0 && close.finished >= close.started &&
         received[0].at >= close.started && received.at(-1).at - close.started <= 60000
       continue
     } else if (op === 'error') {
@@ -213,7 +218,8 @@ export function evaluateMixed(p) {
         if (!op.includes(':') && op !== 'rebuild') assert.ok(action.hoverRoute === 'window-message' && action.systemPointerMoved === false)
       }
     }
-    verdict.reminders &&= equal(reminder(s.raw, clients[who], id, other.window), words(holds))
+    const holdsMatch = equal(reminder(s.raw, clients[who], id, other.window), words(holds))
+    verdict.reminders &&= holdsMatch
     if (i > disconnect) verdict.reuse &&= matched
   }
   assert.notEqual(first(steps[0].raw).app, clients.peer)

@@ -239,8 +239,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 {
                     var app = state.App(handle);
                     var window = Selected(app, parameters, context);
-                    var post = await sta.Invoke(_ => Input.ResolveToggleWindowMouse(state.Connection, app, window, name, down, context), cancellation);
-                    return new(async () => { await sta.Invoke(post, cancellation); return Completed(window); });
+                    var post = await sta.Invoke(_ => Input.ResolveToggleWindowMouse(state.Connection, app, window, name, down, context, inputThread), cancellation);
+                    return new(async () => Completed(window, dispatched: await post()));
                 }
                 var recipient = state.App(handle);
                 var before = Win32.GetForegroundWindow();

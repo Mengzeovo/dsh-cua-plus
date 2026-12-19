@@ -493,9 +493,19 @@ internal static class Input
         }
     }
 
-    // Validates one press or release of a window's mouse button and posts nothing; the returned step posts it.
-    internal static Action ResolveToggleWindowMouse(Guid connection, AppState app, WindowState window, string button, bool down, RequestContext context)
+    // A release is resolved only by the owning connection, never by hit testing the current point.
+    internal static Func<Task<bool>> ResolveToggleWindowMouse(Guid connection, AppState app, WindowState window, string button,
+        bool down, RequestContext context, StaDispatcher observation)
     {
+        var control = Button(button).Control;
+        var ledger = context.HeldInputs;
+        var cancellation = context.Cancellation;
+        if (!down) return async () =>
+        {
+            await observation.Invoke(() => { }, cancellation);
+            return await context.Sta.Invoke(_ => ledger.WindowButtonUp(connection,
+                new(app.Handle, window.Id, Instance: window), control, cancellation), cancellation);
+        };
         var messages = WindowMouseButton(button);
         var geometry = window.Geometry(app, context);
         if (window.MousePosition is not { } position)
@@ -509,22 +519,37 @@ internal static class Input
         var recipient = capture?.Recipient ?? MouseRecipient(window, screen, context);
         var buttons = capture?.Buttons ?? 0;
         var time = Environment.TickCount64;
-        var doubleClick = down && (buttons & messages.Mask) == 0
+        var doubleClick = (buttons & messages.Mask) == 0
             && window.LastMouseDown is { } previous && previous.Recipient == recipient && previous.Button == button
             && time - previous.Time <= Win32.GetDoubleClickTime()
             && Math.Abs((long)screen.X - previous.Position.X) * 2 <= Win32.GetSystemMetrics(Win32.SM_CXDOUBLECLK)
             && Math.Abs((long)screen.Y - previous.Position.Y) * 2 <= Win32.GetSystemMetrics(Win32.SM_CYDOUBLECLK)
             && (Win32.GetClassLongPtr(recipient, Win32.GCL_STYLE) & Win32.CS_DBLCLKS) != 0;
-        buttons = down ? buttons | messages.Mask : buttons & ~messages.Mask;
-        return () =>
+        buttons |= messages.Mask;
+        return async () =>
         {
-            if (!PostWindowMouse(window, recipient, down ? doubleClick ? messages.DoubleClick : messages.Down : messages.Up,
-                buttons, screen, 0, context)) return;
-            window.MousePosition = position;
-            window.MouseCapture = buttons == 0 ? null : new WindowMouseCapture(recipient, buttons);
-            if (down) window.LastMouseDown = doubleClick ? null : new WindowMouseDown(recipient, button, screen, time);
-            context.HeldInputs.RecordWindowEvent(connection, new(app.Handle, window.Id, recipient), Button(button).Control, button, false, down,
-                () => ReleaseWindowButton(window, recipient, messages.Mask, messages.Up));
+            // One process-scoped lifecycle watch per capture, shared until the last held button retires.
+            var watch = capture?.Watch;
+            var retained = false;
+            try
+            {
+                if (watch == null)
+                    await observation.Invoke(() => watch = new RecipientWatch(observation, window, recipient), cancellation);
+                return await context.Sta.Invoke(_ =>
+                {
+                    if (!watch!.Current()) throw RecipientWatch.Changed();
+                    if (!PostWindowMouse(window, recipient, doubleClick ? messages.DoubleClick : messages.Down,
+                        buttons, screen, 0, context)) return false;
+                    window.MousePosition = position;
+                    window.MouseCapture = new WindowMouseCapture(recipient, buttons, watch);
+                    window.LastMouseDown = doubleClick ? null : new WindowMouseDown(recipient, button, screen, time);
+                    retained = ledger.RecordWindowEvent(connection, new(app.Handle, window.Id, recipient, window), control, button,
+                        false, true, token => ReleaseWindowButton(window, recipient, messages.Mask, messages.Up, token),
+                        _ => ForgetWindowButton(window, messages.Mask, watch), watch.Current, false);
+                    return true;
+                }, cancellation);
+            }
+            finally { if (capture == null && !retained) watch?.Dispose(); }
         };
     }
 
@@ -540,6 +565,7 @@ internal static class Input
         WindowMousePoint(window, recipient, screen);
         return () =>
         {
+            if (capture?.Watch.Current() == false) throw RecipientWatch.Changed();
             PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, capture?.Buttons ?? 0, screen, 0, context);
             window.MousePosition = new Win32.Point { X = screen.X - geometry.Pixels.Left, Y = screen.Y - geometry.Pixels.Top };
             return new HoverResult(true, HoverRoute.WindowMessage, false);
@@ -567,20 +593,24 @@ internal static class Input
         foreach (var key in keys) window.PressedKeys.Remove(key);
     }
 
-    private static bool ReleaseWindowButton(WindowState window, nint recipient, uint mask, uint message)
+    private static bool ReleaseWindowButton(WindowState window, nint recipient, uint mask, uint message, CancellationToken cancellation)
     {
-        if (window.MouseCapture is not { } capture || capture.Recipient != recipient)
-            return false;
+        if (window.MouseCapture is not { } capture || capture.Recipient != recipient || (capture.Buttons & mask) == 0
+            || !window.IsCurrent || !window.TryGeometry(out var geometry) || window.MousePosition is not { } position)
+            throw RecipientWatch.Changed();
+        var screen = new Win32.Point { X = position.X + geometry.Pixels.Left, Y = position.Y + geometry.Pixels.Top };
+        if (!capture.Watch.Current()) throw RecipientWatch.Changed();
+        cancellation.ThrowIfCancellationRequested();
+        return PostWindowMouse(window, recipient, message, capture.Buttons & ~mask, screen, 0, null);
+    }
+
+    // Only retirement (including invalidation and disconnect expiry) consumes the button.
+    private static void ForgetWindowButton(WindowState window, uint mask, RecipientWatch watch)
+    {
+        if (window.MouseCapture is not { } capture || capture.Watch != watch) return;
         var remaining = capture.Buttons & ~mask;
-        try
-        {
-            if (!window.IsCurrent || !window.TryGeometry(out var geometry) || window.MousePosition is not { } position)
-                return false;
-            // PostWindowMouse converts the screen position to the original control's client coordinates.
-            var screen = new Win32.Point { X = position.X + geometry.Pixels.Left, Y = position.Y + geometry.Pixels.Top };
-            return PostWindowMouse(window, recipient, message, remaining, screen, 0, null);
-        }
-        finally { window.MouseCapture = remaining == 0 ? null : new WindowMouseCapture(recipient, remaining); }
+        window.MouseCapture = remaining == 0 ? null : capture with { Buttons = remaining };
+        if (remaining == 0) watch.Dispose();
     }
 
     internal static Action ResolveClickWindowMouse(WindowState window, WindowGeometry geometry, double x, double y, string button,

@@ -13,7 +13,7 @@ internal readonly record struct WindowGeometry(Win32.Rect Pixels, uint Dpi)
     internal Bounds Bounds => new(Pixels.Left, Pixels.Top, Pixels.Width, Pixels.Height);
 }
 
-internal readonly record struct WindowMouseCapture(nint Recipient, uint Buttons);
+internal readonly record struct WindowMouseCapture(nint Recipient, uint Buttons, RecipientWatch Watch);
 internal readonly record struct WindowMouseDown(nint Recipient, string Button, Win32.Point Position, long Time);
 
 internal sealed class WindowState(ResolvedWindow window)
