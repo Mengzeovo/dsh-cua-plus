@@ -28,6 +28,12 @@ export function held(text, windowId) {
   return matches.map(m => m[1])
 }
 
+export function checkSetup(events) {
+  const shown = events.findIndex(e => e.via === 'Shown')
+  assert.ok(shown >= 0)
+  assert.deepEqual(events.slice(shown + 1).filter(e => e.field === 'focus'), [], 'setup observation disturbed focus')
+}
+
 // A bad setup is not a reproduced defect. Validate observations before scoring product behavior.
 export function evaluate(p) {
   assert.match(p.title, /^dsh-cua keyboard [a-f0-9]{6}$/)
@@ -37,15 +43,16 @@ export function evaluate(p) {
   assert.deepEqual(p.events.filter(e => e.via === 'Shown').map(e => e.value), ['keyboard'])
   const controls = Object.fromEntries(p.events.filter(e => e.via === 'Control').map(e => [e.field, e.hwnd]))
   assert.ok(controls.text1 && controls.text2 && controls.text1 !== controls.text2)
-  for (const field of ['text1', 'text2']) assert.ok(p.tree.includes(`automationId="${field}"`))
+  for (const field of ['text1', 'text2']) assert.ok(p.tree.includes(`automationId="${field}Target"`))
   for (const [i, e] of p.events.entries()) {
     assert.equal(e.seq, i + 1)
     assert.equal(e.window, id)
     if (e.via === 'WindowMessage') assert.equal(e.hwnd, controls[e.value.split(':')[0]])
-    if (e.via === 'GotFocus') assert.equal(e.hwnd, controls[e.value])
+    if (e.via === 'GotFocus' || e.via === 'MouseDown') assert.equal(e.hwnd, controls[e.value])
   }
   const { actions: a } = p
   assert.deepEqual(a.map(x => x.label), ['text1', 'f7 down', 'f7 up', 'f8 down', 'text2', 'f8 up', 'f9 down', 'enter down', 'kp_enter down'])
+  checkSetup(p.events.slice(0, a[0].before))
   for (const [i, x] of a.entries()) {
     assert.equal(x.result.dispatched, true)
     assert.notEqual(x.result.foregroundChanged, true)
@@ -53,6 +60,8 @@ export function evaluate(p) {
     assert.deepEqual(x.held, held(x.raw, id))
     assert.ok(x.before >= (a[i - 1]?.end ?? 0) && x.before <= x.end && x.end <= p.events.length)
     const focus = i < 4 ? 'text1' : 'text2'
+    const clicks = p.events.slice(x.before, x.end).filter(e => e.via === 'MouseDown')
+    assert.deepEqual(clicks.map(e => e.value), i === 0 || i === 4 ? [focus] : [])
     assert.equal(p.events.slice(0, x.end).findLast(e => e.field === 'focus')?.value, focus)
     assert.ok(p.events.slice(x.before, x.end).filter(e => e.via === 'WindowMessage').every(e => e.focus === focus))
   }

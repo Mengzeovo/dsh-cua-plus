@@ -14,9 +14,14 @@ sealed class Fixture : IMessageFilter
 
     TextBox Add(string name, int y)
     {
-        var box = new TextBox { Left = 98, Top = y, Width = 260, Name = name, AccessibleName = name };
+        // The edit fills the host. Clicking the host centre hits the real child, without a selection query.
+        var box = new TextBox { Width = 260, Name = name, AccessibleName = name };
+        var host = new Panel { Left = 98, Top = y, Width = box.Width, Height = box.Height,
+            Name = name + "Target", AccessibleName = name + " target", TabIndex = y };
+        host.Controls.Add(box);
         window.Controls.Add(new Label { Text = name, Left = 22, Top = y + 3, AutoSize = true });
-        window.Controls.Add(box);
+        window.Controls.Add(host);
+        box.MouseDown += delegate { Emit("click", name, "MouseDown", box.Handle); };
         box.GotFocus += delegate {
             marker.Text = "Focus: " + name;
             box.BackColor = Color.LightCyan;
@@ -34,7 +39,8 @@ sealed class Fixture : IMessageFilter
     {
         window.Text = title;
         window.StartPosition = FormStartPosition.Manual;
-        window.SetBounds(120, 120, 420, 210);
+        window.SetBounds(120, 120, 600, 210);
+        window.Controls.Add(new Label { Left = 205, Top = 13, Text = title, AutoSize = true });
         window.Controls.Add(marker);
         first = Add("text1", 52);
         second = Add("text2", 105);

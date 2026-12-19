@@ -4,7 +4,7 @@ import { join } from 'node:path'
 import { root } from '../../harness/paths.mjs'
 import { startNativeFixture, nativeFixtureExe } from '../../harness/native-fixture.mjs'
 import { selectWindow } from '../../harness/programs.mjs'
-import { evaluate, explicit, held, keys } from './guard.mjs'
+import { checkSetup, evaluate, explicit, held, keys } from './guard.mjs'
 
 export async function run({ cua, receipt, recheck }) {
   mkdirSync(join(root, 'fixtures/win'), { recursive: true })
@@ -47,7 +47,10 @@ export async function run({ cua, receipt, recheck }) {
       const received = keys(events.slice(before))
       assert.equal(received.length, 1, 'missing or duplicate message; stop before next action')
       assert.ok(message ? received[0] === message : received[0].endsWith(':' + expected))
-    } else assert.equal(await fixture.waitFor('focus', focus), focus)
+    } else {
+      assert.equal(await fixture.waitFor('click', focus), focus)
+      assert.equal(await fixture.waitFor('focus', focus), focus)
+    }
     await observe(focus, image)
     step.end = events.length
   }
@@ -60,14 +63,15 @@ export async function run({ cua, receipt, recheck }) {
     p.window = JSON.parse(selected.text.split('\n')[0])
     assert.equal(p.window.title, title)
     assert.equal(events.find(e => e.via === 'Shown').window, p.window.windowId)
-    // One tree before establishing focus. Both opaque IDs come from that same latest snapshot.
+    // Read only the two named hosts, not Edit.TextPattern.GetSelection, which can change focus.
     const tree = await call([
-      'const tree = await fx.win.getAccessibilityTree()',
-      `fx.controls = Object.fromEntries(['text1','text2'].map(automationId => [automationId, fx.findControl(tree, { automationId })]))`,
+      'const tree = await fx.win.getAccessibilityTree({ maxDepth: 2 })',
+      `fx.controls = Object.fromEntries(['text1','text2'].map(automationId => [automationId, fx.findControl(tree, { automationId: automationId + 'Target' })]))`,
       'inspect(tree)',
     ].join('\n'), 'Identify both fields on the selected window')
     p.tree = tree.text
     assert.ok(p.tree.includes(title) && p.tree.startsWith(`- [42/${p.window.windowId}] Window `))
+    checkSetup(events)
     await click('text1')
     await key('f7', 'down', 'text1', '118:down:0')
     await key('f7', 'up', 'text1', '118:up:0')

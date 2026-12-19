@@ -24,3 +24,12 @@ test('F9 recovery does not excuse missing keypad release, wrong order or a delay
   assert.equal(cleanup(downs, [...ups, ups[2]]).f9, false)
   assert.equal(cleanup(downs, [ups[1], ups[1], ups[2]]).reverse, false)
 })
+
+import { checkSetup } from './guard.mjs'
+test('an observation that changes focus even before the first click invalidates the run', () => {
+  const shown = [{ via: 'GotFocus', field: 'focus', value: 'text1' }, { via: 'Shown' }]
+  checkSetup(shown)
+  const moved = [...shown, { via: 'LostFocus', field: 'focus', value: 'none' }, { via: 'GotFocus', field: 'focus', value: 'text2' }]
+  assert.throws(() => checkSetup(moved))
+  assert.throws(() => checkSetup([...moved, { via: 'GotFocus', field: 'focus', value: 'text1' }]))
+})
