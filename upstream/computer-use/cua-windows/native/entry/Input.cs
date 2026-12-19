@@ -601,7 +601,10 @@ internal static class Input
         var screen = new Win32.Point { X = position.X + geometry.Pixels.Left, Y = position.Y + geometry.Pixels.Top };
         if (!capture.Watch.Current()) throw RecipientWatch.Changed();
         cancellation.ThrowIfCancellationRequested();
-        return PostWindowMouse(window, recipient, message, capture.Buttons & ~mask, screen, 0, null);
+        var posted = PostWindowMouse(window, recipient, message, capture.Buttons & ~mask, screen, 0, null);
+        // A live refusal retains the hold. A recipient lost during PostMessage retires it.
+        if (!posted && !capture.Watch.Current()) throw RecipientWatch.Changed();
+        return posted;
     }
 
     // Only retirement (including invalidation and disconnect expiry) consumes the button.
