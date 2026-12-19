@@ -215,7 +215,9 @@ export function evaluate(p, feature, build) {
     }
     for (const post of posts) {
       assert.equal(post.entered, true)
-      assert.equal(post.valid, typeof result !== 'string')
+      // On old builds a key up may be misrouted to a *different*, live HWND.
+      // That remains a product failure below, not a malformed right-button probe.
+      assert.equal(post.valid, !(op.startsWith('right:') && result === 'WINDOW_CHANGED'))
       assert.equal(post.refused, !post.posted)
     }
     if (op === 'error') {
