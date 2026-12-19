@@ -34,7 +34,7 @@ internal sealed partial class DesktopExecutor
         {
             var image = await Execute(request, state, config, cancellation, reportFailure);
             observer = state.Connection;
-            Boundary.Trace(new { method, observer, prior = activity.Take(observer) });
+            Boundary.Trace(new { method, observer });
             return image;
         }
         if (method is not ("sendKeyEvent" or "toggleMouse" or "releaseHeldInputs" or "mouseMove"))
