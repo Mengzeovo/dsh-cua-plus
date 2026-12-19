@@ -198,7 +198,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 {
                     var target = Selected(state.App(handle), parameters, context);
                     var post = await sta.Invoke(_ => Input.ResolveWindowKeyEvent(state.Connection, handle, target, String(parameters, "key"), down, context, inputThread), cancellation);
-                    return new(async () => Completed(target, dispatched: await sta.Invoke(_ => post(), cancellation)));
+                    return new(async () => Completed(target, dispatched: await post()));
                 }
                 var name = Input.HoldKeyName(String(parameters, "key"));
                 // A release must reach its key, so nothing here refuses it.

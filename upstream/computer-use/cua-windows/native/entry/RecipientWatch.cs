@@ -23,7 +23,7 @@ internal sealed class RecipientWatch : IDisposable
     private readonly RecipientLifetime lifetime;
     private readonly List<nint> hooks = [];
 
-    private RecipientWatch(StaDispatcher events, WindowState window, nint recipient)
+    internal RecipientWatch(StaDispatcher events, WindowState window, nint recipient)
     {
         this.events = events;
         var topThread = Win32.GetWindowThreadProcessId(window.Handle, out _);
@@ -48,12 +48,9 @@ internal sealed class RecipientWatch : IDisposable
         }
     }
 
-    internal static RecipientWatch Start(StaDispatcher events, WindowState window, nint recipient) =>
-        events.InvokeSync(_ => new RecipientWatch(events, window, recipient), CancellationToken.None);
-
-    // Let the independent pump handle preceding notifications, then check the live HWNDs once more
-    // on the posting thread. Win32 cannot make cross-process verification and PostMessage atomic.
-    internal bool Current() => events.InvokeSync(_ => lifetime.Current(), CancellationToken.None) && lifetime.Current();
+    // Never wait for the event pump under the held-input lock. The live ownership check also observes
+    // the callback flag. Win32 cannot make cross-process verification and PostMessage atomic.
+    internal bool Current() => lifetime.Current();
     internal static NativeFailure Changed() => new("WINDOW_CHANGED", "The original keyboard recipient changed; read fresh application state");
 
     private void Remove()

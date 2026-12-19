@@ -151,32 +151,44 @@ internal static class Input
     // Each Resolve method of the keyboard validates one operation and sends nothing. It returns the step that sends
     // the keys, which the caller runs on the same dispatcher.
 
-    internal static Func<bool> ResolveWindowKeyEvent(Guid connection, string handle, WindowState window, string name, bool down,
+    internal static Func<Task<bool>> ResolveWindowKeyEvent(Guid connection, string handle, WindowState window, string name, bool down,
         RequestContext context, StaDispatcher observation)
     {
         var key = ResolveKey(name, KeyboardLayout(window.Handle), includeModifiers: true);
         if (key.Modifiers.Length != 0)
             throw new NativeFailure("UNSUPPORTED", "This key requires modifiers in the target keyboard layout; send each modifier and the base key separately");
         var ledger = context.HeldInputs;
-        if (!down) return () => ledger.WindowKeyUp(connection, new(handle, window.Id, Instance: window), (ushort)key.Key, context.Cancellation);
-        return () =>
+        var cancellation = context.Cancellation;
+        if (!down) return async () =>
         {
+            // Give the independent message pump a turn before acquiring the ledger or attaching input.
+            await observation.Invoke(() => { }, cancellation);
+            return await context.Sta.Invoke(_ => ledger.WindowKeyUp(connection, new(handle, window.Id, Instance: window),
+                (ushort)key.Key, cancellation), cancellation);
+        };
+        return async () =>
+        {
+            var recipient = await context.Sta.Invoke(_ => WindowInputRecipient(window, context), cancellation);
             RecipientWatch? watch = null;
             var retained = false;
             try
             {
-                var recipient = SendWindowKeyEvents(window, [(key.Key, key.Extended, true)], context.Cancellation,
-                    subscribe: hwnd => watch = RecipientWatch.Start(observation, window, hwnd));
-                if (recipient == 0) return false;
-                retained = ledger.RecordWindowEvent(connection, new(handle, window.Id, recipient, window), (ushort)key.Key,
-                    HoldKeyName(name), true, true,
-                    token => SendWindowKeyEvents(window, [(key.Key, key.Extended, false)], token, recipient, watch) != 0,
-                    stillPressed =>
-                    {
-                        watch!.Dispose();
-                        if (!stillPressed) window.PressedKeys.Remove(key.Key);
-                    }, watch!.Current);
-                return true;
+                // Register outside AttachThreadInput. Keep ownership visible to finally even if cancellation
+                // wins the post-work check after creating the watch or recording the press.
+                await observation.Invoke(() => watch = new RecipientWatch(observation, window, recipient), cancellation);
+                return await context.Sta.Invoke(_ =>
+                {
+                    if (SendWindowKeyEvents(window, [(key.Key, key.Extended, true)], cancellation, recipient, watch) == 0) return false;
+                    retained = ledger.RecordWindowEvent(connection, new(handle, window.Id, recipient, window), (ushort)key.Key,
+                        HoldKeyName(name), true, true,
+                        token => SendWindowKeyEvents(window, [(key.Key, key.Extended, false)], token, recipient, watch) != 0,
+                        stillPressed =>
+                        {
+                            watch!.Dispose();
+                            if (!stillPressed) window.PressedKeys.Remove(key.Key);
+                        }, watch!.Current);
+                    return true;
+                }, cancellation);
             }
             finally { if (!retained) watch?.Dispose(); }
         };
@@ -237,12 +249,11 @@ internal static class Input
 
     // For a single event, return the control that accepted the post, or zero if nothing was queued.
     private static nint SendWindowKeyEvents(WindowState window, (Forms.Keys Key, bool Extended, bool Down)[] events,
-        CancellationToken cancellation, nint savedRecipient = 0, RecipientWatch? watch = null, Func<nint, RecipientWatch>? subscribe = null)
+        CancellationToken cancellation, nint savedRecipient = 0, RecipientWatch? watch = null)
     {
         if (savedRecipient != 0 && watch?.Current() != true) throw RecipientWatch.Changed();
         return WithWindowInputThread(window, cancellation, (targetThread, recipient) =>
         {
-            if (subscribe != null) watch = subscribe(recipient);
             var layout = Win32.GetKeyboardLayout(targetThread);
             var state = new byte[256];
             if (!Win32.GetKeyboardState(state))
