@@ -8,7 +8,12 @@ import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
 
 assert.equal(process.platform, 'win32')
-assert.deepEqual(process.argv.slice(2), ['builtin-native'])
+const feature = process.argv[2]
+assert.ok(process.argv.length === 3 && ['builtin-native', 'plus-keyboard'].includes(feature), 'unsupported lab scenario')
+const keyboard = feature === 'plus-keyboard'
+const partition = keyboard ? '03' : '02'
+const plus = keyboard ? await import('./plus.mjs') : null
+const checks = keyboard ? await import('../keyboard/guard.mjs') : null
 const repo = resolve(import.meta.dirname, '../../..')
 const git = (...args) => run('git', args, { cwd: repo })
 const main = dirname(resolve(repo, git('rev-parse', '--git-common-dir')))
@@ -17,10 +22,12 @@ const lab = 'E:/VMMachine/dsh-cua-win11'
 const vmx = join(lab, 'dsh-cua-win11.vmx')
 const share = String.raw`\\vmware-host\Shared Folders\plus`
 const id = 'rc4-' + randomUUID().slice(0, 13)
-const evidence = join(main, '.scratch/rc4-sync/evidence/02', id)
+const evidence = join(main, '.scratch/rc4-sync/evidence', partition, id)
+const buildDir = join(repo, 'bench/tmp', id)
+let ownsBuild = false
 const temp = join(evidence, 'transfer')
 const archive = join(temp, 'bundle.tar')
-const report = { id, feature: 'builtin-native', started: new Date().toISOString(), ok: false, repo, main, share }
+const report = { id, feature, started: new Date().toISOString(), ok: false, repo, main, share }
 const json = v => JSON.stringify(v, null, 2) + '\n'
 const save = (file, value) => writeFileSync(join(evidence, file), value)
 mkdirSync(evidence, { recursive: true })
@@ -50,16 +57,28 @@ function pack() {
     ...readdirSync(join(root, modules, '@img/sharp-win32-x64/lib')).filter(f => /\.(node|dll)$/.test(f)).map(f => `${modules}/@img/sharp-win32-x64/lib/${f}`)]
   // Static .NET assembly redirects, not DSH configuration. Never copy the adjacent helper log.
   assert.equal(sha(join(root, helper + '.config')), '0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff')
-  const sources = ['bench/fixtures/win/Fixture.cs', ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
-    ...['guest', 'runtime', 'guard', 'native'].map(x => `bench/rc4/host/${x}.mjs`)]
+  const scene = keyboard ? ['bench/rc4/host/plus.mjs', ...['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/keyboard/' + n)]
+    : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
+  const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
+    ...['guest', 'runtime', 'guard'].map(x => `bench/rc4/host/${x}.mjs`)]
   git('ls-files', '--error-unmatch', ...sources)
   for (const name of files) assert.ok(lstatSync(join(root, name)).isFile())
   for (const name of sources) assert.ok(lstatSync(join(repo, name)).isFile())
-  const manifest = { id, runtime: report.runtime, revision: report.revision }
+  const manifest = { id, feature, runtime: report.runtime, revision: report.revision }
+  const extra = []
+  if (keyboard) {
+    mkdirSync(dirname(buildDir), { recursive: true })
+    mkdirSync(buildDir)
+    ownsBuild = true
+    report.build = plus.buildPlus({ repo, dir: buildDir, driverRevision: report.revision, log: join(evidence, 'build.log') })
+    manifest.build = report.build
+    extra.push(...plus.payload.map(n => 'plus/' + n))
+  }
   writeFileSync(join(temp, 'measurement.json'), json(manifest))
-  run('tar.exe', ['-cf', archive, '-C', root, ...files, '-C', repo, ...sources, '-C', temp, 'measurement.json'])
+  run('tar.exe', ['-cf', archive, '-C', root, ...files, '-C', repo, ...sources,
+    ...(keyboard ? ['-C', buildDir, ...extra] : []), '-C', temp, 'measurement.json'])
   report.files = run('tar.exe', ['-tf', archive]).split(/\r?\n/)
-  assert.deepEqual(report.files, [...files, ...sources, 'measurement.json'])
+  assert.deepEqual(report.files, [...files, ...sources, ...extra, 'measurement.json'])
   report.archive = sha(archive)
 }
 
@@ -118,9 +137,12 @@ function runGuest() {
   assert.ok(body, 'missing guest receipt')
   const raw = Buffer.from(body, 'base64').toString('utf8')
   save('guest.json', raw + '\n')
-  const { png, ...g } = JSON.parse(raw)
+  const { png, images, ...g } = JSON.parse(raw)
   report.guest = g
   if (png) save('native.png', Buffer.from(png, 'base64'))
+  if (keyboard) for (const name of ['text1', 'text2', 'explicit', 'after']) {
+    if (images?.[name]) save(`${name}.png`, Buffer.from(images[name], 'base64'))
+  }
   assert.equal(g.id, id)
   assert.equal(report.cleanup.id, id)
   assert.equal(report.cleanup.cleaned, true)
@@ -128,10 +150,24 @@ function runGuest() {
   assert.equal(report.cleanup.before.length, 3)
   assert.deepEqual(report.cleanup.before, report.cleanup.after)
   if (g.error) throw new Error(g.error)
-  assert.equal(g.ok, true)
+  assert.equal(g.feature, feature)
   assert.equal(g.revision, report.revision)
   assert.equal(g.archive, report.archive)
   assert.deepEqual(g.runtime, report.runtime)
+  if (keyboard) {
+    assert.deepEqual(g.build, report.build)
+    for (const name of ['text1', 'text2', 'explicit', 'after']) {
+      const bytes = readFileSync(join(evidence, name + '.png'))
+      assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+      assert.ok(bytes.readUInt32BE(16) && bytes.readUInt32BE(20))
+    }
+    report.verdict = checks.evaluate(g.keyboard)
+    assert.deepEqual(report.verdict, g.keyboard.verdict)
+    assert.ok(Object.values(report.verdict).every(Boolean), `keyboard regression: ${json(report.verdict)}`)
+    assert.equal(g.ok, true)
+    return
+  }
+  assert.equal(g.ok, true)
   checkNative(g.native, id)
   const bytes = readFileSync(join(evidence, 'native.png'))
   assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
@@ -146,13 +182,17 @@ try {
   report.ok = true
 } catch (e) { report.error = e.stack.replace(/(Users[\\/]+)[^\\/]+/gi, '$1<REDACTED>') } finally {
   try {
-    assert.equal(temp, resolve(main, '.scratch/rc4-sync/evidence/02', id, 'transfer'))
+    assert.equal(temp, resolve(main, '.scratch/rc4-sync/evidence', partition, id, 'transfer'))
     rmSync(temp, { recursive: true, maxRetries: 5 })
-    report.hostCleaned = !existsSync(temp)
+    if (ownsBuild) {
+      assert.equal(buildDir, resolve(repo, 'bench/tmp', id))
+      rmSync(buildDir, { recursive: true, maxRetries: 5 })
+    }
+    report.hostCleaned = !existsSync(temp) && (!ownsBuild || !existsSync(buildDir))
     assert.ok(report.hostCleaned)
   } catch (e) { report.cleanupError = e.message; report.ok = false }
   report.finished = new Date().toISOString()
   save('report.json', json(report))
 }
 if (!report.ok) { console.error(report.error, report.cleanupError || ''); process.exitCode = 1 }
-else console.log('Machine checks passed; inspect native.png before acceptance')
+else console.log('Machine checks passed; inspect this run’s PNGs before acceptance')
