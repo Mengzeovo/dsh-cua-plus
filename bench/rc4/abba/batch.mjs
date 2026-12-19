@@ -1,9 +1,10 @@
 import assert from 'node:assert/strict'
 import { createHash, randomUUID } from 'node:crypto'
-import { plan, regularCommand } from './plan.mjs'
+import { plan, regularCommand, revisions } from './plan.mjs'
+import { payload, plusExe, plusPatch } from '../host/plus.mjs'
+import { checkDesktop, version } from '../host/guard.mjs'
 import { extract, inventory } from './suite.mjs'
 import { identify } from './identity.mjs'
-import { checkDesktop } from '../host/guard.mjs'
 import { probeMetrics } from './probes.mjs'
 import { paired } from './analysis.mjs'
 
@@ -54,6 +55,34 @@ function restricted(r, slot, digest) {
   return { leaves, rows: proof.rows }
 }
 
+// Full measurements from the separately sealed build, not hashes learned from run 1.
+export function checkArtifacts(batch) {
+  assert.ok(batch.artifacts, 'missing sealed artifacts')
+  const { A, V, B } = batch.artifacts
+  const hash = /^[0-9a-f]{64}$/
+  assert.equal(A.dsh, version)
+  assert.equal(A.provider, version)
+  for (const field of ['electronExe', 'asar', 'exe', 'js']) assert.match(A[field], hash)
+  for (const [build, revision] of [[V, revisions.V], [B, batch.frozen]]) {
+    assert.equal(build.backendRevision, revision)
+    assert.equal(build.driverRevision, batch.driverRevision)
+    assert.deepEqual(Object.keys(build.files).sort(), [...payload].sort())
+    for (const path of ['package.json', 'package-lock.json', 'scripts/build.mjs', plusPatch]) assert.match(build.inputs[path], hash)
+    for (const digest of [...Object.values(build.inputs), ...Object.values(build.files)]) assert.match(digest, hash)
+    assert.equal(build.exe, build.files[plusExe])
+    assert.equal(build.js, build.files['lib/windows.js'])
+    assert.equal(build.patch, build.files[plusPatch])
+    assert.equal(build.patch, build.inputs[plusPatch])
+  }
+  assert.notEqual(B.exe, V.exe)
+}
+
+export function checkArtifactRun(batch, variant, report) {
+  checkArtifacts(batch)
+  assert.deepEqual(report.runtime, batch.artifacts.A, 'runtime differs from seal')
+  if (variant !== 'A') assert.deepEqual(report.build, batch.artifacts[variant], 'build differs from seal')
+}
+
 export function review(batch, reports, admitted05 = new Map()) {
   const jobs = plan(batch.frozen)
   const ids = batch.slots.map(s => s.id)
@@ -76,6 +105,7 @@ export function review(batch, reports, admitted05 = new Map()) {
       assert.ok(Date.parse(r.started) >= end, 'out of order or stale')
       end = Date.parse(r.finished)
       run.identity = identify(r, { ...s, driverRevision: batch.driverRevision })
+      if (s.mode === 'formal') checkArtifactRun(batch, s.variant, r)
       const { environment, controls, rows, probes } = r.guest
       assert.ok(environment.edge && environment.scalePercent > 0 && environment.display.length)
       for (const field of ['windows', 'processes', 'timeoutMs', 'warmup']) {
@@ -134,6 +164,7 @@ if (import.meta.main) console.log(JSON.stringify(prepare(...process.argv.slice(2
 // Single step for the serial lab owner. Never starts a process or grants desktop access.
 export function next(batch, reports, admitted05) {
   assert.deepEqual(reports.map(r => r.id), batch.slots.slice(0, reports.length).map(s => s.id), 'wrong run order')
+  if (batch.frozen !== undefined) checkArtifacts(batch)
   const result = review(batch, reports, admitted05)
   for (const run of result.runs.slice(0, reports.length)) assert.ok(!run.error, `stop: ${run.id} ${run.error}`)
   const slot = batch.slots[reports.length]

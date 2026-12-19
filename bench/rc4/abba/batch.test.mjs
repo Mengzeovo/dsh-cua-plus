@@ -49,3 +49,8 @@ test('按配对顺序只返回下一项，不跳过失败或未完成的清理',
   assert.throws(() => next(batch, [{ id: batch.slots[1].id }]), /order/)
   assert.throws(() => next(batch, [{ id: batch.slots[0].id, ok: false }]), /stop/)
 })
+
+test('正式第一步也须预先封存三版唯一构建，不能用首轮回执代替', () => {
+  const batch = prepare(driver, 'a'.repeat(40))
+  assert.throws(() => next(batch, []), /artifact/)
+})

@@ -14,7 +14,9 @@ node bench/rc4/abba/replay.mjs --historical-02 <02的rc4-e3157bc5-3f10目录>
 
 校准用 `plan.mjs` 的 `nativeSource(feature)`。`abba-A-native` 选已核验 rc.4 内置，来源标签提交 `22a53e17`，不加载补丁；`abba-V-native` 选 v0.2.0 剥离提交 `064a2dcc`；`abba-B-native` 选未修复的 `7cc40ad1`，不是冻结候选。后两者均要求从各自固定 Git 对象新建 Release 构建，核验输入、exe、JS、补丁和包内文件摘要；可共享相同 JS 字节，不能靠改名切换。工具版本看干净工作树 `revision`，不能据此推断生产源码。
 
-真实场景只由公共 host 驱动静态登记。先获得本轮临时旁置与独占授权、告知占用，依照 `../host/README.md` 逐项执行 Doctor、启动、授权和清理；每版新 ID、新目录、新 home，只允许本轮 WinForms 冒烟。忙、锁定、拒绝、不明身份、残留、清理或回读异常立即停，保留失败。当前命令不调用驱动；三份独立结果齐全后再执行：
+真实场景只由公共 host 驱动静态登记。先获得本轮临时旁置与独占授权、告知占用，依照 `../host/README.md` 逐项执行 Doctor、启动、授权和清理；每版新 ID、新目录、新 home，只允许本轮 WinForms 冒烟。忙、锁定、拒绝、不明身份、残留、清理或回读异常立即停，保留失败。
+
+获准后逐次调用 `node bench/rc4/host/verify.mjs abba-A-native`，再以 `abba-V-native`、`abba-B-native` 分别调用同一入口。每次必须退出 0，人工核对本次 `Evidence:` 下的原始回执、截图和清理后才继续。只在 `evidence/11/<id>/transfer` 中转；Plus 沿用 03 按哈希固定的四个 pnpm 文件和本轮 home 离线 link。`clean-head` 仅为后续受审场景的内部源码选择：须检查工作树干净，工具提交等于实际 HEAD，且按固定输入清单导出；当前不存在接受该名字、文件名或任意提交的实验室命令。三份独立结果齐全后再离线执行：
 
 ```powershell
 node bench/rc4/abba/replay.mjs <实测驱动完整提交> <本轮A目录> <本轮V目录> <本轮B目录>
@@ -23,6 +25,10 @@ node bench/rc4/abba/replay.mjs <实测驱动完整提交> <本轮A目录> <本�
 逐份人工查看 `native.png` 标题、标记和确认控件。脚本复核双端归档、进程样本、补丁、事件、图片字节与清理，并只在内存副本做污染反例。Plus 需要 03 的三参数 `checkProvider` 与 `build` 清单，旧二参数守卫会拒绝，不得绕过。某版不兼容即记未校准，不能改用 rc.2。
 
 ## 12 / 14：正式配对契约（不是校准已运行的内容）
+
+**每版只构建一次。** 03 不同临时路径的重复构建中，即使 EXE 和 JS 一样，`CuaProtocol.dll` 仍可能不同。12 分别从独立固定提交导出 V 和冻结 B，按 `host/plus.mjs` 固定清单和离线锁定参数生成 Release，把两份 `plus/` 白名单载荷、完整输入与输出 SHA-256 清单、构建日志、工具提交和宿主 `runtime` 在共享中转区外封存，独立核验并记录封存清单摘要。不要把本次 11 的临时文件拿去复用。
+
+14 在首轮之前把**已审的测量值**写入下述计划的 `artifacts={A:runtime,V:buildV,B:buildB}`，并封存该计划及其摘要。`next` 在第一步前即检查清单；每轮从只读制品建立新隔离副本，按白名单复量所有文件，与预封存值逐项比较，任何变化（含 DLL）均停。不得按轮重新构建、取首轮结果反填、放宽比对或仅锁 EXE 与 JS。调用方在打包前和来宾操作前均须以 `checkArtifactRun(batch, variant, {runtime,build})` 核对；`review` 还检查逐轮双端原始数据、同版唯一制品。各轮 ID、归档哈希、进程、home、日志、靶子必须另取，与固定制品分列。若制品丢失或变更，保留失败，重新冻结、重新整批取证。
 
 1. 12 记录无诊断的干净工具提交及独立候选提交。14 在本批新证据目录预先保存 `node bench/rc4/abba/batch.mjs <工具40位SHA> <冻结候选40位SHA>` 的输出为 `batch.json`；省略候选只能预演。保留原计划、顺序、开始时间与所有失败。A→B、B→A、A→B，再 V→B、B→V、V→B，不跨组借用 B。每组每版三轮，各 23 项；只有第一组 B 的三轮算 69 的分母。
 
