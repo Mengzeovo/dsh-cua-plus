@@ -11,7 +11,7 @@ const buttons = [
   'origin', 'middle:up', 'outside', 'right:up', 'outside',
   'middle:down', 'middle:up',
 ]
-export const operations = feature => ['mouse-buttons', 'dispatch-buttons'].includes(feature) ? buttons : capture
+export const operations = feature => ['mouse-buttons', 'dispatch-buttons', 'partial-buttons'].includes(feature) ? buttons : capture
 export const imageNames = ['before', 'after']
 export const sampleCount = feature => 7 + 2 * operations(feature).length
 
@@ -36,7 +36,7 @@ export function evaluate(p, feature) {
     assert.equal(e.pointer, pads[0].pointer)
   }
   assert.deepEqual(p.steps.map(s => s.op), operations(feature))
-  if (['mouse-buttons', 'dispatch-buttons'].includes(feature)) return checkButtons(p, pads)
+  if (['mouse-buttons', 'dispatch-buttons', 'partial-buttons'].includes(feature)) return checkButtons(p, pads)
   const inputs = p.steps.map(s => held(s.observation, id))
   const events = p.events.filter(e => e.via === 'Mouse' && e.value !== 'move')
   const rows = events.map(e => [e.value, e.hwnd, e.x, e.y, e.mask])

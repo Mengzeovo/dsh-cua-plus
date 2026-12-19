@@ -135,6 +135,7 @@ async function verify() {
       const server = checkProvider(p, expectedPath, expectedPatch)
       if (plus) {
         if (mode.mouse) assert.ok(p.methods.includes('toggleMouse') && p.methods.includes('mouseMove'))
+        if (mode.matrix) for (const name of ['pressKey', 'typeText', 'drag']) assert.ok(p.methods.includes(name))
         if (keyboard) assert.ok(p.methods.includes('sendKeyEvent') && p.methods.includes('click'))
         assert.equal(sha(expectedPath), receipt.build.exe)
         assert.equal(sha(expectedPatch), receipt.build.patch)

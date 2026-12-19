@@ -12,6 +12,11 @@ sealed class Fixture : IMessageFilter
     readonly Form sibling = new Passive();
     int sequence;
     bool dispatch;
+    readonly Label output = new Label { Name = "effects", Left = 20, Top = 119, Width = 490 };
+    bool shift, dragging, pressed;
+    int chords, clicks, drags;
+    string typed = "";
+    void Render() { output.Text = "Chords " + chords + " Text [" + typed + "] Clicks " + clicks + " Drags " + drags; }
 
     sealed class Pad : Control
     {
@@ -50,11 +55,23 @@ sealed class Fixture : IMessageFilter
     {
         var c = Control.FromHandle(m.HWnd);
         if (c == null) return false;
+        if (m.Msg == 0x102 && output.Parent != null)
+        {
+            Emit("Char", ((int)m.WParam).ToString(), c);
+            typed += (char)(int)m.WParam;
+            Render();
+            return true;
+        }
         if (m.Msg == 0x100 || m.Msg == 0x101)
         {
             int vk = (int)m.WParam;
-            string key = vk == 16 ? "shift" : vk == 120 ? "f9" : vk == 119 ? "f8" : vk == 13 ?
+            string key = vk == 17 ? "ctrl" : vk == 16 ? "shift" : vk == 120 ? "f9" : vk == 119 ? "f8" : vk == 13 ?
                 ((m.LParam.ToInt64() & (1 << 24)) == 0 ? "enter" : "kp_enter") : "unexpected";
+            if (output.Parent != null)
+            {
+                if (vk == 16) shift = m.Msg == 0x100;
+                if (vk == 120 && shift && m.Msg == 0x100) { chords++; Render(); }
+            }
             Emit("Key", key + (m.Msg == 0x100 ? ":down" : ":up"), c);
             return true;
         }
@@ -64,6 +81,17 @@ sealed class Fixture : IMessageFilter
             string value = n < 0 ? "move" : new[] { "left", "right", "middle" }[n / 3] +
                 new[] { ":down", ":up", ":double" }[n % 3];
             Emit("Mouse", value, c, (int)m.WParam, (short)m.LParam.ToInt64(), (short)(m.LParam.ToInt64() >> 16));
+            if (output.Parent != null && c is Pad)
+            {
+                if (value == "left:down") { pressed = true; dragging = false; }
+                if (value == "move" && pressed && ((int)m.WParam & 1) != 0) dragging = true;
+                if (value == "left:up" && pressed)
+                {
+                    if (dragging) drags++; else clicks++;
+                    pressed = false;
+                    Render();
+                }
+            }
             if (dispatch && ((c.Name == "origin" && value == "right:down") || (c.Name == "outside" && value == "middle:up")))
             {
                 // A live control retires itself independently, while a release is in flight.
@@ -90,7 +118,9 @@ sealed class Fixture : IMessageFilter
         var b = new Pad("outside", 235);
         main.Controls.AddRange(new Control[] { a, b });
         dispatch = probe;
-        if (dispatch)
+        bool gesture = title.StartsWith("dsh-cua gesture ");
+        if (gesture) { main.Controls.Add(output); Render(); }
+        if (dispatch || gesture)
         {
             int submitted = 0;
             var submit = new Button { Name = "submit", Text = "Submitted 0", Left = 420, Top = 30, Width = 125 };
@@ -127,7 +157,7 @@ sealed class Fixture : IMessageFilter
 
     [STAThread] static void Main(string[] args)
     {
-        if (args.Length != 6 || (args[0] != "mouse" && args[0] != "mixed" && args[0] != "dispatch")) return;
+        if (args.Length != 6 || (args[0] != "mouse" && args[0] != "mixed" && args[0] != "dispatch" && args[0] != "gesture")) return;
         SetProcessDPIAware();
         Application.EnableVisualStyles();
         var f = new Fixture(args[1], args[0] == "mixed", args[0] == "dispatch");

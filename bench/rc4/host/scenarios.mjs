@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { nativeSource, revisions } from '../abba/plan.mjs'
 
+export const previousDispatch = '1aba533faebd3dddbfcf394755cdbef2881f0cc1'
+
 // Shared, closed mapping: no script names, command lines or external Git refs as input.
 export function scenario(feature) {
   if (feature === 'builtin-native') return { partition: '02', keyboard: false, plus: false, backendRevision: null }
@@ -29,6 +31,14 @@ export function scenario(feature) {
   if (feature === 'dispatch-candidate') return dispatch
   const partial = { ...candidate, partition: '08', mouse: true, partial: true, probe: true }
   if (feature === 'partial-key') return partial
+  if (feature === 'partial-fixed') return { ...partial, matrix: true, backendRevision: previousDispatch }
+  if (feature === 'partial-candidate') return { ...partial, matrix: true }
+  if (feature === 'partial-normal') return { ...candidate, partition: '08', mouse: true, matrix: true }
+  if (feature === 'partial-single') return { ...dispatch, partition: '08' }
+  if (feature === 'partial-buttons') return { ...mouse, partition: '08', mouse: true, buttons: true }
+  if (feature === 'partial-mixed') return { ...mouse, partition: '08', mouse: true, mixed: true }
+  if (feature === 'partial-pairs') return { ...mouse, partition: '08', pairs: true }
+  if (feature === 'partial-recipient') return { ...mouse, partition: '08', recipient: true }
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }
 }

@@ -5,6 +5,7 @@ import { basename, join, resolve, win32 } from 'node:path'
 import { checkDoctor, checkProvider, version } from '../host/guard.mjs'
 import { backendRevision, plusExe, plusPatch, payload, linkTools } from '../host/plus.mjs'
 import { mixedSamples, evaluateMixed } from '../mouse/mixed.mjs'
+import * as matrix from '../dispatch/matrix.mjs'
 import * as partial from '../dispatch/partial.mjs'
 import * as probe from '../dispatch/scene.mjs'
 import * as mouse from '../mouse/guard.mjs'
@@ -48,7 +49,7 @@ for (const key of ['cache', 'store']) assert.equal(win32.normalize(g.linkConfig[
 if (mode.backendRevision === 'clean-head' || mode.probe) {
   assert.match(r.integration, /^[a-f0-9]{40}$/)
   requireKeyboardCandidate(r.branch, r.changed, mode.partition)
-  assert.equal(r.build.backendRevision, mode.backendRevision === 'clean-head' ? r.revision : backendRevision)
+  assert.equal(r.build.backendRevision, mode.backendRevision === 'clean-head' ? r.revision : mode.backendRevision)
 } else assert.equal(r.build.backendRevision, backendRevision)
 assert.equal(r.build.driverRevision, r.revision)
 if (['07', '08'].includes(mode.partition)) {
@@ -62,7 +63,7 @@ if (['07', '08'].includes(mode.partition)) {
     assert.deepEqual(probes, [])
   } else {
     const entry = 'upstream/computer-use/cua-windows/native/entry/'
-    const adapter = 'bench/rc4/dispatch/Boundary.cs'
+    const adapter = mode.matrix ? 'bench/rc4/dispatch/PartialBoundary.cs' : 'bench/rc4/dispatch/Boundary.cs'
     const measured = r.build.probe
     assert.deepEqual(probes, ['TEST ONLY: ' + JSON.stringify(measured)])
     assert.deepEqual(Object.keys(measured), [adapter, entry + 'Input.cs', entry + 'NativeServer.cs', entry + 'Boundary.cs'])
@@ -107,7 +108,7 @@ if (mode.probe) {
   assert.notEqual(g.peerHost.pid, g.provider.host.pid)
   assert.equal(g.peerHost.parent, g.provider.host.parent)
   assert.ok(g.peerHost.patch && g.peerHost.patchMatched && g.peerHost.start)
-  samples.push(...mode.partial ? partial.samplesFor(r.feature) : probe.samplesFor(r.build))
+  samples.push(...(mode.matrix ? matrix.samplesFor(r.feature) : mode.partial ? partial.samplesFor(r.feature) : probe.samplesFor(r.build)))
 } else if (mode.mixed) {
   assert.deepEqual(g.peerGrants, ['accept'])
   assert.equal(record.close.pid, g.peerHost.pid)
@@ -133,7 +134,7 @@ if (mode.probe) {
   }
   samples.push(false, false) // before closing the target and after closure
 }
-assert.equal(g.samples.length, mode.mixed || mode.probe ? samples.length : mode.business ? probe.businessSamples : mode.mouse ? mouse.sampleCount(r.feature) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
+assert.equal(g.samples.length, mode.mixed || mode.probe ? samples.length : mode.matrix ? matrix.normalSamples : mode.business ? probe.businessSamples : mode.mouse ? mouse.sampleCount(r.feature) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
 for (const [i, p] of g.samples.entries()) {
   assert.deepEqual(checkProvider(p, expected, expectedPatch), g.provider.server)
   assert.ok(p.hosts.every(h => h.path === g.launch.dshExe && (!h.patch || h.patchMatched)))
@@ -146,14 +147,15 @@ for (const [i, p] of g.samples.entries()) {
   const withFixture = i >= (mode.recipient ? 2 : 1) && i !== g.samples.length - 1
   assert.deepEqual(p.fixtures, withFixture ? [{ ProcessId: record.pid, ExecutablePath: fixture }] : [])
 }
-const frames = mode.partial ? partial.framesFor(r.feature) : mode.probe ? probe.framesFor(r.build) : mode.mouse ? mouse.imageNames : mode.recipient ? imageNames : ['text1', 'text2', 'explicit', 'after', ...(mode.pairs ? pairImages : [])]
+const frames = mode.matrix ? matrix.framesFor(r.feature) : mode.partial ? partial.framesFor(r.feature) : mode.probe ? probe.framesFor(r.build) : mode.mouse ? mouse.imageNames : mode.recipient ? imageNames : ['text1', 'text2', 'explicit', 'after', ...(mode.pairs ? pairImages : [])]
 for (const name of frames) {
   const image = readFileSync(join(dir, `${name}.png`))
   assert.deepEqual(image, Buffer.from(images[name], 'base64'))
   assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   assert.ok(image.readUInt32BE(16) && image.readUInt32BE(20))
 }
-const verdict = mode.partial ? partial.evaluate(record, r.feature, r.build)
+const verdict = mode.matrix ? matrix.evaluate(record, r.feature)
+  : mode.partial ? partial.evaluate(record, r.feature, r.build)
   : mode.probe || mode.business ? probe.evaluate(record, r.feature, r.build) : mode.mixed ? evaluateMixed(record) : mode.mouse ? mouse.evaluate(record, r.feature)
   : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
 assert.deepEqual(verdict, r.verdict)
