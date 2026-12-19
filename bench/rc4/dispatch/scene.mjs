@@ -6,7 +6,7 @@ import { selectWindow } from '../../harness/programs.mjs'
 
 // Each row: public operation, exact independent messages, outstanding inputs, result, peer notice.
 // The same actor keeps the same window throughout. An error is a final cleanup, not another up call.
-const plan = [
+const firstMatrix = [
   ['watch'], ['f9:down', '', '', false], ['f8:down', 'origin:f8:down', 'f8', true, true],
   ['watchKeyUp'], ['f8:up', '', 'f8', false], ['enter:down', 'origin:enter:down', 'f8 enter', true, true],
   ['enter:up', 'origin:enter:up', 'f8'], ['error', 'origin:f8:up'],
@@ -23,6 +23,9 @@ const plan = [
   ['outside', 'outside:move:0'], ['middle:down', 'outside:middle:down:16', 'middle'], ['middle:up', 'outside:middle:up:0'],
   ['error'], ['inspect'],
 ]
+const plan = [...firstMatrix.slice(0, -2), ['right:down', 'Retiring Retired', '', 'WINDOW_CHANGED'], ['error'], ['inspect']]
+const matrixFor = build => build?.probe?.['bench/rc4/dispatch/Boundary.cs'] ===
+  'c42ac096347b6266bac656d0cceeff199dddc0eb0279046a0e8b95364d0df702' ? firstMatrix : plan
 const business = [['enter:down', 'origin:enter:down', 'enter'], ['enter:up', 'origin:enter:up'],
   ['ignored'], ['submit', 'Click'], ['submitted']]
 const watches = plan.map(([op]) => op).filter(op => op.startsWith('watch'))
@@ -31,7 +34,7 @@ export const businessSamples = 7 + business.length
 const minimal = build => build?.driverRevision === '820cfdf4110fd766e74f19edeef2b003b406e516'
 export const framesFor = build => minimal(build) ? imageNames.slice(0, 3) : imageNames
 export const samplesFor = build => [false, false, false, false, false, true, true,
-  ...Array(minimal(build) ? 4 : plan.length).fill(true), true, false, false, false, false]
+  ...Array(minimal(build) ? 4 : matrixFor(build).length).fill(true), true, false, false, false, false]
 const first = raw => JSON.parse(raw.split('\n')[0])
 const keys = ['f8', 'f9', 'enter']
 
@@ -118,7 +121,7 @@ function held(raw, id) {
 export function evaluate(p, feature, build) {
   if (minimal(build)) return evaluateMinimal(p)
   const plain = feature === 'dispatch-business'
-  const script = plain ? business : plan
+  const script = plain ? business : matrixFor(build)
   const id = p.window.windowId
   assert.match(p.title, /^dsh-cua dispatch [a-f0-9]{6}$/)
   assert.equal(p.window.title, p.title)
@@ -202,7 +205,7 @@ export function evaluate(p, feature, build) {
     }
     for (const post of posts) {
       assert.equal(post.entered, true)
-      assert.equal(post.valid, op !== 'right:up')
+      assert.equal(post.valid, typeof result !== 'string')
       assert.equal(post.refused, !post.posted)
     }
     if (op === 'error') {
@@ -227,9 +230,11 @@ export function evaluate(p, feature, build) {
       assert.equal(call.method, key ? 'sendKeyEvent' : dir ? 'toggleMouse' : 'mouseMove')
       if (typeof result === 'string') {
         verdict.expired &&= call.error === result && call.result === null
-        if (op === 'right:up') {
+        if (kind === 'right') {
           assert.equal(posts.length, 1)
-          assert.deepEqual([posts[0].message, posts[0].recipient, posts[0].refused], [517,a.hwnd,true])
+          const target = dir === 'up' ? a : b
+          assert.deepEqual(received.map(e => e.value), [target.field, target.field])
+          assert.deepEqual([posts[0].message, posts[0].recipient, posts[0].refused], [dir === 'up' ? 517 : 516,target.hwnd,true])
         } else verdict.expired &&= posts.length === 0
       } else {
         verdict.receipts &&= call.result?.dispatched === result

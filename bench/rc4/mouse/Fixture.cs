@@ -64,15 +64,15 @@ sealed class Fixture : IMessageFilter
             string value = n < 0 ? "move" : new[] { "left", "right", "middle" }[n / 3] +
                 new[] { ":down", ":up", ":double" }[n % 3];
             Emit("Mouse", value, c, (int)m.WParam, (short)m.LParam.ToInt64(), (short)(m.LParam.ToInt64() >> 16));
-            if (dispatch && c.Name == "origin" && value == "right:down")
+            if (dispatch && ((c.Name == "origin" && value == "right:down") || (c.Name == "outside" && value == "middle:up")))
             {
                 // A live control retires itself independently, while a release is in flight.
                 var retire = new Timer { Interval = 5500 };
                 retire.Tick += delegate {
                     retire.Dispose();
-                    Emit("Retiring", "origin", c);
+                    Emit("Retiring", c.Name, c);
                     c.Dispose();
-                    Emit("Retired", "origin", main);
+                    Emit("Retired", c.Name, main);
                 };
                 retire.Start();
             }
