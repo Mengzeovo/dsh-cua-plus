@@ -53,6 +53,8 @@ export function lifecycle(op, events, { window, sibling, second }) {
 export function checkFocus(op, focus, events, { first, second, window }) {
   const edit = op === 'text1' || op === 'text2'
   const button = ['destroy', 'restore', 'rebuild', 'move'].includes(op)
+  // Focus changes caused by a key action are product failures, not setup/observation errors.
+  if (!edit && !button && events.some(e => e.field === 'focus')) return false
   for (const e of events.filter(e => e.via === 'GotFocus')) {
     assert.ok(e.value === 'text1' || e.value === 'text2')
     assert.equal(e.window, window)
@@ -61,7 +63,6 @@ export function checkFocus(op, focus, events, { first, second, window }) {
   const clicks = events.filter(e => e.via === 'MouseDown').map(e => [e.value, e.window, e.hwnd])
   assert.deepEqual(clicks, edit ? [[op, window, op === 'text1' ? first : second]] : [])
   assert.deepEqual(events.filter(e => e.via === 'Click').map(e => [e.value, e.window]), button ? [[op, window]] : [])
-  if (!edit && !button) assert.deepEqual(events.filter(e => e.field === 'focus'), [], 'unexpected focus switch')
   const text = events.filter(e => e.via === 'TextChanged').map(e => [e.field, e.value, e.window, e.hwnd, e.focus])
   return equal(text, op === 'type' ? [['text2', 'k', window, second, focus], ['text2', 'k4', window, second, focus]] : [])
 }
@@ -116,6 +117,8 @@ export function evaluateRecipient(p) {
     for (const [i, step] of actions.entries()) {
       const { op, before, end, observation } = step
       assert.equal(before, cursor)
+      assert.ok(Number.isInteger(step.observedAt) && step.observedAt >= before && step.observedAt <= end)
+      assert.ok(!p.events.slice(step.observedAt, end).some(e => e.field === 'focus'), 'observation disturbed focus')
       if (op.startsWith('text') || ['destroy', 'restore', 'rebuild', 'move'].includes(op)) {
         const target = op.startsWith('text') ? op + 'Target' : op
         assert.ok(step.tree.startsWith(`- [42/${ids.window}] Window `) && step.tree.includes(p.title))

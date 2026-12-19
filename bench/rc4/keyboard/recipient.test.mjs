@@ -71,7 +71,7 @@ test('ordinary typing after release must affect only the current edit without a 
   assert.equal(checkFocus('type', 'text2', typed.slice(0, 1), ids), false)
   assert.equal(checkFocus('type', 'text2', [...typed, typed[1]], ids), false)
   assert.equal(checkFocus('type', 'text2', [{ ...typed[0], hwnd: '26' }, typed[1]], ids), false)
-  assert.throws(() => checkFocus('up', 'text2', [{ field: 'focus', value: 'text1' }, { field: 'focus', value: 'text2' }], ids))
+  assert.equal(checkFocus('up', 'text2', [{ field: 'focus', value: 'text1' }, { field: 'focus', value: 'text2' }], ids), false)
 })
 
 test('partial coverage cannot pass as K4', () => {
@@ -85,4 +85,5 @@ test('focus transitions must identify the same edit and the same window, not jus
   assert.equal(checkFocus('text2', 'text2', [focus, mouse], ids), true)
   assert.throws(() => checkFocus('text2', 'text2', [{ ...focus, hwnd: '26' }, mouse], ids))
   assert.throws(() => checkFocus('text2', 'text2', [{ ...focus, window: '57' }, mouse], ids))
+  assert.equal(checkFocus('otherUp', 'text2', [{ ...focus, window: '57' }], ids), false)
 })

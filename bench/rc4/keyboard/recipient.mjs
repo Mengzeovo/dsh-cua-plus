@@ -87,6 +87,7 @@ export async function runRecipient({ cua, withPeer, recheck, receipt }) {
         assert.equal(await fixture.waitFor(field, op), op)
       }
       if (op === 'type') assert.equal(await fixture.waitFor('text2', 'k4'), 'k4')
+      step.observedAt = events.length
       step.observation = await shot(name === 'typing' ? `typing-${index}` : undefined)
       step.end = events.length
       if (step.tree) assert.ok(events.slice(step.before).some(e => e.via === 'MouseDown' || e.via === 'Click'))
