@@ -12,7 +12,7 @@ export async function run({ cua, receipt, recheck }) {
   copyFileSync(join(import.meta.dirname, 'Fixture.cs'), join(root, 'fixtures/win/Fixture.cs'), constants.COPYFILE_EXCL)
   const fixture = await startNativeFixture({ mode: 'mouse' })
   const { pid, title, events } = fixture
-  const p = receipt.keyboard = { pid, title, events, steps: [] }
+  const p = receipt.mouse = { pid, title, events, steps: [] }
   const images = receipt.images = {}
   async function call(code, desc) {
     await recheck(pid)
@@ -35,7 +35,7 @@ export async function run({ cua, receipt, recheck }) {
     p.tree = (await call('fx.tree = await fx.win.getAccessibilityTree(); inspect(fx.tree)', 'Locate both test pads')).text
     assert.ok(p.tree.includes(title) && ['origin', 'outside'].every(id => p.tree.includes(`automationId="${id}"`)))
     p.initial = await shot('before')
-    for (const op of operations) {
+    for (const op of operations(receipt.feature)) {
       const step = { op, before: events.length }
       p.steps.push(step)
       const [kind, dir] = op.split(':')
@@ -58,5 +58,5 @@ export async function run({ cua, receipt, recheck }) {
     p.final = await shot('after')
     await recheck(pid)
   } finally { await fixture.close() }
-  p.verdict = evaluate(p)
+  p.verdict = evaluate(p, receipt.feature)
 }

@@ -22,7 +22,8 @@ assert.match(r.id, /^rc4-[a-f0-9]{8}-[a-f0-9]{4}$/)
 assert.equal(g.id, r.id)
 const mode = scenario(r.feature)
 assert.equal(mode.keyboard, true)
-const record = mode.recipient ? g.recipient : g.keyboard
+// The first capture probe used the keyboard envelope; the receiver and assertions are mouse-only.
+const record = mode.mouse ? (g.mouse ?? g.keyboard) : mode.recipient ? g.recipient : g.keyboard
 assert.equal(g.feature, r.feature)
 assert.equal(g.error, undefined)
 assert.equal(r.readOnlyMapping, true)
@@ -94,7 +95,7 @@ if (mode.recipient) {
   }
   samples.push(false, false) // before closing the target and after closure
 }
-assert.equal(g.samples.length, mode.mouse ? mouse.sampleCount(record) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
+assert.equal(g.samples.length, mode.mouse ? mouse.sampleCount(r.feature) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
 for (const [i, p] of g.samples.entries()) {
   assert.deepEqual(checkProvider(p, expected, expectedPatch), g.provider.server)
   assert.ok(p.hosts.every(h => h.path === g.launch.dshExe && (!h.patch || h.patchMatched)))
@@ -114,12 +115,12 @@ for (const name of frames) {
   assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   assert.ok(image.readUInt32BE(16) && image.readUInt32BE(20))
 }
-const verdict = mode.mouse ? mouse.evaluate(record) : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
+const verdict = mode.mouse ? mouse.evaluate(record, r.feature) : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
 assert.deepEqual(verdict, r.verdict)
 assert.deepEqual(verdict, record.verdict)
 const ok = Object.values(verdict).every(Boolean)
 assert.equal(r.ok, ok)
 assert.equal(g.ok, ok)
 console.log('Machine evidence verified; inspect PNGs separately:', r.id, r.revision)
-console.log(keys(record.events), verdict)
-assert.ok(ok, 'keyboard regression')
+console.log(mode.mouse ? record.events.map(e => e.value) : keys(record.events), verdict)
+assert.ok(ok, mode.mouse ? 'mouse regression' : 'keyboard regression')

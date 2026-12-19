@@ -187,6 +187,6 @@ async function verify() {
 try {
   await verify()
   const mode = scenario(receipt.feature)
-  receipt.ok = !mode.keyboard || Object.values((mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean)
+  receipt.ok = !mode.keyboard || Object.values((mode.mouse ? receipt.mouse : mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean)
 } catch (error) { receipt.error = error.stack }
 emit(receipt)

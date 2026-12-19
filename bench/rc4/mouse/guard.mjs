@@ -1,9 +1,19 @@
 import assert from 'node:assert/strict'
 import { isDeepStrictEqual as equal } from 'node:util'
 
-export const operations = ['origin', 'left:down', 'outside', 'left:up', 'left:up']
+const capture = ['origin', 'left:down', 'outside', 'left:up', 'left:up']
+const buttons = [
+  'origin', 'right:up', // minimal unheld up, no capture or prior down
+  ...capture,
+  'origin', 'middle:down', 'outside', 'middle:up',
+  'origin', 'right:down', 'outside', 'right:up',
+  'origin', 'left:down', 'middle:down', 'outside', 'right:down', 'left:up',
+  'origin', 'middle:up', 'outside', 'right:up', 'outside',
+  'middle:down', 'middle:up',
+]
+export const operations = feature => feature === 'mouse-buttons' ? buttons : capture
 export const imageNames = ['before', 'after']
-export const sampleCount = () => 7 + 2 * operations.length
+export const sampleCount = feature => 7 + 2 * operations(feature).length
 
 export function held(text, windowId) {
   const rows = [...text.matchAll(/^- Mouse (left|right|middle), appHandle "([^"]+)", windowId "([^"]+)" \(window input\)\./gm)]
@@ -12,7 +22,7 @@ export function held(text, windowId) {
   return rows.map(r => r[1])
 }
 
-export function evaluate(p) {
+export function evaluate(p, feature) {
   assert.match(p.title, /^dsh-cua mouse [a-f0-9]{6}$/)
   assert.equal(p.title, p.window.title)
   const id = p.window.windowId
@@ -25,7 +35,8 @@ export function evaluate(p) {
     assert.equal(e.window, id)
     assert.equal(e.pointer, pads[0].pointer)
   }
-  assert.deepEqual(p.steps.map(s => s.op), operations)
+  assert.deepEqual(p.steps.map(s => s.op), operations(feature))
+  if (feature === 'mouse-buttons') return checkButtons(p, pads)
   const inputs = p.steps.map(s => held(s.observation, id))
   const events = p.events.filter(e => e.via === 'Mouse' && e.value !== 'move')
   const rows = events.map(e => [e.value, e.hwnd, e.x, e.y, e.mask])
@@ -37,4 +48,40 @@ export function evaluate(p) {
     duplicate: result[4].error === 'INPUT_NOT_HELD',
     reminders: equal(inputs, [[], ['left'], ['left'], [], []]) && equal(held(p.final, id), []),
   }
+}
+
+function checkButtons(p, pads) {
+  const id = p.window.windowId
+  const mask = { left: 1, middle: 16, right: 2 }
+  const holds = new Set()
+  const result = { unheld: true, capture: true, mask: true, reminders: true, movement: true }
+  let position, recipient, end = 3
+  for (const step of p.steps) {
+    assert.equal(step.before, end)
+    assert.ok(step.end >= end && step.end <= p.events.length)
+    const events = p.events.slice(end, step.end)
+    end = step.end
+    const [kind, dir] = step.op.split(':')
+    const action = JSON.parse(step.raw.split('\n')[0])
+    assert.notEqual(action.foregroundChanged, true)
+    if (!dir) {
+      position = pads.find(pad => pad.field === kind)
+      if (!holds.size) recipient = position
+      result.movement &&= action.hoverRoute === 'window-message' && action.systemPointerMoved === false
+    }
+    const reject = dir === 'up' && !holds.has(kind)
+    if (dir === 'down') holds.add(kind)
+    if (dir === 'up') holds.delete(kind)
+    if (reject) result.unheld &&= action.error === 'INPUT_NOT_HELD' && !events.length
+    else {
+      const e = events[0]
+      result.capture &&= action.dispatched === true && events.length === 1 &&
+        e.via === 'Mouse' && e.hwnd === recipient.hwnd && e.value === (dir ? step.op : 'move') &&
+        e.x === position.x + 80 && e.y === position.y + 46
+      result.mask &&= e?.mask === [...holds].reduce((n, name) => n | mask[name], 0)
+    }
+    result.reminders &&= [step.raw, step.observation].every(text => equal(held(text, id), [...holds]))
+  }
+  result.finalEmpty = !holds.size && !held(p.final, id).length && end === p.events.length
+  return result
 }

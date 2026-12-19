@@ -188,9 +188,9 @@ function runGuest() {
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
       assert.ok(bytes.readUInt32BE(16) && bytes.readUInt32BE(20))
     }
-    report.verdict = mode.mouse ? checks.evaluate(g.keyboard) : mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
-    assert.deepEqual(report.verdict, (mode.recipient ? g.recipient : g.keyboard).verdict)
-    assert.ok(Object.values(report.verdict).every(Boolean), `keyboard regression: ${json(report.verdict)}`)
+    report.verdict = mode.mouse ? checks.evaluate(g.mouse, feature) : mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
+    assert.deepEqual(report.verdict, (mode.mouse ? g.mouse : mode.recipient ? g.recipient : g.keyboard).verdict)
+    assert.ok(Object.values(report.verdict).every(Boolean), `${mode.mouse ? 'mouse' : 'keyboard'} regression: ${json(report.verdict)}`)
     assert.equal(g.ok, true)
     return
   }
