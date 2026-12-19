@@ -443,7 +443,7 @@ internal static class Input
     }
 
     private static bool PostWindowMouse(WindowState window, nint recipient, uint message, uint buttons,
-        Win32.Point screen, int delayMs, RequestContext? context, Action? pressedDown = null)
+        Win32.Point screen, int delayMs, RequestContext? context, Action? pressedDown = null, RecipientWatch? watch = null)
     {
         context?.Check();
         var point = WindowMousePoint(window, recipient, screen);
@@ -476,6 +476,9 @@ internal static class Input
 
             // Only a posted mouse-down can consume a peer's watch.
             var posted = Win32.PostMessage(recipient, message, flags, parameter);
+            // A live refusal retains any existing hold. A recipient lost during the post
+            // is a target change, so the owning ledger retires that release instead.
+            if (!posted && watch?.Current() == false) throw RecipientWatch.Changed();
             if (posted) pressedDown?.Invoke();
             var settle = attachedThread != 0 ? Math.Max(delayMs, WindowMessageHoldMs) : delayMs;
 
@@ -539,7 +542,7 @@ internal static class Input
                 {
                     if (!watch!.Current()) throw RecipientWatch.Changed();
                     if (!PostWindowMouse(window, recipient, doubleClick ? messages.DoubleClick : messages.Down,
-                        buttons, screen, 0, context)) return false;
+                        buttons, screen, 0, context, watch: watch)) return false;
                     window.MousePosition = position;
                     window.MouseCapture = new WindowMouseCapture(recipient, buttons, watch);
                     window.LastMouseDown = doubleClick ? null : new WindowMouseDown(recipient, button, screen, time);
@@ -601,10 +604,7 @@ internal static class Input
         var screen = new Win32.Point { X = position.X + geometry.Pixels.Left, Y = position.Y + geometry.Pixels.Top };
         if (!capture.Watch.Current()) throw RecipientWatch.Changed();
         cancellation.ThrowIfCancellationRequested();
-        var posted = PostWindowMouse(window, recipient, message, capture.Buttons & ~mask, screen, 0, null);
-        // A live refusal retains the hold. A recipient lost during PostMessage retires it.
-        if (!posted && !capture.Watch.Current()) throw RecipientWatch.Changed();
-        return posted;
+        return PostWindowMouse(window, recipient, message, capture.Buttons & ~mask, screen, 0, null, watch: capture.Watch);
     }
 
     // Only retirement (including invalidation and disconnect expiry) consumes the button.
