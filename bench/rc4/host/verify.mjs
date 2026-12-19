@@ -36,7 +36,12 @@ function pack() {
   const modules = 'resources/app.asar.unpacked/dsh/node_modules'
   const files = ['DeepSeek Harness.exe', 'icudtl.dat', 'ffmpeg.dll', 'snapshot_blob.bin', 'v8_context_snapshot.bin',
     'resources/app.asar', helper, helper + '.config', ...native,
-    ...['koffi/package.json', 'koffi/index.js', 'koffi/index.cjs', 'koffi/src/koffi/src/static.js', 'koffi/src/koffi/src/static.cjs',
+    // DSH walks the installation dependency graph even for the minimal cua-mcp profile.
+    ...['@deepseek-ai/libreoffice-kit', '@deepseek-ai/libreoffice-kit-win32-x64', '@swc/helpers', 'base64-js',
+      'brotli', 'clone', 'dfa', 'fast-deep-equal', 'fflate', 'fontkit', 'pako', 'restructure', 'saxes', 'tiny-inflate',
+      'unicode-properties', 'unicode-trie', 'xmlchars'].map(name => `${modules}/${name}/package.json`),
+    ...['fast-deep-equal/index.js', 'fast-deep-equal/es6/index.js',
+      'koffi/package.json', 'koffi/index.js', 'koffi/index.cjs', 'koffi/src/koffi/src/static.js', 'koffi/src/koffi/src/static.cjs',
       'koffi/src/koffi/index.js', 'koffi/src/koffi/index.cjs', 'koffi/src/koffi/indirect.cjs', 'koffi/src/koffi/indirect.js',
       '@koromix/koffi-win32-x64/index.js', '@koromix/koffi-win32-x64/package.json',
       '@koromix/koffi-win32-x64/win32_x64/koffi.node'].map(f => `${modules}/${f}`),
