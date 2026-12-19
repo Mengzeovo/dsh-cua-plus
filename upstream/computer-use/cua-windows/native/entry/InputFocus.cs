@@ -3,6 +3,30 @@ using DeepSeek.Cua.Protocol;
 
 namespace DeepSeek.Cua.Windows;
 
+// A window ID can be reused in the same process and even by the same UI thread.
+internal sealed class RecipientLifetime(nint window, nint recipient, uint process, uint windowThread, uint recipientThread)
+{
+    internal const uint Destroy = 0x8001, ParentChanged = 0x800F;
+    private volatile bool expired;
+
+    internal void Observe(uint kind, nint handle, int objectId, int childId)
+    {
+        if ((kind == Destroy || kind == ParentChanged) && objectId == 0 && childId == 0
+            && (handle == window || handle == recipient)) expired = true;
+    }
+
+    internal bool Matches(uint owner, uint thread, uint childOwner, uint childThread, bool belongs) =>
+        !expired && belongs && process != 0 && owner == process && childOwner == process
+        && thread != 0 && childThread != 0 && thread == windowThread && childThread == recipientThread;
+
+    internal bool Current()
+    {
+        var rootThread = Win32.GetWindowThreadProcessId(window, out var rootPid);
+        var editThread = Win32.GetWindowThreadProcessId(recipient, out var editPid);
+        return Matches(rootPid, rootThread, editPid, editThread, InputFocus.BelongsToWindow(window, recipient, Win32.IsChild));
+    }
+}
+
 internal static class InputFocus
 {
     internal static bool BelongsToWindow(nint window, nint focused, Func<nint, nint, bool> isChild) =>

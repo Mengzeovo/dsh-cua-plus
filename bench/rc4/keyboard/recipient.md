@@ -33,7 +33,15 @@ if ($proc.ExitCode) { throw 'Access contract failed' }
 
 ## 专用来宾场景
 
-`recipient.mjs` 只导出场景，不是独立实验室入口。由获准的隔离驱动传入同一临时配置的主连接、逐次身份检查以及仅在 peer 用例开放的第二连接。未接入并核验公共入口前，不手工启动，不直接在宿主机运行窗体。
+仅在已告知、明确授权本次临时旁置并持有独占权时，遵循[公共入口约束](../host/README.md)逐次执行。每轮都必须先读完上一次原始回执、核对图片和清理，无残留后才能继续。分支限已审核的干净 `rc4/t04`，必须包含最新本地集成分支，不能传入任意修订。原 `plus-keyboard` 仍是 03 固定版；下列两个入口每次从当前提交导出，记录到 04 分区。
+
+```powershell
+node bench/rc4/host/verify.mjs candidate-recipient   # K4
+node bench/rc4/host/verify.mjs candidate-keyboard    # K1 和保留的 K2/K3 断言
+node bench/rc4/keyboard/replay.mjs "<Evidence 单轮目录>"  # 离线重读，产品断言失败仍非零退出
+```
+
+`recipient.mjs` 只导出场景，不是独立实验室入口。由隔离驱动传入同一临时配置的主连接、逐次身份检查以及仅在 peer 用例开放的第二连接。不手工启动，不在宿主机运行窗体。
 
 - 同一 PID 内主窗与同标识副窗，两个真实文本框。测试通过浅层树定位容器、点击内层文本框。销毁、恢复、重建和移到副窗都由公开按钮触发，不写靶子状态。
 - 先在 text1 按 F8，切到 text2 后松开并普通输入 `k4`。只允许 text1 收到 F8，两个文本变更只能是 text2 的 `k`、`k4`。每步在不遍历编辑框的情况下观察焦点。

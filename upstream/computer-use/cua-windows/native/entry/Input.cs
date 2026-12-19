@@ -151,19 +151,34 @@ internal static class Input
     // Each Resolve method of the keyboard validates one operation and sends nothing. It returns the step that sends
     // the keys, which the caller runs on the same dispatcher.
 
-    internal static Action ResolveWindowKeyEvent(Guid connection, string handle, WindowState window, string name, bool down, RequestContext context)
+    internal static Func<bool> ResolveWindowKeyEvent(Guid connection, string handle, WindowState window, string name, bool down,
+        RequestContext context, StaDispatcher observation)
     {
         var key = ResolveKey(name, KeyboardLayout(window.Handle), includeModifiers: true);
         if (key.Modifiers.Length != 0)
             throw new NativeFailure("UNSUPPORTED", "This key requires modifiers in the target keyboard layout; send each modifier and the base key separately");
+        var ledger = context.HeldInputs;
+        if (!down) return () => ledger.WindowKeyUp(connection, new(handle, window.Id, Instance: window), (ushort)key.Key, context.Cancellation);
         return () =>
         {
-            var recipient = SendWindowKeyEvents(window, [(key.Key, key.Extended, down)], context.Cancellation);
-            context.HeldInputs.RecordWindowEvent(connection, new(handle, window.Id, recipient), (ushort)key.Key, HoldKeyName(name), true, down, () =>
+            RecipientWatch? watch = null;
+            var retained = false;
+            try
             {
-                try { return SendWindowKeyEvents(window, [(key.Key, key.Extended, false)], CancellationToken.None, recipient) != 0; }
-                finally { window.PressedKeys.Remove(key.Key); }
-            });
+                var recipient = SendWindowKeyEvents(window, [(key.Key, key.Extended, true)], context.Cancellation,
+                    subscribe: hwnd => watch = RecipientWatch.Start(observation, window, hwnd));
+                if (recipient == 0) return false;
+                retained = ledger.RecordWindowEvent(connection, new(handle, window.Id, recipient, window), (ushort)key.Key,
+                    HoldKeyName(name), true, true,
+                    token => SendWindowKeyEvents(window, [(key.Key, key.Extended, false)], token, recipient, watch) != 0,
+                    stillPressed =>
+                    {
+                        watch!.Dispose();
+                        if (!stillPressed) window.PressedKeys.Remove(key.Key);
+                    }, watch!.Current);
+                return true;
+            }
+            finally { if (!retained) watch?.Dispose(); }
         };
     }
 
@@ -222,12 +237,12 @@ internal static class Input
 
     // For a single event, return the control that accepted the post, or zero if nothing was queued.
     private static nint SendWindowKeyEvents(WindowState window, (Forms.Keys Key, bool Extended, bool Down)[] events,
-        CancellationToken cancellation, nint savedRecipient = 0)
+        CancellationToken cancellation, nint savedRecipient = 0, RecipientWatch? watch = null, Func<nint, RecipientWatch>? subscribe = null)
     {
-        if (savedRecipient != 0 && (!window.IsCurrent || savedRecipient != window.Handle && !Win32.IsChild(window.Handle, savedRecipient)))
-            return 0;
+        if (savedRecipient != 0 && watch?.Current() != true) throw RecipientWatch.Changed();
         return WithWindowInputThread(window, cancellation, (targetThread, recipient) =>
         {
+            if (subscribe != null) watch = subscribe(recipient);
             var layout = Win32.GetKeyboardLayout(targetThread);
             var state = new byte[256];
             if (!Win32.GetKeyboardState(state))
@@ -247,9 +262,17 @@ internal static class Input
                 if (!key.Down) parameter |= (1u << 30) | (1u << 31);
                 var message = key.Down ? 0x0100u : 0x0101u;
 
-                // Only held-input tracking uses the result. It's the same in callers view whether PostMessage failed or the target program doesn't process it.
+                if (watch != null)
+                {
+                    if (!watch.Current()) throw RecipientWatch.Changed();
+                    cancellation.ThrowIfCancellationRequested();
+                }
                 var posted = Win32.PostMessage(recipient, message, (nuint)(int)key.Key, unchecked((nint)(int)parameter));
-                if (!posted && events.Length == 1) return 0;
+                if (!posted && events.Length == 1)
+                {
+                    if (watch?.Current() == false) throw RecipientWatch.Changed();
+                    return 0;
+                }
 
                 // Unlike system generated message or SendInput, application posted message doesn't carry a snapshot of keyboard state.
                 // SendMessage invokes target WndProc directly and behaves differently. The best thing we can do is to wait for some time for target window to process the message.
@@ -259,7 +282,7 @@ internal static class Input
                 Thread.Sleep(WindowMessageHoldMs);
 
                 if (key.Down) window.PressedKeys.Add(key.Key);
-                else window.PressedKeys.Remove(key.Key);
+                else if (watch == null) window.PressedKeys.Remove(key.Key); // held releases retire via the ledger
             }
             return recipient;
         }, savedRecipient);

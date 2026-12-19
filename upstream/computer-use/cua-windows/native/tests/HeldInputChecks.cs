@@ -138,6 +138,85 @@ internal static class HeldInputChecks
             && events.Skip(start).SequenceEqual(["22:b:up", "11:b:up", "65:up"]),
             "Release once per recipient, omit rejected posts and continue with the earlier system key");
 
+        inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("11:f8:up"));
+        for (var i = 0; i < 2; i++)
+            inputs.RecordWindowEvent(a, next, 119, "f8", true, true, () => Post("22:f8:up"));
+        start = events.Count;
+        refuses(() => inputs.WindowKeyUp(b, target, 119, default), "INPUT_NOT_HELD");
+        refuses(() => inputs.WindowKeyUp(a, new("other", 72), 119, default), "INPUT_NOT_HELD");
+        refuses(() => inputs.WindowKeyUp(a, new("app", 73), 119, default), "INPUT_NOT_HELD");
+        check(events.Count == start && inputs.Get(a).Length == 2, "Refused up does not change any window hold");
+        check(inputs.WindowKeyUp(a, target, 119, default) && inputs.Get(a).Length == 1 && events.Last() == "22:f8:up",
+            "Explicit release uses the newest receiver, not the focused edit");
+        check(inputs.WindowKeyUp(a, target, 119, default) && inputs.Get(a).Length == 0, "Release the older edit independently");
+        refuses(() => inputs.WindowKeyUp(a, target, 119, default), "INPUT_NOT_HELD");
+        check(inputs.Release(a, default).Length == 0 && events.Skip(start).SequenceEqual(["22:f8:up", "11:f8:up"]),
+            "Neither duplicate up nor cleanup can post another F8");
+
+        var retired = new List<bool>();
+        inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("11:f8:up"), forgotten: retired.Add);
+        inputs.RecordWindowEvent(a, next, 119, "f8", true, true, () => throw new NativeFailure("WINDOW_CHANGED", "gone"), forgotten: retired.Add);
+        start = events.Count;
+        refuses(() => inputs.WindowKeyUp(a, target, 119, default), "WINDOW_CHANGED");
+        check(events.Count == start && inputs.Get(a).Length == 1 && retired.SequenceEqual([true]),
+            "A changed newest receiver retires alone; no fallthrough to the older edit or premature clearing");
+        check(inputs.WindowKeyUp(a, target, 119, default) && events.Last() == "11:f8:up" && retired.SequenceEqual([true, false]),
+            "The next up takes the remaining receiver; only the last one clears the pressed key");
+        retired.Clear();
+        var accepted = false;
+        inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("refused", accepted), forgotten: retired.Add);
+        check(!inputs.WindowKeyUp(a, target, 119, default) && retired.Count == 0 && inputs.Get(a).Length == 1,
+            "An explicit refusal retains the original receiver for cleanup");
+        accepted = true;
+        check(inputs.Release(a, default).Length == 1 && retired.SequenceEqual([false]), "Cleanup retires its receiver once");
+        retired.Clear();
+        inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => false, forgotten: retired.Add);
+        check(inputs.Release(a, default).Length == 0 && retired.SequenceEqual([false]), "A refused final cleanup also retires its watch");
+
+        // Same numeric handle, PID, TID and parent. Only the observed lifetime differs.
+        var original = new RecipientLifetime(72, 11, 432, 7, 8);
+        bool Current() => original.Matches(432, 7, 432, 8, true);
+        check(Current() && !original.Matches(432, 0, 432, 8, true) && !original.Matches(432, 7, 0, 8, true)
+            && !original.Matches(432, 7, 433, 8, true) && !original.Matches(432, 7, 432, 9, true)
+            && !original.Matches(432, 7, 432, 8, false), "A receiver needs a known current owner, UI thread and parent");
+        inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("stale"), current: Current);
+        original.Observe(0x8001, 22, 0, 0);
+        original.Observe(0x8001, 11, -4, 0);
+        check(Current(), "A sibling or client object notification is not a window destruction");
+        original.Observe(0x8001, 11, 0, 0);
+        start = events.Count;
+        check(!Current() && inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("replacement")),
+            "A replacement at the same HWND is not a repeat of the old press");
+        check(inputs.WindowKeyUp(a, target, 119, default), "Release the valid replacement first");
+        refuses(() => inputs.WindowKeyUp(a, target, 119, default), "WINDOW_CHANGED");
+        check(events.Skip(start).SequenceEqual(["replacement"]) && inputs.Get(a).Length == 0,
+            "The previous incarnation cannot send any up to the replacement");
+        foreach (var handle in new nint[] { 72, 11 })
+        {
+            var moved = new RecipientLifetime(72, 11, 432, 7, 8);
+            inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("stale"),
+                current: () => moved.Matches(432, 7, 432, 8, true));
+            moved.Observe(handle == 72 ? 0x8001u : 0x800Fu, handle, 0, 0);
+            check(inputs.Release(a, default).Length == 0 && inputs.Get(a).Length == 0 && events.Last() == "replacement",
+                "Destroyed root and reparented child are never released even after returning to the same numeric parent");
+        }
+        inputs.RecordWindowEvent(a, child with { Instance = new object() }, 119, "f8", true, true, () => Post("stale"));
+        refuses(() => inputs.WindowKeyUp(a, target, 119, default), "WINDOW_CHANGED");
+        check(events.Last() == "replacement" && inputs.Get(a).Length == 0, "A new window state is not the original instance");
+
+        Key(a, 119, "f8");
+        inputs.RecordWindowEvent(a, child, 119, "left", false, true, () => Post("mouse"));
+        refuses(() => inputs.WindowKeyUp(a, target, 119, default), "INPUT_NOT_HELD");
+        inputs.RecordWindowEvent(b, child, 119, "f8", true, true, () => Post("peer up"));
+        inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("owner up"));
+        start = events.Count;
+        try { inputs.WindowKeyUp(a, target, 119, new CancellationToken(true)); throw new Exception("Expected cancelled up"); }
+        catch (OperationCanceledException) { check(events.Count == start && inputs.Get(a).Length == 3, "Cancelled up retains its watch"); }
+        check(inputs.WindowKeyUp(a, target, 119, default) && events.Last() == "owner up" && inputs.Get(a).Length == 2
+            && inputs.Get(b).Length == 1, "A window key is independent of a system key, a button, and another connection");
+        check(inputs.Release(a, default).Length == 2 && inputs.Release(b, default).Length == 1
+            && events.Skip(start).SequenceEqual(["owner up", "mouse", "119:up", "peer up"]), "Reverse cleanup remains connection-local");
+
         Key(a, 87, "w");
         Key(b, 68, "d");
         var beforeRelease = events.Count;
@@ -173,8 +252,11 @@ internal static class HeldInputChecks
         {
             Key(a, 87, "w");
             if (occupied) desktopQueue.Wait();
+            retired.Clear();
+            inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => throw new NativeFailure("WINDOW_CHANGED", "gone"), forgotten: retired.Add);
             blocked = !occupied;
             inputs.ReleaseOnDisconnect(a, desktopQueue, occupied ? 0 : 1000, OnDesktop).GetAwaiter().GetResult();
+            check(retired.SequenceEqual([false]), "Failed and expired disconnect retire receiver watches");
             blocked = false;
             check(inputs.Get(a).Length == 0 && inputs.Get(b).Length == 1,
                 "Refused or expired disconnect cleanup drops only the disconnected owner's records");
