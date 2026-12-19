@@ -8,6 +8,31 @@ import { run, sha } from './runtime.mjs'
 export const backendRevision = '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9'
 export const plusExe = 'native/bin/win-x64/dsh-cua-windows.exe'
 export const plusPatch = 'dev/cua-mcp.patch.yml'
+
+// rc.4 Desktop ships pnpm 11.28.5. Pin only the manifest, launcher and its JS bundle.
+const toolsDir = 'resources/runtime/primary-runtime/dependencies/pnpm/'
+export const launcher = toolsDir + 'bin/pnpm.mjs'
+export const linkTools = {
+  [toolsDir + 'bin/pnpm.mjs']: 'ff3224d46b47fbb24a7e9fe15fededef7e00892d07d4e376b6762d4899906bfd',
+  [toolsDir + 'dist/pnpm.mjs']: 'e3738fda08262f74611d7a1ffc11b3e87fa52b466c07eb73211d179ebcb98810',
+  [toolsDir + 'package.json']: '2dd7bab34254562873ed6a748748f7259b727b143c2f8cca9966069cfdcae800',
+}
+export function measureTools(root) {
+  const files = fingerprints(root, Object.keys(linkTools))
+  assert.deepEqual(files, linkTools)
+  return files
+}
+
+export function offlineEnv(home) {
+  return { HOME: home, USERPROFILE: home, APPDATA: join(home, 'roaming'), LOCALAPPDATA: join(home, 'local'),
+    TMP: join(home, 'tmp'), TEMP: join(home, 'tmp'), NODE_DISABLE_COMPILE_CACHE: '1',
+    PNPM_HOME: join(home, 'pnpm'), PNPM_CONFIG_STORE_DIR: join(home, 'store'), PNPM_CONFIG_CACHE_DIR: join(home, 'cache'),
+    PNPM_CONFIG_STATE_DIR: join(home, 'state'), PNPM_CONFIG_OFFLINE: 'true', PNPM_CONFIG_IGNORE_SCRIPTS: 'true',
+    PNPM_CONFIG_UPDATE_NOTIFIER: 'false', PNPM_CONFIG_PACKAGE_IMPORT_METHOD: 'copy',
+    NPM_CONFIG_OFFLINE: 'true', NPM_CONFIG_IGNORE_SCRIPTS: 'true', NPM_CONFIG_UPDATE_NOTIFIER: 'false',
+    NPM_CONFIG_CACHE: join(home, 'cache'), NPM_CONFIG_USERCONFIG: join(home, '.npmrc'),
+  }
+}
 const metadata = ['package.json', 'cordis.patch.yml', plusPatch, 'icon.svg', 'locale/en.json', 'locale/zh.json']
 const provider = 'upstream/computer-use/cua-windows'
 const sources = [...metadata, 'package-lock.json', 'scripts/build.mjs', ...[

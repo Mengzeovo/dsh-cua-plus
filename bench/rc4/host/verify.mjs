@@ -57,6 +57,10 @@ function pack() {
     ...readdirSync(join(root, modules, '@img/sharp-win32-x64/lib')).filter(f => /\.(node|dll)$/.test(f)).map(f => `${modules}/@img/sharp-win32-x64/lib/${f}`)]
   // Static .NET assembly redirects, not DSH configuration. Never copy the adjacent helper log.
   assert.equal(sha(join(root, helper + '.config')), '0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff')
+  if (keyboard) {
+    report.linkTools = plus.measureTools(root)
+    files.push(...Object.keys(report.linkTools))
+  }
   const scene = keyboard ? ['bench/rc4/host/plus.mjs', ...['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/keyboard/' + n)]
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
   const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
@@ -156,6 +160,7 @@ function runGuest() {
   assert.deepEqual(g.runtime, report.runtime)
   if (keyboard) {
     assert.deepEqual(g.build, report.build)
+    assert.deepEqual(g.linkTools, report.linkTools)
     for (const name of ['text1', 'text2', 'explicit', 'after']) {
       const bytes = readFileSync(join(evidence, name + '.png'))
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')

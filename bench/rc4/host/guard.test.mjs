@@ -49,3 +49,17 @@ test('only the same window, the correct field and exactly one confirmation count
   assert.throws(() => checkNative({ ...proof, after: proof.after.replace('text1', 'text2') }, id))
   assert.throws(() => checkNative({ ...proof, events: proof.events.slice(0, 2) }, id))
 })
+
+import { offlineEnv } from './plus.mjs'
+import { join } from 'node:path'
+test('temporary link uses only a fresh, offline home and store', () => {
+  const home = join('X:', 'isolated', 'home')
+  const env = offlineEnv(home)
+  assert.equal(env.HOME, home)
+  assert.equal(env.USERPROFILE, home)
+  assert.equal(env.PNPM_CONFIG_OFFLINE, 'true')
+  assert.equal(env.PNPM_CONFIG_UPDATE_NOTIFIER, 'false')
+  assert.equal(env.PNPM_CONFIG_IGNORE_SCRIPTS, 'true')
+  assert.equal(env.PNPM_CONFIG_STORE_DIR, join(home, 'store'))
+  assert.equal(env.PNPM_CONFIG_CACHE_DIR, join(home, 'cache'))
+})

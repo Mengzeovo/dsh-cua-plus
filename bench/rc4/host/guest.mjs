@@ -71,7 +71,11 @@ async function verify() {
   for (const key of Object.keys(env)) if (/^(DSH_|ELECTRON_|NODE_OPTIONS$|NODE_PATH$)/i.test(key)) delete env[key]
   Object.assign(env, { DSH_HOME: home, DSH_CUA_HOME: home, DSH_INSTALL_ROOT: root, DSH_CUA_ENV: 'vm', DSH_CUA_VARIANT: id })
   if (keyboard) {
-    const { measurePlus, plusExe, plusPatch } = await import('./plus.mjs')
+    const { measurePlus, measureTools, offlineEnv, plusExe, plusPatch } = await import('./plus.mjs')
+    receipt.linkTools = measureTools(root)
+    for (const key of Object.keys(env)) if (/^(PNPM_|NPM_|XDG_|COREPACK_|NODE_COMPILE_CACHE$)/i.test(key)) delete env[key]
+    Object.assign(env, offlineEnv(home))
+    for (const dir of [env.TEMP, env.LOCALAPPDATA, env.APPDATA, env.PNPM_HOME]) mkdirSync(dir)
     receipt.build = measurePlus(root, receipt.revision, manifest.build.inputs)
     assert.deepEqual(receipt.build, manifest.build)
     expectedPath = join(root, 'plus', plusExe)
@@ -96,6 +100,18 @@ async function verify() {
   const dsh = run(dshExe, ['--expose-internals', dshCli, '--version'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000 })
   receipt.dsh = dsh
   assert.equal(dsh, version)
+  if (keyboard) {
+    const { launcher } = await import('./plus.mjs')
+    const config = key => run(dshExe, ['--expose-internals', join(root, launcher), 'config', 'get', key],
+      { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000 })
+    receipt.linkConfig = { offline: config('offline'), store: config('store-dir'), cache: config('cache-dir'),
+      notifier: config('update-notifier'), ignoreScripts: config('ignore-scripts') }
+    assert.equal(receipt.linkConfig.notifier, 'false')
+    assert.equal(receipt.linkConfig.ignoreScripts, 'true')
+    assert.equal(receipt.linkConfig.offline, 'true')
+    assert.equal(resolve(receipt.linkConfig.store), join(home, 'store'))
+    assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
+  }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
   const scene = keyboard ? (await import('../keyboard/scenario.mjs')).run : (await import('./native.mjs')).smoke
   const cua = await connectCua({ allowApps: [/dsh-cua-fixture/i] })

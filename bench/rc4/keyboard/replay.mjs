@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { readFileSync } from 'node:fs'
 import { basename, join, resolve, win32 } from 'node:path'
 import { checkDoctor, checkProvider, version } from '../host/guard.mjs'
-import { backendRevision, plusExe, plusPatch, payload } from '../host/plus.mjs'
+import { backendRevision, plusExe, plusPatch, payload, linkTools } from '../host/plus.mjs'
 import { evaluate, keys } from './guard.mjs'
 
 assert.equal(process.argv.length, 3, 'usage: node replay.mjs <evidence-dir>')
@@ -29,6 +29,12 @@ assert.equal(r.runtime.dsh, version)
 assert.equal(r.runtime.provider, version)
 assert.equal(g.dsh, version)
 assert.deepEqual(g.build, r.build)
+assert.deepEqual(g.linkTools, linkTools)
+assert.deepEqual(r.linkTools, linkTools)
+assert.equal(g.linkConfig.offline, 'true')
+assert.equal(g.linkConfig.notifier, 'false')
+assert.equal(g.linkConfig.ignoreScripts, 'true')
+for (const key of ['cache', 'store']) assert.equal(win32.normalize(g.linkConfig[key]), win32.join(g.launch.home, key))
 assert.equal(r.build.backendRevision, backendRevision)
 assert.equal(r.build.driverRevision, r.revision)
 assert.deepEqual(Object.keys(r.build.files).sort(), [...payload].sort())
