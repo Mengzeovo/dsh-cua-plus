@@ -5,6 +5,7 @@ import { basename, join, resolve, win32 } from 'node:path'
 import { identify } from './identity.mjs'
 import { revisions } from './plan.mjs'
 import { checkNative, helper } from '../host/guard.mjs'
+import { scenario } from '../host/scenarios.mjs'
 
 function verify(dir, driverRevision, variant) {
   const read = file => JSON.parse(readFileSync(join(dir, file), 'utf8'))
@@ -53,6 +54,8 @@ function verify(dir, driverRevision, variant) {
       for (const p of x.guest.samples) for (const h of p.helpers) h.path = win32.join(x.guest.scratch, helper)
     }
     corrupt.command = x => { x.guest.samples[0].hosts.find(h => h.profile).patchMatched = false }
+    corrupt.onlineLink = x => { x.guest.linkConfig.offline = 'false' }
+    corrupt.dll = x => { x.guest.build.files['native/bin/win-x64/CuaProtocol.dll'] = 'd'.repeat(64) }
     corrupt.wrongSource = x => { x.build.backendRevision = x.guest.build.backendRevision = revisions[variant === 'V' ? 'B' : 'V'] }
   }
   for (const [key, mutate] of Object.entries(corrupt)) {
@@ -76,6 +79,8 @@ if (driver === '--historical-02') {
   for (const [i, r] of runs.entries()) {
     assert.equal(r.feature, `abba-${'AVB'[i]}-native`)
     assert.equal(r.guest.feature, r.feature)
+    assert.deepEqual(r.calibration, scenario(r.feature))
+    assert.deepEqual(r.guest.calibration, r.calibration)
     assert.deepEqual(r.runtime, runs[0].runtime)
     assert.deepEqual(r.guest.environment, runs[0].guest.environment)
     if (i) assert.ok(Date.parse(r.started) >= Date.parse(runs[i - 1].finished))

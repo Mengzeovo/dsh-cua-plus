@@ -2,6 +2,7 @@ import assert from 'node:assert/strict'
 import { win32 } from 'node:path'
 import { checkDoctor, checkProvider, helper, version } from '../host/guard.mjs'
 import { revisions } from './plan.mjs'
+import { linkTools, payload } from '../host/plus.mjs'
 
 const hash = /^[0-9a-f]{64}$/
 const commit = /^[0-9a-f]{40}$/
@@ -49,6 +50,14 @@ export function identify(r, { id, variant, driverRevision, backendRevision }) {
   const build = plus ? r.build : r.runtime
   if (plus) {
     assert.deepEqual(g.build, build)
+    assert.deepEqual(r.linkTools, linkTools)
+    assert.deepEqual(g.linkTools, linkTools)
+    assert.equal(g.linkConfig.offline, 'true')
+    assert.equal(g.linkConfig.notifier, 'false')
+    assert.equal(g.linkConfig.ignoreScripts, 'true')
+    for (const key of ['cache', 'store']) assert.equal(win32.normalize(g.linkConfig[key]), at('home', key))
+    assert.deepEqual(Object.keys(build.files).sort(), [...payload].sort())
+    for (const digest of [...Object.values(build.files), ...Object.values(build.inputs)]) assert.match(digest, hash)
     assert.equal(build.backendRevision, backendRevision)
     assert.equal(build.driverRevision, driverRevision)
     for (const [key, file] of [['exe', exe], ['js', 'lib/windows.js'], ['patch', patchFile]]) {
@@ -58,7 +67,7 @@ export function identify(r, { id, variant, driverRevision, backendRevision }) {
     for (const name of ['package.json', 'scripts/build.mjs', patchFile]) assert.match(build.inputs[name], hash)
     assert.equal(build.inputs[patchFile], build.patch)
   } else {
-    assert.ok(!r.build && !g.build)
+    assert.ok(!r.build && !g.build && !r.linkTools && !g.linkTools && !g.linkConfig)
   }
   assert.ok(g.samples.length >= 2)
   for (const p of g.samples) {

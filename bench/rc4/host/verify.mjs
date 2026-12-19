@@ -6,13 +6,14 @@ import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, wr
 import { dirname, join, relative, resolve } from 'node:path'
 import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
+import { scenario } from './scenarios.mjs'
 
 assert.equal(process.platform, 'win32')
 const feature = process.argv[2]
-assert.ok(process.argv.length === 3 && ['builtin-native', 'plus-keyboard'].includes(feature), 'unsupported lab scenario')
-const keyboard = feature === 'plus-keyboard'
-const partition = keyboard ? '03' : '02'
-const plus = keyboard ? await import('./plus.mjs') : null
+assert.equal(process.argv.length, 3, 'expected one lab scenario')
+const mode = scenario(feature)
+const { keyboard, partition } = mode
+const plus = mode.plus ? await import('./plus.mjs') : null
 const checks = keyboard ? await import('../keyboard/guard.mjs') : null
 const repo = resolve(import.meta.dirname, '../../..')
 const git = (...args) => run('git', args, { cwd: repo })
@@ -57,30 +58,33 @@ function pack() {
     ...readdirSync(join(root, modules, '@img/sharp-win32-x64/lib')).filter(f => /\.(node|dll)$/.test(f)).map(f => `${modules}/@img/sharp-win32-x64/lib/${f}`)]
   // Static .NET assembly redirects, not DSH configuration. Never copy the adjacent helper log.
   assert.equal(sha(join(root, helper + '.config')), '0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff')
-  if (keyboard) {
+  if (plus) {
     report.linkTools = plus.measureTools(root)
     files.push(...Object.keys(report.linkTools))
   }
-  const scene = keyboard ? ['bench/rc4/host/plus.mjs', ...['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/keyboard/' + n)]
+  const scene = keyboard ? ['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/keyboard/' + n)
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
   const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
-    ...['guest', 'runtime', 'guard'].map(x => `bench/rc4/host/${x}.mjs`)]
+    'bench/rc4/abba/plan.mjs', ...['guest', 'runtime', 'guard', 'scenarios'].map(x => `bench/rc4/host/${x}.mjs`)]
+  if (plus) sources.push('bench/rc4/host/plus.mjs')
   git('ls-files', '--error-unmatch', ...sources)
   for (const name of files) assert.ok(lstatSync(join(root, name)).isFile())
   for (const name of sources) assert.ok(lstatSync(join(repo, name)).isFile())
   const manifest = { id, feature, runtime: report.runtime, revision: report.revision }
+  if (partition === '11') manifest.calibration = report.calibration = mode
   const extra = []
-  if (keyboard) {
+  if (plus) {
     mkdirSync(dirname(buildDir), { recursive: true })
     mkdirSync(buildDir)
     ownsBuild = true
-    report.build = plus.buildPlus({ repo, dir: buildDir, driverRevision: report.revision, log: join(evidence, 'build.log') })
+    report.build = plus.buildPlus({ repo, dir: buildDir, driverRevision: report.revision,
+      source: mode.backendRevision, log: join(evidence, 'build.log') })
     manifest.build = report.build
     extra.push(...plus.payload.map(n => 'plus/' + n))
   }
   writeFileSync(join(temp, 'measurement.json'), json(manifest))
   run('tar.exe', ['-cf', archive, '-C', root, ...files, '-C', repo, ...sources,
-    ...(keyboard ? ['-C', buildDir, ...extra] : []), '-C', temp, 'measurement.json'])
+    ...(plus ? ['-C', buildDir, ...extra] : []), '-C', temp, 'measurement.json'])
   report.files = run('tar.exe', ['-tf', archive]).split(/\r?\n/)
   assert.deepEqual(report.files, [...files, ...sources, ...extra, 'measurement.json'])
   report.archive = sha(archive)
@@ -158,9 +162,12 @@ function runGuest() {
   assert.equal(g.revision, report.revision)
   assert.equal(g.archive, report.archive)
   assert.deepEqual(g.runtime, report.runtime)
-  if (keyboard) {
+  if (partition === '11') assert.deepEqual(g.calibration, mode)
+  if (plus) {
     assert.deepEqual(g.build, report.build)
     assert.deepEqual(g.linkTools, report.linkTools)
+  }
+  if (keyboard) {
     for (const name of ['text1', 'text2', 'explicit', 'after']) {
       const bytes = readFileSync(join(evidence, name + '.png'))
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
