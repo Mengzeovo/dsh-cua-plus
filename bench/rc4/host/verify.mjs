@@ -14,6 +14,7 @@ assert.equal(process.argv.length, 3, 'expected one lab scenario')
 const mode = scenario(feature)
 const { keyboard, partition } = mode
 const plus = mode.plus ? await import('./plus.mjs') : null
+const probe = mode.probe ? await import('../dispatch/probe.mjs') : null
 const checks = mode.probe ? await import('../dispatch/scene.mjs') : mode.mouse ? await import('../mouse/guard.mjs') : mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : null
 const mixed = mode.mixed ? await import('../mouse/mixed.mjs') : null
 const imageNames = mode.mouse || mode.recipient ? checks.imageNames : ['text1', 'text2', 'explicit', 'after']
@@ -96,7 +97,7 @@ function pack() {
     mkdirSync(buildDir)
     ownsBuild = true
     report.build = plus.buildPlus({ repo, dir: buildDir, driverRevision: report.revision,
-      probe: mode.probe ? await import('../dispatch/probe.mjs') : null, source: mode.backendRevision, log: join(evidence, 'build.log') })
+      probe, source: mode.backendRevision, log: join(evidence, 'build.log') })
     manifest.build = report.build
     extra.push(...plus.payload.map(n => 'plus/' + n))
   }
