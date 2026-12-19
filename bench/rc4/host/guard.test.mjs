@@ -27,6 +27,16 @@ for (const [name, change] of Object.entries({
   stale: { desktop: { ...doctor.desktop, sessionFlags: 0 } },
 })) test('provider rejects ' + name, () => assert.throws(() => checkProvider({ ...provider, ...change }, path)))
 
+test('a Plus server must match its own patch and native image; never fall back to builtin', () => {
+  const patch = 'C:/isolated/plus/dev/cua-mcp.patch.yml'
+  const plus = { ...provider, patch }
+  assert.deepEqual(checkProvider(plus, path, patch), server)
+  assert.throws(() => checkProvider(plus, path))
+  assert.throws(() => checkProvider(provider, path, patch))
+  assert.throws(() => checkProvider(plus, path, 'another.patch.yml'))
+  assert.throws(() => checkProvider(plus, 'builtin.exe', patch))
+})
+
 import { checkNative } from './guard.mjs'
 const id = 'rc4-abcdef01-2345'
 const proof = { title: 'dsh-cua forms-dpi abcdef', before: '- [1] Window "dsh-cua forms-dpi abcdef"\n Edit = "" automationId="text1"\n Button automationId="button1"',
@@ -38,4 +48,18 @@ test('only the same window, the correct field and exactly one confirmation count
   assert.throws(() => checkNative({ ...proof, after: proof.after.replace('[1]', '[2]') }, id))
   assert.throws(() => checkNative({ ...proof, after: proof.after.replace('text1', 'text2') }, id))
   assert.throws(() => checkNative({ ...proof, events: proof.events.slice(0, 2) }, id))
+})
+
+import { offlineEnv } from './plus.mjs'
+import { join } from 'node:path'
+test('temporary link uses only a fresh, offline home and store', () => {
+  const home = join('X:', 'isolated', 'home')
+  const env = offlineEnv(home)
+  assert.equal(env.HOME, home)
+  assert.equal(env.USERPROFILE, home)
+  assert.equal(env.PNPM_CONFIG_OFFLINE, 'true')
+  assert.equal(env.PNPM_CONFIG_UPDATE_NOTIFIER, 'false')
+  assert.equal(env.PNPM_CONFIG_IGNORE_SCRIPTS, 'true')
+  assert.equal(env.PNPM_CONFIG_STORE_DIR, join(home, 'store'))
+  assert.equal(env.PNPM_CONFIG_CACHE_DIR, join(home, 'cache'))
 })

@@ -39,7 +39,11 @@ function processes() {
   return ps([
     `$all=@(Get-CimInstance Win32_Process -Filter "Name='dsh-cua-windows.exe' OR Name='DeepSeek Harness.exe' OR Name='dsh-cua-fixture.exe' OR Name='node.exe'")`,
     '$helpers=@($all | Where-Object Name -eq dsh-cua-windows.exe | ForEach-Object { @{path=$_.ExecutablePath;pid=$_.ProcessId;start=[string]$_.CreationDate.Ticks;server=($_.CommandLine -like "*--shared-server*")} })',
-    '$hosts=@($all | Where-Object Name -eq "DeepSeek Harness.exe" | ForEach-Object { @{path=$_.ExecutablePath;pid=$_.ProcessId;parent=$_.ParentProcessId;start=[string]$_.CreationDate.Ticks;profile=($_.CommandLine -like "*--profile cua-mcp*");patch=($_.CommandLine -like "*--patch*")} })',
+    ` $hosts=@($all | Where-Object Name -eq 'DeepSeek Harness.exe' | ForEach-Object {
+      $matchPatch = $env:DSH_CUA_PATCH -and $_.CommandLine -match ('\\s--patch\\s+"?' + [regex]::Escape($env:DSH_CUA_PATCH) + '"?$')
+      @{path=$_.ExecutablePath;pid=$_.ProcessId;parent=$_.ParentProcessId;start=[string]$_.CreationDate.Ticks;
+        profile=($_.CommandLine -like '*--profile cua-mcp*');patch=($_.CommandLine -like '*--patch*');patchMatched=$matchPatch}
+    })`,
     '$fixtures=@($all | Where-Object Name -eq dsh-cua-fixture.exe | Select-Object ProcessId,ExecutablePath)',
     `$foreign=@($all | Where-Object { $_.Name -eq 'node.exe' -and $_.ProcessId -ne ${process.pid} } | Select-Object -ExpandProperty ProcessId)`,
     '@{helpers=$helpers;hosts=$hosts;fixtures=$fixtures;foreign=$foreign}',
@@ -57,11 +61,28 @@ async function verify() {
   const manifest = JSON.parse(readFileSync(join(root, 'measurement.json'), 'utf8'))
   assert.equal(manifest.id, id)
   receipt.revision = manifest.revision
+  receipt.feature = manifest.feature
+  assert.ok(['builtin-native', 'plus-keyboard'].includes(receipt.feature))
+  const keyboard = receipt.feature === 'plus-keyboard'
+  let expectedPath = join(root, helper), expectedPatch = null
   const home = join(root, 'home')
   assert.ok(!existsSync(home))
   mkdirSync(home)
   for (const key of Object.keys(env)) if (/^(DSH_|ELECTRON_|NODE_OPTIONS$|NODE_PATH$)/i.test(key)) delete env[key]
   Object.assign(env, { DSH_HOME: home, DSH_CUA_HOME: home, DSH_INSTALL_ROOT: root, DSH_CUA_ENV: 'vm', DSH_CUA_VARIANT: id })
+  if (keyboard) {
+    const { measurePlus, measureTools, offlineEnv, plusExe, plusPatch } = await import('./plus.mjs')
+    receipt.linkTools = measureTools(root)
+    for (const key of Object.keys(env)) if (/^(PNPM_|NPM_|XDG_|COREPACK_|NODE_COMPILE_CACHE$)/i.test(key)) delete env[key]
+    Object.assign(env, offlineEnv(home))
+    for (const dir of [env.TEMP, env.LOCALAPPDATA, env.APPDATA, env.PNPM_HOME]) mkdirSync(dir)
+    receipt.build = measurePlus(root, receipt.revision, manifest.build.inputs)
+    assert.deepEqual(receipt.build, manifest.build)
+    expectedPath = join(root, 'plus', plusExe)
+    expectedPatch = join(root, 'plus', plusPatch)
+    env.DSH_CUA_PATCH = expectedPatch
+    env.DSH_CUA_PLUS_DIR = join(root, 'plus')
+  }
   process.chdir(join(root, 'bench'))
   const { dshCli, dshExe, dshHome, browserPath } = await import('../../harness/paths.mjs')
   const { nativeFixtureExe } = await import('../../harness/native-fixture.mjs')
@@ -79,8 +100,20 @@ async function verify() {
   const dsh = run(dshExe, ['--expose-internals', dshCli, '--version'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000 })
   receipt.dsh = dsh
   assert.equal(dsh, version)
+  if (keyboard) {
+    const { launcher } = await import('./plus.mjs')
+    const config = key => run(dshExe, ['--expose-internals', join(root, launcher), 'config', 'get', key],
+      { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000 })
+    receipt.linkConfig = { offline: config('offline'), store: config('store-dir'), cache: config('cache-dir'),
+      notifier: config('update-notifier'), ignoreScripts: config('ignore-scripts') }
+    assert.equal(receipt.linkConfig.notifier, 'false')
+    assert.equal(receipt.linkConfig.ignoreScripts, 'true')
+    assert.equal(receipt.linkConfig.offline, 'true')
+    assert.equal(resolve(receipt.linkConfig.store), join(home, 'store'))
+    assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
+  }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
-  const { smoke } = await import('./native.mjs')
+  const scene = keyboard ? (await import('../keyboard/scenario.mjs')).run : (await import('./native.mjs')).smoke
   const cua = await connectCua({ allowApps: [/dsh-cua-fixture/i] })
   try {
     const result = await cua.run('inspect(JSON.stringify(await cua.getCapabilities()))', 'Verify isolated Windows capabilities')
@@ -90,17 +123,25 @@ async function verify() {
       const live = processes()
       const p = { ...caps, dsh, patch: receipt.launch.patch, ...live, desktop: await desktop() }
       receipt.samples.push(p)
-      const server = checkProvider(p, join(root, helper))
+      const server = checkProvider(p, expectedPath, expectedPatch)
+      if (keyboard) {
+        assert.ok(p.methods.includes('sendKeyEvent') && p.methods.includes('click'))
+        assert.equal(sha(expectedPath), receipt.build.exe)
+        assert.equal(sha(expectedPatch), receipt.build.patch)
+        assert.equal(sha(join(root, 'plus/lib/windows.js')), receipt.build.js)
+      }
       assert.deepEqual(live.foreign, [])
       assert.deepEqual(live.fixtures, pid ? [{ ProcessId: pid, ExecutablePath: nativeFixtureExe }] : [])
-      assert.ok(live.hosts.every(h => h.path === dshExe && h.patch === false))
+      assert.ok(live.hosts.every(h => h.path === dshExe && (!h.patch || (keyboard && h.patchMatched))))
       const hosts = live.hosts.filter(h => h.parent === process.pid && h.profile)
       assert.equal(hosts.length, 1, 'not the isolated cua-mcp process')
+      assert.deepEqual(live.hosts.filter(h => h.profile), hosts)
+      assert.equal(hosts[0].patch, keyboard)
       if (!receipt.provider) receipt.provider = { server, host: hosts[0] }
       assert.deepEqual(receipt.provider, { server, host: hosts[0] })
     }
     await recheck()
-    await smoke({ cua, id, receipt, recheck })
+    await scene({ cua, id, receipt, recheck })
     await recheck()
     receipt.grants = cua.elicitations.map(e => e.result.action)
     assert.deepEqual(receipt.grants, ['accept'])
@@ -110,5 +151,8 @@ async function verify() {
   checkDoctor({ ...receipt, session: receipt.finalSession, desktop: receipt.end, feature: 'doctor', ready: true })
 }
 
-try { await verify(); receipt.ok = true } catch (error) { receipt.error = error.stack }
+try {
+  await verify()
+  receipt.ok = receipt.feature === 'builtin-native' || Object.values(receipt.keyboard.verdict).every(Boolean)
+} catch (error) { receipt.error = error.stack }
 emit(receipt)
