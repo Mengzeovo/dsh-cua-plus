@@ -15,7 +15,8 @@ const mode = scenario(feature)
 const { keyboard, partition } = mode
 const plus = mode.plus ? await import('./plus.mjs') : null
 const probe = mode.probe ? await import('../dispatch/probe.mjs') : null
-const checks = mode.probe || mode.business ? await import('../dispatch/scene.mjs') : mode.mouse ? await import('../mouse/guard.mjs') : mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : null
+const checks = mode.partial ? await import('../dispatch/partial.mjs')
+  : mode.probe || mode.business ? await import('../dispatch/scene.mjs') : mode.mouse ? await import('../mouse/guard.mjs') : mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : null
 const mixed = mode.mixed ? await import('../mouse/mixed.mjs') : null
 const imageNames = mode.business ? ['before', 'after'] : mode.mouse || mode.recipient ? checks.imageNames : ['text1', 'text2', 'explicit', 'after']
 const pairs = mode.pairs ? await import('../keyboard/pairs.mjs') : null
@@ -83,7 +84,8 @@ function pack() {
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
   const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
     'bench/rc4/abba/plan.mjs', ...['guest', 'runtime', 'guard', 'scenarios'].map(x => `bench/rc4/host/${x}.mjs`)]
-  if (mode.probe || mode.business) sources.push('bench/rc4/dispatch/scene.mjs')
+  if (mode.partial) sources.push('bench/rc4/dispatch/partial.mjs')
+  else if (mode.probe || mode.business) sources.push('bench/rc4/dispatch/scene.mjs')
   if (mode.mixed) sources.push('bench/rc4/mouse/mixed.mjs')
   if (plus) sources.push('bench/rc4/host/plus.mjs')
   git('ls-files', '--error-unmatch', ...sources)

@@ -53,7 +53,7 @@ sealed class Fixture : IMessageFilter
         if (m.Msg == 0x100 || m.Msg == 0x101)
         {
             int vk = (int)m.WParam;
-            string key = vk == 120 ? "f9" : vk == 119 ? "f8" : vk == 13 ?
+            string key = vk == 16 ? "shift" : vk == 120 ? "f9" : vk == 119 ? "f8" : vk == 13 ?
                 ((m.LParam.ToInt64() & (1 << 24)) == 0 ? "enter" : "kp_enter") : "unexpected";
             Emit("Key", key + (m.Msg == 0x100 ? ":down" : ":up"), c);
             return true;

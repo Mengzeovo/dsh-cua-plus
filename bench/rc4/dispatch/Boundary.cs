@@ -54,7 +54,7 @@ internal sealed partial class DesktopExecutor
             Boundary.Trace(new { method, observer });
             return image;
         }
-        if (method is not ("sendKeyEvent" or "toggleMouse" or "releaseHeldInputs" or "mouseMove"))
+        if (method is not ("sendKeyEvent" or "toggleMouse" or "releaseHeldInputs" or "mouseMove" or "pressKey"))
             return await Execute(request, state, config, cancellation, reportFailure);
         object? result = null;
         string? error = null;

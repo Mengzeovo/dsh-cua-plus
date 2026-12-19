@@ -27,16 +27,18 @@ export function scenario(feature) {
   const dispatch = { ...candidate, partition: '07', mouse: true, probe: true }
   if (feature === 'dispatch-fixed') return { ...dispatch, backendRevision: revisions.B }
   if (feature === 'dispatch-candidate') return dispatch
+  const partial = { ...candidate, partition: '08', mouse: true, partial: true, probe: true }
+  if (feature === 'partial-key') return partial
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }
 }
 
 // New tasks must explicitly register their own branch and evidence partition after review.
 export function requireKeyboardCandidate(branch, changed, partition = '04') {
-  assert.ok(['04', '05', '06', '07'].includes(partition))
+  assert.ok(['04', '05', '06', '07', '08'].includes(partition))
   assert.equal(branch, 'rc4/t' + partition)
   for (const path of changed) {
-    if (partition === '07' && (['bench/rc4/mouse/scenario.mjs', 'bench/rc4/mouse/Fixture.cs', 'bench/rc4/mouse/guard.mjs'].includes(path) || /^bench\/rc4\/dispatch\/[a-zA-Z0-9_.-]+$/.test(path))) continue
+    if (['07', '08'].includes(partition) && (['bench/rc4/mouse/scenario.mjs', 'bench/rc4/mouse/Fixture.cs', 'bench/rc4/mouse/guard.mjs'].includes(path) || /^bench\/rc4\/dispatch\/[a-zA-Z0-9_.-]+$/.test(path))) continue
     if (partition === '06' && (path === 'bench/harness/dsh-mcp.mjs' || /^bench\/rc4\/mouse\/[a-zA-Z0-9_.-]+$/.test(path))) continue
     assert.ok(new RegExp('^bench/rc4/(keyboard|host)/[a-zA-Z0-9_.-]+$').test(path) ||
       new RegExp('^upstream/computer-use/cua-windows/native/(entry|tests)/[a-zA-Z0-9_.-]+[.]cs$').test(path),
