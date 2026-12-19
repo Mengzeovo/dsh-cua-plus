@@ -24,3 +24,27 @@ node bench/rc4/keyboard/replay.mjs "<Evidence 单轮绝对目录>"
 - `dispatch-business` 不替换投递。靶子记录并吃掉普通回车，不执行默认按钮；要求成对收件、返回成功且计数仍为 0，再正常调用按钮并读回 1。配对和跨连接入口沿用[原鼠标场景](../mouse/README.md)与[接收者判据](../keyboard/recipient.md)。
 
 离线回放核对原始记录及图像字节，历史红灯仍非零退出。人工核对本次全部图像：随机标题一致，定向场景初始与观察时为双面板，最终按销毁进度减少；业务对照前后计数 0 → 1。检查 `hostCleaned`、`cleanup.cleaned`、空 `remaining`、原安装摘要未变及所有原件可读。忙、锁定、身份不明、异常残留、清理或回执缺失立即停测并报告，不代跑、不批量清理。
+
+## 08 · 组合操作、部分派发与必要释放（P2）
+
+遵守上文全部授权、只读共享和来宾隔离约束；仅从干净的 `rc4/t08` 检出、包含集成尖端时运行。本单只使用主工作树 `.scratch/rc4-sync/evidence/08/<id>` 中转和留证。命令各自带独立 Doctor、离线锁定构建、隔离配置、真实身份核验和退出清理。**每次只跑一条**；逐轮重读 `doctor.json`、`build.log`、`guest.json`、`report.json` 和全部 PNG，按上文复核清理与原安装再继续。无独占分配禁止运行，忙、锁定、未知状态、身份或清理异常立即停止。
+
+```powershell
+node --test bench/rc4/host/*.test.mjs bench/rc4/keyboard/*.test.mjs bench/rc4/abba/*.test.mjs
+node bench/rc4/host/verify.mjs partial-key       # 最小 Shift+F9 反例，P1 边界拒绝 F9 down
+node bench/rc4/host/verify.mjs partial-fixed     # P2 固定 07 生产源码 1aba533f，预期非零
+node bench/rc4/host/verify.mjs partial-candidate # 同一 P2 矩阵与当前 HEAD
+node bench/rc4/host/verify.mjs partial-single    # 原 P1 完整矩阵与当前 HEAD
+node bench/rc4/host/verify.mjs partial-normal    # 以下均无探针，业务成功与忽略反例
+node bench/rc4/host/verify.mjs partial-pairs     # K1–K3
+node bench/rc4/host/verify.mjs partial-recipient # K4
+node bench/rc4/host/verify.mjs partial-buttons   # M1
+node bench/rc4/host/verify.mjs partial-mixed     # K3/M1，含独立连接取消、重置和断开
+node bench/rc4/keyboard/replay.mjs "<本轮 Evidence 绝对目录>"
+```
+
+- `partial-key` 必须只在 origin 收到成对的 Shift，真实靶子在松开时以 `GetKeyState` 核对被拒的 F9 也没有置位；对比脚本错误、原生入队、独立消息和观察者的实际活动队列。
+- `partial-fixed` 和 `partial-candidate` 复用原生投递边界，受控导出只把 `PartialBoundary.cs` 编入临时构建。序号按原生方法独立计数；`!` 只拒绝这一笔，`~` 在实际入队后取消本次操作关联的真实令牌，模拟时序而非模型或用户发起的取消。其余消息均走原 `PostMessageW`。字符拒投时 Win32 错误号不作证据，核对真正的 `INPUT_BLOCKED` 及既有原生字符检查。活动断言仍为原生 `Take`，不是模型界面提示。
+- 同一观察者逐步截图；按 `guest.mouse.steps[].before/end` 对照 `events` 和 `trace`，检查目标、异常码、部分效果提示、持有、次数、掩码及最后已受理位置。首条拒绝没有活动；单步移动返回 false，其余首拒由原有输入受阻错误明确零入队。部分成功不得重放整套操作。普通松开被拒只再作一次必要清理，清理也失败仍要尝试其余欠账，失效目标不可转投。拒投和取消须分别可辨。
+- `partial-normal` 的随机标题前后一致。观察靶子独立按 Shift+F9、WM_CHAR 序列、完整左击和 20 步拖动更新计数。按普通回车时窗口吃掉真实消息，提交数仍为 0；随后只调用一次按钮，回读提交数 1，效果行 `Chords 1 Text [abc] Clicks 1 Drags 1`。双面板控件不移动系统指针。P1 和 K/M 沿用原图及原判据。
+- 固定版和当前版分列后端修订、驱动修订、源摘要、探针及双端载荷。正式未插桩证据使用同一干净 HEAD；跨提交程序集含修订元数据，不混算 EXE 摘要。历史回放不代替本轮现场。

@@ -192,10 +192,10 @@ internal static class Input
                 await observation.Invoke(() => watch = new RecipientWatch(observation, window, recipient), cancellation);
                 return await context.Sta.Invoke(_ =>
                 {
-                    if (SendWindowKeyEvents(window, [(stroke, true)], cancellation, recipient, watch) == 0) return false;
+                    if (SendWindowKeyEvents(window, [(stroke, true)], cancellation, recipient, watch!) == 0) return false;
                     retained = ledger.RecordWindowEvent(connection, new(handle, window.Id, recipient, window), (ushort)key.Key,
                         HoldKeyName(name), true, true,
-                        token => SendWindowKeyEvents(window, [(stroke, false)], token, recipient, watch) != 0,
+                        token => SendWindowKeyEvents(window, [(stroke, false)], token, recipient, watch!) != 0,
                         stillPressed =>
                         {
                             watch!.Dispose();
@@ -228,7 +228,12 @@ internal static class Input
                 throw new NativeFailure("INPUT_BUSY", "This key or button is already held; release it before a complete action uses it");
         var events = keys.Select(item => (item, Down: true))
             .Concat(keys.Reverse().Select(item => (item, Down: false))).ToArray();
-        return () => SendWindowKeyEvents(window, events, context.Cancellation, dispatch: context.Dispatch);
+        return () =>
+        {
+            var recipient = WindowInputRecipient(window, context);
+            using var watch = context.Watch(window, recipient);
+            SendWindowKeyEvents(window, events, context.Cancellation, recipient, watch, context.Dispatch);
+        };
     }
 
     private static T WithWindowInputThread<T>(WindowState window, CancellationToken cancellation, Func<uint, nint, T> action, nint savedRecipient = 0)
@@ -264,9 +269,9 @@ internal static class Input
 
     // For a single event, return the control that accepted the post, or zero if nothing was queued.
     private static nint SendWindowKeyEvents(WindowState window, (WindowStroke Stroke, bool Down)[] events,
-        CancellationToken cancellation, nint savedRecipient = 0, RecipientWatch? watch = null, WindowDispatch? dispatch = null)
+        CancellationToken cancellation, nint savedRecipient, RecipientWatch watch, WindowDispatch? dispatch = null)
     {
-        if (savedRecipient != 0 && watch?.Current() != true) throw RecipientWatch.Changed();
+        if (!watch.Current()) throw RecipientWatch.Changed();
         return WithWindowInputThread(window, cancellation, (_, recipient) =>
         {
             var state = new byte[256];
@@ -276,8 +281,6 @@ internal static class Input
             var next = new byte[state.Length];
             bool Post(WindowStroke key, bool down, bool cleanup = false)
             {
-                bool Current() => watch?.Current() ?? (window.IsCurrent && Win32.IsWindow(recipient)
-                    && InputFocus.BelongsToWindow(window.Handle, recipient, Win32.IsChild));
                 // Win32 has only one state byte per VK, even when both Enter identities are down.
                 // Win32 requires setting the attached state before posting. Commit it only on success;
                 // otherwise a later cleanup up can expose a key whose down was refused.
@@ -289,12 +292,12 @@ internal static class Input
                 var message = down ? 0x0100u : 0x0101u;
 
                 if (!cleanup) cancellation.ThrowIfCancellationRequested();
-                if (!Current()) throw RecipientWatch.Changed();
+                if (!watch.Current()) throw RecipientWatch.Changed();
                 Win32.SetKeyboardState(next);
                 if (!Win32.PostMessage(recipient, message, (nuint)(int)key.Key, unchecked((nint)(int)parameter)))
                 {
                     Win32.SetKeyboardState(state);
-                    if (!Current()) throw RecipientWatch.Changed();
+                    if (!watch.Current()) throw RecipientWatch.Changed();
                     return false;
                 }
                 (state, next) = (next, state);
@@ -383,21 +386,21 @@ internal static class Input
         window.RequireCurrent(app, context);
         return async () =>
         {
-            nint recipient = 0;
-            for (var index = 0; index < text.Length; index++)
+            if (text.Length == 0) return;
+            var recipient = await context.Sta.Invoke(_ => WindowInputRecipient(window, context), context.Cancellation);
+            using var watch = context.Watch(window, recipient);
+            foreach (var character in text)
             {
-                var character = text[index];
-                if (recipient == 0)
-                    recipient = await context.Sta.Invoke(_ => WindowInputRecipient(window, context), context.Cancellation);
                 context.Check();
+                if (!watch.Current()) throw RecipientWatch.Changed();
                 if (!Win32.PostMessage(recipient, 0x0102u, (nuint)(ushort)character, (nint)1))
                 {
                     var error = Marshal.GetLastWin32Error();
-                    InputFocus.RequirePosted(false, () => window.IsCurrent && Win32.IsWindow(recipient)
-                        && (recipient == window.Handle || Win32.IsChild(window.Handle, recipient)), error);
+                    InputFocus.RequirePosted(false, watch.Current, error);
                 }
                 context.Dispatch.Posted = true;
                 posted();
+                context.Check();
                 if (context.Config.TextEventIntervalMs > 0)
                     await Task.Delay(TimeSpan.FromMilliseconds(context.Config.TextEventIntervalMs * 2), context.Cancellation);
             }
@@ -668,18 +671,16 @@ internal static class Input
         var doubles = count > 1 && (Win32.GetClassLongPtr(recipient, Win32.GCL_STYLE) & Win32.CS_DBLCLKS) != 0;
         return () =>
         {
+            using var temporary = capture == null ? context.Watch(window, recipient) : null;
+            var watch = capture?.Watch ?? temporary!;
             var last = from;
             var owed = false;
             var dispatch = context.Dispatch;
             void Post(uint message, uint mask, Win32.Point screen, int delay, Action? down = null)
             {
-                if (!window.IsCurrent || capture?.Watch.Current() == false) throw RecipientWatch.Changed();
-                if (!PostWindowMouse(window, recipient, message, mask, screen, delay, context, down, capture?.Watch))
-                {
-                    if (!window.IsCurrent || !Win32.IsWindow(recipient) || !InputFocus.BelongsToWindow(window.Handle, recipient, Win32.IsChild))
-                        throw RecipientWatch.Changed();
+                if (!watch.Current()) throw RecipientWatch.Changed();
+                if (!PostWindowMouse(window, recipient, message, mask, screen, delay, context, down, watch))
                     throw new NativeFailure("INPUT_BLOCKED", "Windows refused a pointer message.");
-                }
                 dispatch.Posted = true;
             }
             void Move(Win32.Point point, int delay)
@@ -714,8 +715,8 @@ internal static class Input
                 // Exactly one cleanup attempt at the last accepted point. Never repeat a down or a move.
                 try
                 {
-                    if (owed && (!window.IsCurrent || capture?.Watch.Current() == false ||
-                        !PostWindowMouse(window, recipient, messages.Up, buttons, last, 0, null, watch: capture?.Watch)))
+                    if (owed && (!watch.Current() ||
+                        !PostWindowMouse(window, recipient, messages.Up, buttons, last, 0, null, watch: watch)))
                         dispatch.CleanupFailed = true;
                 }
                 catch (NativeFailure) { dispatch.CleanupFailed = true; }

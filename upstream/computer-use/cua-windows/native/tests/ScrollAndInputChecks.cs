@@ -319,6 +319,8 @@ internal static class ScrollAndInputChecks
                 {
                     check(error.Code == code && error.Message.Contains("partial") == posted,
                         "Preserve the cause and flag only actual partial delivery: " + code);
+                    if (code == "INPUT_BLOCKED") check(error.Message.Contains("No window messages") == !posted,
+                        "A refused first post explicitly reports zero delivery, never after a partial dispatch");
                     if (code != "NATIVE_CANCELLED") check(error.Message.Contains("original"), "Preserve diagnostics");
                 }
             }

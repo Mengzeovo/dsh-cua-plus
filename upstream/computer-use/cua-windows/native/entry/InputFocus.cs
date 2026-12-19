@@ -37,6 +37,10 @@ internal sealed class WindowDispatch
     internal async Task Run(Func<Task> perform)
     {
         try { await perform(); }
+        catch (NativeFailure error) when (!Posted && error.Code == "INPUT_BLOCKED")
+        {
+            throw new NativeFailure(error.Code, "No window messages were queued. " + error.Message);
+        }
         catch (NativeFailure error) when (Posted) { throw Partial(error.Code, error.Message); }
         catch (OperationCanceledException) when (Posted) { throw Partial("NATIVE_CANCELLED", "Native operation cancelled."); }
     }

@@ -3,7 +3,7 @@ import test from 'node:test'
 import { scenario } from './scenarios.mjs'
 import { buildRevision } from './plus.mjs'
 
-test('后端导出只接受 V、01 或内部显式选用的干净当前检出，不接受外来修订', () => {
+test('后端导出只接受 V、01、07 或内部显式选用的干净当前检出，不接受外来修订', () => {
   const driver = 'e'.repeat(40)
   for (const name of ['abba-V-native', 'abba-B-native', 'plus-keyboard']) {
     const source = scenario(name).backendRevision

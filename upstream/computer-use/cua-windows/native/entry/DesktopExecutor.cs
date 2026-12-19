@@ -87,7 +87,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             return activity.Take(state.Connection, key is null ? null : Guid.ParseExact(key, "D"))
                 .Select(row => new { appHandle = row.AppHandle, windowId = row.WindowId, source = row.Source }).ToArray();
         }
-        var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs);
+        var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs, inputThread);
         // A screenshot holds the queue only while it resolves its window; the capture runs beside other operations.
         // It has no position, so it never waits for the client and has no turn to give up.
         if (request.Method == "screenshot")

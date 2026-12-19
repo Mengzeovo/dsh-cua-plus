@@ -5,7 +5,6 @@ import { appendFileSync, lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { run, sha } from './runtime.mjs'
 import { revisions } from '../abba/plan.mjs'
-
 import { previousDispatch } from './scenarios.mjs'
 
 export const backendRevision = revisions.B

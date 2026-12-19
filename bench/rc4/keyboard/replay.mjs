@@ -154,7 +154,7 @@ for (const name of frames) {
   assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   assert.ok(image.readUInt32BE(16) && image.readUInt32BE(20))
 }
-const verdict = mode.matrix ? matrix.evaluate(record, r.feature)
+const verdict = mode.matrix ? matrix.evaluate(record, r.feature, r.build)
   : mode.partial ? partial.evaluate(record, r.feature, r.build)
   : mode.probe || mode.business ? probe.evaluate(record, r.feature, r.build) : mode.mixed ? evaluateMixed(record) : mode.mouse ? mouse.evaluate(record, r.feature)
   : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)

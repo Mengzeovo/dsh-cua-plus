@@ -34,7 +34,8 @@ internal static class Boundary
             ("pressKey" or "typeText" or "click" or "drag", 1) => n == 1,
             ("pressKey" or "typeText" or "click" or "drag", 2) => n == 2,
             ("pressKey" or "click", 3) => n == 3,
-            ("pressKey" or "click", 4) => n == 3 || n == 4 && message is 0x101 or 0x202 && flags != 16,
+            ("pressKey", 4) => message == 0x101 && flags == 120, // refuse F9 up, never Shift up
+            ("click", 4) => message == 0x202,
             ("mouseMove", 2) => true,
             ("click", 6) => n == 4,
             ("click", 7) => n == 2,
