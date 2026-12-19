@@ -20,7 +20,7 @@ const plan = [
   ['watchGone'], ['right:up', 'Retiring Retired', 'f8', 'WINDOW_CHANGED'],
   ['f8:up', '', '', 'WINDOW_CHANGED'], ['outside', 'outside:move:0', '', true, true],
   ['error'], ['inspect'],
-  ['middle:down', 'outside:middle:down:16', 'middle'], ['middle:up', 'outside:middle:up:0'],
+  ['outside', 'outside:move:0'], ['middle:down', 'outside:middle:down:16', 'middle'], ['middle:up', 'outside:middle:up:0'],
   ['error'], ['inspect'],
 ]
 const business = [['enter:down', 'origin:enter:down', 'enter'], ['enter:up', 'origin:enter:up'],
@@ -233,6 +233,12 @@ export function evaluate(p, feature, build) {
         } else verdict.expired &&= posts.length === 0
       } else {
         verdict.receipts &&= call.result?.dispatched === result
+        // A stale capture can block the first move after expiry. This is a product failure,
+        // not corrupt evidence: still check the following cleanup and fresh hit-test.
+        if (!posts.length && op === 'outside' && call.error === 'WINDOW_CHANGED') {
+          verdict.expired = false
+          continue
+        }
         assert.equal(posts.length, 1)
         const post = posts[0]
         assert.equal(post.refused, !result)
