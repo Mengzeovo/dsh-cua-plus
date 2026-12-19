@@ -11,15 +11,18 @@ export function scenario(feature) {
   if (feature === 'enter-keyboard') return { ...candidate, partition: '05' }
   if (feature === 'enter-pairs') return { ...candidate, partition: '05', pairs: true }
   if (feature === 'enter-recipient') return { ...candidate, partition: '05', recipient: true }
+  const mouse = { ...candidate, partition: '06' }
+  if (feature === 'mouse-capture') return { ...mouse, mouse: true }
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }
 }
 
 // New tasks must explicitly register their own branch and evidence partition after review.
 export function requireKeyboardCandidate(branch, changed, partition = '04') {
-  assert.ok(partition === '04' || partition === '05')
+  assert.ok(['04', '05', '06'].includes(partition))
   assert.equal(branch, 'rc4/t' + partition)
   for (const path of changed) {
+    if (partition === '06' && (path === 'bench/harness/dsh-mcp.mjs' || /^bench\/rc4\/mouse\/[a-zA-Z0-9_.-]+$/.test(path))) continue
     assert.ok(new RegExp('^bench/rc4/(keyboard|host)/[a-zA-Z0-9_.-]+$').test(path) ||
       new RegExp('^upstream/computer-use/cua-windows/native/(entry|tests)/[a-zA-Z0-9_.-]+[.]cs$').test(path),
     `unexpected candidate change: ${path}`)

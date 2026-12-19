@@ -118,7 +118,8 @@ async function verify() {
     assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
   }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
-  const scene = mode.recipient ? (await import('../keyboard/recipient.mjs')).runRecipient
+  const scene = mode.mouse ? (await import('../mouse/scenario.mjs')).run
+    : mode.recipient ? (await import('../keyboard/recipient.mjs')).runRecipient
     : keyboard ? (await import('../keyboard/scenario.mjs')).run : (await import('./native.mjs')).smoke
   const cua = await connectCua({ allowApps: [/dsh-cua-fixture/i] })
   try {
@@ -132,6 +133,7 @@ async function verify() {
       receipt.samples.push(p)
       const server = checkProvider(p, expectedPath, expectedPatch)
       if (plus) {
+        if (mode.mouse) assert.ok(p.methods.includes('toggleMouse') && p.methods.includes('mouseMove'))
         if (keyboard) assert.ok(p.methods.includes('sendKeyEvent') && p.methods.includes('click'))
         assert.equal(sha(expectedPath), receipt.build.exe)
         assert.equal(sha(expectedPatch), receipt.build.patch)

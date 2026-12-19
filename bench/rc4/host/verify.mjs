@@ -14,8 +14,8 @@ assert.equal(process.argv.length, 3, 'expected one lab scenario')
 const mode = scenario(feature)
 const { keyboard, partition } = mode
 const plus = mode.plus ? await import('./plus.mjs') : null
-const checks = mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : null
-const imageNames = mode.recipient ? checks.imageNames : ['text1', 'text2', 'explicit', 'after']
+const checks = mode.mouse ? await import('../mouse/guard.mjs') : mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : null
+const imageNames = mode.mouse || mode.recipient ? checks.imageNames : ['text1', 'text2', 'explicit', 'after']
 const pairs = mode.pairs ? await import('../keyboard/pairs.mjs') : null
 if (pairs) imageNames.push(...pairs.pairImages)
 const repo = resolve(import.meta.dirname, '../../..')
@@ -76,7 +76,8 @@ function pack() {
   const testFiles = mode.recipient ? ['RecipientFixture.cs', 'recipient.mjs', 'recipient-guard.mjs', 'guard.mjs']
     : ['Fixture.cs', 'scenario.mjs', 'guard.mjs']
   if (pairs) testFiles.push('pairs.mjs')
-  const scene = keyboard ? testFiles.map(n => 'bench/rc4/keyboard/' + n)
+  const scene = mode.mouse ? ['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/mouse/' + n)
+    : keyboard ? testFiles.map(n => 'bench/rc4/keyboard/' + n)
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
   const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
     'bench/rc4/abba/plan.mjs', ...['guest', 'runtime', 'guard', 'scenarios'].map(x => `bench/rc4/host/${x}.mjs`)]
@@ -187,7 +188,7 @@ function runGuest() {
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
       assert.ok(bytes.readUInt32BE(16) && bytes.readUInt32BE(20))
     }
-    report.verdict = mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
+    report.verdict = mode.mouse ? checks.evaluate(g.keyboard) : mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
     assert.deepEqual(report.verdict, (mode.recipient ? g.recipient : g.keyboard).verdict)
     assert.ok(Object.values(report.verdict).every(Boolean), `keyboard regression: ${json(report.verdict)}`)
     assert.equal(g.ok, true)

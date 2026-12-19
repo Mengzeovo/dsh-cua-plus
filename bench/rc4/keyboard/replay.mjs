@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { basename, join, resolve, win32 } from 'node:path'
 import { checkDoctor, checkProvider, version } from '../host/guard.mjs'
 import { backendRevision, plusExe, plusPatch, payload, linkTools } from '../host/plus.mjs'
+import * as mouse from '../mouse/guard.mjs'
 import { evaluate, keys } from './guard.mjs'
 import { evaluatePairs, pairImages, pairSamples } from './pairs.mjs'
 import { evaluateRecipient, imageNames } from './recipient-guard.mjs'
@@ -93,7 +94,7 @@ if (mode.recipient) {
   }
   samples.push(false, false) // before closing the target and after closure
 }
-assert.equal(g.samples.length, mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
+assert.equal(g.samples.length, mode.mouse ? mouse.sampleCount(record) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
 for (const [i, p] of g.samples.entries()) {
   assert.deepEqual(checkProvider(p, expected, expectedPatch), g.provider.server)
   assert.ok(p.hosts.every(h => h.path === g.launch.dshExe && (!h.patch || h.patchMatched)))
@@ -106,14 +107,14 @@ for (const [i, p] of g.samples.entries()) {
   const withFixture = i >= (mode.recipient ? 2 : 1) && i !== g.samples.length - 1
   assert.deepEqual(p.fixtures, withFixture ? [{ ProcessId: record.pid, ExecutablePath: fixture }] : [])
 }
-const frames = mode.recipient ? imageNames : ['text1', 'text2', 'explicit', 'after', ...(mode.pairs ? pairImages : [])]
+const frames = mode.mouse ? mouse.imageNames : mode.recipient ? imageNames : ['text1', 'text2', 'explicit', 'after', ...(mode.pairs ? pairImages : [])]
 for (const name of frames) {
   const image = readFileSync(join(dir, `${name}.png`))
   assert.deepEqual(image, Buffer.from(images[name], 'base64'))
   assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   assert.ok(image.readUInt32BE(16) && image.readUInt32BE(20))
 }
-const verdict = mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
+const verdict = mode.mouse ? mouse.evaluate(record) : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
 assert.deepEqual(verdict, r.verdict)
 assert.deepEqual(verdict, record.verdict)
 const ok = Object.values(verdict).every(Boolean)

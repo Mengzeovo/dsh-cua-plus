@@ -43,6 +43,16 @@ test('05 仅限独立任务分支，不与 03 固定样本或 04 候选交叉使
   assert.throws(() => requireKeyboardCandidate('rc4/t05', [...files, 'dev/cua-mcp.patch.yml'], '05'))
 })
 
+test('06 固定场景仅从本单干净检出构建，不放宽其他任务范围', () => {
+  const mode = scenario('mouse-capture')
+  assert.deepEqual(mode, { partition: '06', keyboard: true, plus: true, backendRevision: 'clean-head', mouse: true })
+  const files = ['bench/rc4/mouse/scenario.mjs']
+  requireKeyboardCandidate('rc4/t06', files, '06')
+  assert.throws(() => requireKeyboardCandidate('rc4/t05', files, '05'))
+  assert.throws(() => requireKeyboardCandidate('rc4/t06', [...files, 'dev/cua-mcp.patch.yml'], '06'))
+  assert.throws(() => scenario('mouse-capture HEAD'))
+})
+
 test('任务 04 的候选必须来自已审查工作树及允许的差异', () => {
   const candidate = { partition: '04', keyboard: true, plus: true, backendRevision: 'clean-head' }
   assert.deepEqual(scenario('candidate-keyboard'), candidate)
