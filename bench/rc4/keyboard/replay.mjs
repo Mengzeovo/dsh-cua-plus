@@ -50,6 +50,28 @@ if (mode.backendRevision === 'clean-head' || mode.probe) {
   assert.equal(r.build.backendRevision, mode.backendRevision === 'clean-head' ? r.revision : backendRevision)
 } else assert.equal(r.build.backendRevision, backendRevision)
 assert.equal(r.build.driverRevision, r.revision)
+if (mode.partition === '07') {
+  const log = readFileSync(join(dir, 'build.log'), 'utf8')
+  assert.ok(log.startsWith(`backend=${r.build.backendRevision} driver=${r.revision} `))
+  assert.ok(log.includes('RestoreLockedMode=true RestoreSources=local-cache'))
+  assert.equal(log.match(/^exit=0$/gm)?.length, 2)
+  const probes = log.split(/\r?\n/).filter(line => line.startsWith('TEST ONLY: '))
+  if (!mode.probe) {
+    assert.equal(r.build.probe, undefined)
+    assert.deepEqual(probes, [])
+  } else {
+    const entry = 'upstream/computer-use/cua-windows/native/entry/'
+    const adapter = 'bench/rc4/dispatch/Boundary.cs'
+    const measured = r.build.probe
+    assert.deepEqual(probes, ['TEST ONLY: ' + JSON.stringify(measured)])
+    assert.deepEqual(Object.keys(measured), [adapter, entry + 'Input.cs', entry + 'NativeServer.cs', entry + 'Boundary.cs'])
+    assert.equal(measured[adapter], measured[entry + 'Boundary.cs'])
+    for (const [name, hash] of Object.entries(measured)) {
+      assert.match(hash, /^[a-f0-9]{64}$/)
+      assert.notEqual(hash, r.build.inputs[name])
+    }
+  }
+}
 assert.deepEqual(Object.keys(r.build.files).sort(), [...payload].sort())
 for (const [name, digest] of Object.entries({ [plusExe]: r.build.exe, 'lib/windows.js': r.build.js, [plusPatch]: r.build.patch })) {
   assert.match(digest, /^[a-f0-9]{64}$/)

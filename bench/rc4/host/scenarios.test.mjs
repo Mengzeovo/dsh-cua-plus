@@ -78,3 +78,27 @@ test('06 永久回归锁定同一干净版，仅附带本单协议客户端和�
   }
   assert.throws(() => scenario('mouse-pairs --patch alt'))
 })
+
+test('07 固定与候选拒投仅在隔离检出，真实业务和配对不得注入', () => {
+  const fixed = scenario('dispatch-fixed')
+  assert.deepEqual(fixed, { partition: '07', keyboard: true, mouse: true, plus: true, probe: true,
+    backendRevision: '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9' })
+  assert.deepEqual(scenario('dispatch-candidate'), { ...fixed, backendRevision: 'clean-head' })
+  for (const name of ['business', 'buttons', 'mixed', 'pairs', 'recipient']) {
+    const mode = scenario('dispatch-' + name)
+    assert.equal(mode.partition, '07')
+    assert.equal(mode.backendRevision, 'clean-head')
+    assert.equal(mode.probe, undefined)
+  }
+  const files = ['bench/rc4/dispatch/Boundary.cs', 'bench/rc4/mouse/scenario.mjs']
+  requireKeyboardCandidate('rc4/t07', files, '07')
+  for (const name of ['dispatch-fixed HEAD', 'dispatch-candidate --patch', 'dispatch-script', 'dispatch-05']) {
+    assert.throws(() => scenario(name))
+  }
+  for (const branch of ['rc4/t06', 'rc4/t07-extra', 'main']) {
+    assert.throws(() => requireKeyboardCandidate(branch, files, '07'))
+  }
+  for (const path of ['bench/harness/dsh-mcp.mjs','dev/cua-mcp.patch.yml','bench/rc4/dispatch/../host/evil.mjs']) {
+    assert.throws(() => requireKeyboardCandidate('rc4/t07', [...files, path], '07'))
+  }
+})

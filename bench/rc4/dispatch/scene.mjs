@@ -105,7 +105,7 @@ function evaluateMinimal(p) {
   assert.equal(down.recipient, origin.hwnd)
   assert.deepEqual([down.message, down.flags, down.refused, down.posted], [256, 120, true, false])
   assert.equal(next.posted, true)
-  assert.deepEqual(messages.slice(0, 2).map(e => e.value), ['f8:down', 'f8:up'])
+  assert.deepEqual(messages.map(e => [e.hwnd, e.value]), [[origin.hwnd, 'f8:down'], [origin.hwnd, 'f8:up']])
   return { dispatched: first(p.steps[0].raw).dispatched === false && denied.result.dispatched === false,
     holds: !p.steps[0].raw.includes('still held'), quiet: denied.notices.length === 0,
     trigger: accepted.notices.length === 1 && accepted.notices[0].source === 'agent' }
@@ -130,12 +130,22 @@ export function evaluate(p, feature, build) {
   assert.deepEqual([a.field,b.field,shown.hwnd], ['origin','outside',id])
   assert.notEqual(a.hwnd, b.hwnd)
   assert.ok(p.tree.includes(p.title) && p.tree.includes('Submitted 0'))
+  const owner = plain ? undefined : p.steps.find(s => s.op === 'inspect').raw.split('\n')[0]
+  if (owner) {
+    assert.ok(p.steps.filter(s => s.op === 'inspect').every(s => s.raw.split('\n')[0] === owner))
+    for (const { raw } of p.steps) for (const m of raw.matchAll(/appHandle "([^"]+)"/g)) assert.equal(m[1], owner)
+  }
   const receiver = { origin: a, outside: b }
   for (const [i, e] of p.events.entries()) {
     assert.equal(e.seq, i + 1)
     assert.equal(e.window, id)
     assert.equal(e.pointer, a.pointer)
     if (receiver[e.field]) assert.equal(e.hwnd, receiver[e.field].hwnd)
+    if (e.via === 'Retired') assert.equal(e.hwnd, id)
+    if (e.via === 'Click') {
+      assert.deepEqual([e.field, e.value], ['submit', '1'])
+      assert.ok(p.tree.includes(`[42/${e.hwnd}] Button `))
+    }
   }
   assert.deepEqual(p.steps.map(s => s.op), script.map(row => row[0]))
   assert.equal(p.steps[0].before, 3)
@@ -209,7 +219,10 @@ export function evaluate(p, feature, build) {
       assert.equal(post.refused, !post.posted)
     }
     if (op === 'error') {
-      const releases = calls.flatMap(c => c.result.map(r => r.key ?? r.button))
+      const releases = calls.flatMap(c => c.result.map(r => {
+        assert.deepEqual([r.appHandle, r.windowId, r.mode], [owner, id, 'window'])
+        return r.key ?? r.button
+      }))
       const expectedUps = expected ? [expected.split(':')[1]] : []
       verdict.cleanup &&= calls.every(c => c.method === 'releaseHeldInputs') && equal(releases, expectedUps)
       const attempts = expectedUps[0] === 'left' ? [[514,b.hwnd,true]] : expectedUps.length ? [[257,a.hwnd,true]] : []
@@ -219,7 +232,7 @@ export function evaluate(p, feature, build) {
     else if (op === 'double') {
       assert.equal(posts.length, 2)
       assert.ok(posts.every(e => e.doubles && e.recipient === a.hwnd))
-      assert.ok(posts[1].tick - posts[0].tick < posts[0].interval, 'outside double click interval')
+      assert.ok(posts[1].tick >= posts[0].tick && posts[1].tick - posts[0].tick < posts[0].interval, 'outside double click interval')
       verdict.double &&= equal(posts.map(e => [e.message,e.posted]), [[519,false],[519,true]]) &&
         equal(calls.map(e => e.result.dispatched), [false,true])
     } else {
