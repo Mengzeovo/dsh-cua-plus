@@ -10,7 +10,9 @@ export async function run({ cua, receipt, recheck, withPeer }) {
   assert.equal(process.env.COMPUTERNAME, 'DSH-CUA-WIN11')
   mkdirSync(join(root, 'fixtures/win'), { recursive: true })
   copyFileSync(join(import.meta.dirname, 'Fixture.cs'), join(root, 'fixtures/win/Fixture.cs'), constants.COPYFILE_EXCL)
-  const fixture = await startNativeFixture({ mode: receipt.feature === 'mouse-mixed' ? 'mixed' : 'mouse' })
+  const dispatch = ['dispatch-fixed', 'dispatch-candidate', 'dispatch-business'].includes(receipt.feature)
+  const mixed = ['mouse-mixed', 'dispatch-mixed'].includes(receipt.feature)
+  const fixture = await startNativeFixture({ mode: dispatch ? 'dispatch' : mixed ? 'mixed' : 'mouse' })
   const { pid, title, events } = fixture
   const p = receipt.mouse = { pid, title, events, steps: [] }
   const images = receipt.images = {}
@@ -35,15 +37,15 @@ export async function run({ cua, receipt, recheck, withPeer }) {
     p.tree = (await call('fx.tree = await fx.win.getAccessibilityTree(); inspect(fx.tree)', 'Locate both test pads')).text
     assert.ok(p.tree.includes(title) && ['origin', 'outside'].every(id => p.tree.includes(`automationId="${id}"`)))
     p.initial = await shot('before')
-    if (receipt.feature === 'dispatch-fixed' || receipt.feature === 'dispatch-candidate') {
+    if (dispatch) {
       const probe = await import('../dispatch/scene.mjs')
       await probe.run({ cua, fixture, recheck, withPeer, p, app, receipt })
       p.final = await shot('after')
       await recheck(pid)
-      p.verdict = probe.evaluate(p)
+      p.verdict = probe.evaluate(p, receipt.feature)
       return
     }
-    if (receipt.feature === 'mouse-mixed') {
+    if (mixed) {
       const { runMixed, evaluateMixed } = await import('./mixed.mjs')
       await runMixed({ cua, fixture, recheck, withPeer, p, app })
       p.final = await shot('after')

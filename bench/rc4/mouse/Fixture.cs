@@ -11,11 +11,18 @@ sealed class Fixture : IMessageFilter
     sealed class Passive : Form { protected override bool ShowWithoutActivation { get { return true; } } }
     readonly Form sibling = new Passive();
     int sequence;
+    bool dispatch;
 
     sealed class Pad : Control
     {
-        public Pad(string name, int x)
+        protected override CreateParams CreateParams
         {
+            get { var p = base.CreateParams; if (useDoubles) p.ClassStyle |= 8; return p; } // CS_DBLCLKS
+        }
+        readonly bool useDoubles;
+        public Pad(string name, int x, bool doubleClicks = false)
+        {
+            useDoubles = doubleClicks;
             Name = AccessibleName = name;
             SetBounds(x, 20, 160, 92);
             AccessibleRole = AccessibleRole.Pane;
@@ -57,19 +64,40 @@ sealed class Fixture : IMessageFilter
             string value = n < 0 ? "move" : new[] { "left", "right", "middle" }[n / 3] +
                 new[] { ":down", ":up", ":double" }[n % 3];
             Emit("Mouse", value, c, (int)m.WParam, (short)m.LParam.ToInt64(), (short)(m.LParam.ToInt64() >> 16));
+            if (dispatch && c.Name == "origin" && value == "right:down")
+            {
+                // A live control retires itself independently, while a release is in flight.
+                var retire = new Timer { Interval = 5500 };
+                retire.Tick += delegate {
+                    retire.Dispose();
+                    Emit("Retiring", "origin", c);
+                    c.Dispose();
+                    Emit("Retired", "origin", main);
+                };
+                retire.Start();
+            }
             return c is Pad;
         }
         return false;
     }
 
-    Fixture(string title, bool mixed)
+    Fixture(string title, bool mixed, bool probe)
     {
         main.Text = title;
         main.StartPosition = FormStartPosition.Manual;
         main.SetBounds(50, 60, 585, 210);
-        var a = new Pad("origin", 20);
+        var a = new Pad("origin", 20, probe);
         var b = new Pad("outside", 235);
         main.Controls.AddRange(new Control[] { a, b });
+        dispatch = probe;
+        if (dispatch)
+        {
+            int submitted = 0;
+            var submit = new Button { Name = "submit", Text = "Submitted 0", Left = 420, Top = 30, Width = 125 };
+            submit.Click += delegate { submit.Text = "Submitted " + (++submitted); Emit("Click", submitted.ToString(), submit); };
+            main.Controls.Add(submit);
+            main.AcceptButton = submit; // The message filter deliberately consumes Enter before normal handling.
+        }
         if (mixed)
         {
             sibling.Text = "Peer " + title.Substring(title.Length - 6);
@@ -99,10 +127,10 @@ sealed class Fixture : IMessageFilter
 
     [STAThread] static void Main(string[] args)
     {
-        if (args.Length != 6 || (args[0] != "mouse" && args[0] != "mixed")) return;
+        if (args.Length != 6 || (args[0] != "mouse" && args[0] != "mixed" && args[0] != "dispatch")) return;
         SetProcessDPIAware();
         Application.EnableVisualStyles();
-        var f = new Fixture(args[1], args[0] == "mixed");
+        var f = new Fixture(args[1], args[0] == "mixed", args[0] == "dispatch");
         Application.AddMessageFilter(f);
         Application.Run(f.main);
     }
