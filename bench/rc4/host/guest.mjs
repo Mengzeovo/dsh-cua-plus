@@ -82,6 +82,7 @@ async function verify() {
     Object.assign(env, offlineEnv(home))
     for (const dir of [env.TEMP, env.LOCALAPPDATA, env.APPDATA, env.PNPM_HOME]) mkdirSync(dir)
     receipt.build = measurePlus(root, receipt.revision, manifest.build.inputs, mode.backendRevision)
+    if (mode.probe) receipt.build.probe = manifest.build.probe
     assert.deepEqual(receipt.build, manifest.build)
     expectedPath = join(root, 'plus', plusExe)
     expectedPatch = join(root, 'plus', plusPatch)
@@ -158,7 +159,7 @@ async function verify() {
       }
     }
     async function withPeer(pid, probe) {
-      assert.ok((mode.recipient || mode.mixed) && !receipt.peerHost && !peerCaps)
+      assert.ok((mode.recipient || mode.mixed || mode.probe) && !receipt.peerHost && !peerCaps)
       await recheck(pid)
       const peer = await connectCua({ allowApps: [/dsh-cua-fixture/i], home })
       try {

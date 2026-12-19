@@ -5,6 +5,7 @@ import { basename, join, resolve, win32 } from 'node:path'
 import { checkDoctor, checkProvider, version } from '../host/guard.mjs'
 import { backendRevision, plusExe, plusPatch, payload, linkTools } from '../host/plus.mjs'
 import { mixedSamples, evaluateMixed } from '../mouse/mixed.mjs'
+import * as probe from '../dispatch/scene.mjs'
 import * as mouse from '../mouse/guard.mjs'
 import { evaluate, keys } from './guard.mjs'
 import { evaluatePairs, pairImages, pairSamples } from './pairs.mjs'
@@ -43,10 +44,10 @@ assert.equal(g.linkConfig.offline, 'true')
 assert.equal(g.linkConfig.notifier, 'false')
 assert.equal(g.linkConfig.ignoreScripts, 'true')
 for (const key of ['cache', 'store']) assert.equal(win32.normalize(g.linkConfig[key]), win32.join(g.launch.home, key))
-if (mode.backendRevision === 'clean-head') {
+if (mode.backendRevision === 'clean-head' || mode.probe) {
   assert.match(r.integration, /^[a-f0-9]{40}$/)
   requireKeyboardCandidate(r.branch, r.changed, mode.partition)
-  assert.equal(r.build.backendRevision, r.revision)
+  assert.equal(r.build.backendRevision, mode.backendRevision === 'clean-head' ? r.revision : backendRevision)
 } else assert.equal(r.build.backendRevision, backendRevision)
 assert.equal(r.build.driverRevision, r.revision)
 assert.deepEqual(Object.keys(r.build.files).sort(), [...payload].sort())
@@ -78,7 +79,13 @@ const expected = win32.join(root, 'plus', plusExe)
 // Verify every before-operation sample; a second host is required only during the peer case.
 const profiles = [g.provider.host]
 const samples = []
-if (mode.mixed) {
+if (mode.probe) {
+  assert.deepEqual(g.peerGrants, ['accept'])
+  assert.notEqual(g.peerHost.pid, g.provider.host.pid)
+  assert.equal(g.peerHost.parent, g.provider.host.parent)
+  assert.ok(g.peerHost.patch && g.peerHost.patchMatched && g.peerHost.start)
+  samples.push(...probe.samples)
+} else if (mode.mixed) {
   assert.deepEqual(g.peerGrants, ['accept'])
   assert.equal(record.close.pid, g.peerHost.pid)
   assert.notEqual(g.peerHost.pid, g.provider.host.pid)
@@ -103,7 +110,7 @@ if (mode.mixed) {
   }
   samples.push(false, false) // before closing the target and after closure
 }
-assert.equal(g.samples.length, mode.mixed ? samples.length : mode.mouse ? mouse.sampleCount(r.feature) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
+assert.equal(g.samples.length, mode.mixed || mode.probe ? samples.length : mode.mouse ? mouse.sampleCount(r.feature) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
 for (const [i, p] of g.samples.entries()) {
   assert.deepEqual(checkProvider(p, expected, expectedPatch), g.provider.server)
   assert.ok(p.hosts.every(h => h.path === g.launch.dshExe && (!h.patch || h.patchMatched)))
@@ -116,14 +123,14 @@ for (const [i, p] of g.samples.entries()) {
   const withFixture = i >= (mode.recipient ? 2 : 1) && i !== g.samples.length - 1
   assert.deepEqual(p.fixtures, withFixture ? [{ ProcessId: record.pid, ExecutablePath: fixture }] : [])
 }
-const frames = mode.mouse ? mouse.imageNames : mode.recipient ? imageNames : ['text1', 'text2', 'explicit', 'after', ...(mode.pairs ? pairImages : [])]
+const frames = mode.probe ? probe.imageNames : mode.mouse ? mouse.imageNames : mode.recipient ? imageNames : ['text1', 'text2', 'explicit', 'after', ...(mode.pairs ? pairImages : [])]
 for (const name of frames) {
   const image = readFileSync(join(dir, `${name}.png`))
   assert.deepEqual(image, Buffer.from(images[name], 'base64'))
   assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   assert.ok(image.readUInt32BE(16) && image.readUInt32BE(20))
 }
-const verdict = mode.mixed ? evaluateMixed(record) : mode.mouse ? mouse.evaluate(record, r.feature)
+const verdict = mode.probe ? probe.evaluate(record) : mode.mixed ? evaluateMixed(record) : mode.mouse ? mouse.evaluate(record, r.feature)
   : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
 assert.deepEqual(verdict, r.verdict)
 assert.deepEqual(verdict, record.verdict)

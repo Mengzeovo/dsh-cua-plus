@@ -90,7 +90,7 @@ export function measurePlus(root, driverRevision, inputs, source = revisions.B) 
   return { backendRevision, driverRevision, inputs, files, exe: files[plusExe], js: files['lib/windows.js'], patch: files[plusPatch] }
 }
 
-export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B }) {
+export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B, probe }) {
   const backendRevision = buildRevision(source, driverRevision)
   assert.equal(run('git', ['rev-parse', 'HEAD'], { cwd: repo }), driverRevision)
   assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }), '', 'unclean driver checkout')
@@ -102,6 +102,14 @@ export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B
   const names = readdirSync(cwd, { recursive: true }).filter(n => !lstatSync(join(cwd, n)).isDirectory())
     .map(name => name.replaceAll('\\', '/')).sort()
   const inputs = fingerprints(cwd, names)
+  let measurement
+  if (probe) {
+    run('git', ['archive', '--format=tar', '--output=' + join(dir, 'probe.tar'), driverRevision, '--', probe.adapter], { cwd: repo })
+    run('tar.exe', ['-xf', join(dir, 'probe.tar'), '-C', cwd])
+    probe.instrument(cwd)
+    measurement = [probe.adapter, ...['Input.cs', 'NativeServer.cs', 'Boundary.cs'].map(name => probe.entry + name)]
+  }
+  const compiled = measurement ? fingerprints(cwd, measurement) : null
   const env = { ...process.env, RestoreLockedMode: 'true', DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'),
     npm_config_logs_max: '0', npm_config_update_notifier: 'false' }
@@ -115,6 +123,12 @@ export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B
   appendFileSync(log, `backend=${backendRevision} driver=${driverRevision} node=${process.version} RestoreLockedMode=true RestoreSources=local-cache\n`)
   build('cmd.exe', ['/d', '/c', 'npm', 'ci', '--offline', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'])
   build(process.execPath, ['scripts/build.mjs'])
-  assert.deepEqual(fingerprints(cwd, names), inputs)
+  assert.deepEqual(fingerprints(cwd, names), { ...inputs, ...Object.fromEntries(
+    Object.entries(compiled ?? {}).filter(([name]) => name in inputs)) })
+  if (compiled) {
+    assert.deepEqual(fingerprints(cwd, measurement), compiled)
+    appendFileSync(log, `TEST ONLY: ${JSON.stringify(compiled)}\n`)
+    return { ...measurePlus(dir, driverRevision, inputs, source), probe: compiled }
+  }
   return measurePlus(dir, driverRevision, inputs, source)
 }

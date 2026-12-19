@@ -18,15 +18,19 @@ export function scenario(feature) {
   if (feature === 'mouse-keyboard') return mouse
   if (feature === 'mouse-pairs') return { ...mouse, pairs: true }
   if (feature === 'mouse-recipient') return { ...mouse, recipient: true }
+  const dispatch = { ...candidate, partition: '07', mouse: true, probe: true }
+  if (feature === 'dispatch-fixed') return { ...dispatch, backendRevision: revisions.B }
+  if (feature === 'dispatch-candidate') return dispatch
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }
 }
 
 // New tasks must explicitly register their own branch and evidence partition after review.
 export function requireKeyboardCandidate(branch, changed, partition = '04') {
-  assert.ok(['04', '05', '06'].includes(partition))
+  assert.ok(['04', '05', '06', '07'].includes(partition))
   assert.equal(branch, 'rc4/t' + partition)
   for (const path of changed) {
+    if (partition === '07' && /^bench\/rc4\/dispatch\/[a-zA-Z0-9_.-]+$/.test(path)) continue
     if (partition === '06' && (path === 'bench/harness/dsh-mcp.mjs' || /^bench\/rc4\/mouse\/[a-zA-Z0-9_.-]+$/.test(path))) continue
     assert.ok(new RegExp('^bench/rc4/(keyboard|host)/[a-zA-Z0-9_.-]+$').test(path) ||
       new RegExp('^upstream/computer-use/cua-windows/native/(entry|tests)/[a-zA-Z0-9_.-]+[.]cs$').test(path),

@@ -35,6 +35,14 @@ export async function run({ cua, receipt, recheck, withPeer }) {
     p.tree = (await call('fx.tree = await fx.win.getAccessibilityTree(); inspect(fx.tree)', 'Locate both test pads')).text
     assert.ok(p.tree.includes(title) && ['origin', 'outside'].every(id => p.tree.includes(`automationId="${id}"`)))
     p.initial = await shot('before')
+    if (receipt.feature === 'dispatch-fixed' || receipt.feature === 'dispatch-candidate') {
+      const probe = await import('../dispatch/scene.mjs')
+      await probe.run({ cua, fixture, recheck, withPeer, p, app, receipt })
+      p.final = await shot('after')
+      await recheck(pid)
+      p.verdict = probe.evaluate(p)
+      return
+    }
     if (receipt.feature === 'mouse-mixed') {
       const { runMixed, evaluateMixed } = await import('./mixed.mjs')
       await runMixed({ cua, fixture, recheck, withPeer, p, app })
