@@ -36,7 +36,10 @@ function pack() {
   const modules = 'resources/app.asar.unpacked/dsh/node_modules'
   const files = ['DeepSeek Harness.exe', 'icudtl.dat', 'ffmpeg.dll', 'snapshot_blob.bin', 'v8_context_snapshot.bin',
     'resources/app.asar', helper, helper + '.config', ...native,
-    `${modules}/@koromix/koffi-win32-x64/win32_x64/koffi.node`,
+    ...['koffi/package.json', 'koffi/index.js', 'koffi/index.cjs', 'koffi/src/koffi/src/static.js', 'koffi/src/koffi/src/static.cjs',
+      'koffi/src/koffi/index.js', 'koffi/src/koffi/index.cjs', 'koffi/src/koffi/indirect.cjs', 'koffi/src/koffi/indirect.js',
+      '@koromix/koffi-win32-x64/index.js', '@koromix/koffi-win32-x64/package.json',
+      '@koromix/koffi-win32-x64/win32_x64/koffi.node'].map(f => `${modules}/${f}`),
     ...readdirSync(join(root, modules, '@img/sharp-win32-x64/lib')).filter(f => /\.(node|dll)$/.test(f)).map(f => `${modules}/@img/sharp-win32-x64/lib/${f}`)]
   // Static .NET assembly redirects, not DSH configuration. Never copy the adjacent helper log.
   assert.equal(sha(join(root, helper + '.config')), '0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff')
