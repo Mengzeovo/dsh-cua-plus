@@ -4,8 +4,15 @@ import { spawnSync } from 'node:child_process'
 import { appendFileSync, lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { run, sha } from './runtime.mjs'
+import { revisions } from '../abba/plan.mjs'
 
-export const backendRevision = '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9'
+export const backendRevision = revisions.B
+export function buildRevision(source, driverRevision) {
+  assert.match(driverRevision, /^[0-9a-f]{40}$/)
+  if (source === 'clean-head') return driverRevision // internal only; no CLI mode maps here
+  assert.ok(source === revisions.V || source === revisions.B, 'unknown backend')
+  return source
+}
 export const plusExe = 'native/bin/win-x64/dsh-cua-windows.exe'
 export const plusPatch = 'dev/cua-mcp.patch.yml'
 
@@ -77,12 +84,16 @@ function fingerprints(base, names) {
   }))
 }
 
-export function measurePlus(root, driverRevision, inputs) {
+export function measurePlus(root, driverRevision, inputs, source = revisions.B) {
+  const backendRevision = buildRevision(source, driverRevision)
   const files = fingerprints(join(root, 'plus'), payload)
   return { backendRevision, driverRevision, inputs, files, exe: files[plusExe], js: files['lib/windows.js'], patch: files[plusPatch] }
 }
 
-export function buildPlus({ repo, dir, driverRevision, log }) {
+export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B }) {
+  const backendRevision = buildRevision(source, driverRevision)
+  assert.equal(run('git', ['rev-parse', 'HEAD'], { cwd: repo }), driverRevision)
+  assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }), '', 'unclean driver checkout')
   const tar = join(dir, 'inputs.tar')
   const cwd = join(dir, 'plus')
   mkdirSync(cwd)
@@ -105,5 +116,5 @@ export function buildPlus({ repo, dir, driverRevision, log }) {
   build('cmd.exe', ['/d', '/c', 'npm', 'ci', '--offline', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'])
   build(process.execPath, ['scripts/build.mjs'])
   assert.deepEqual(fingerprints(cwd, names), inputs)
-  return measurePlus(dir, driverRevision, inputs)
+  return measurePlus(dir, driverRevision, inputs, source)
 }
