@@ -41,11 +41,11 @@ internal sealed partial class DesktopExecutor
 
     // Each method below makes every check that can fail before input is posted, and returns the step that posts it.
 
-    private ResolvedOperation WindowPointer(ClientState state, RequestContext context, PointerSite site, Action post) =>
+    private ResolvedOperation WindowPointer(ClientState state, RequestContext context, PointerSite site, Func<Task> post) =>
         new(async () =>
         {
             var dispatch = context.Dispatch;
-            try { await dispatch.Run(() => context.Sta.Invoke(post, context.Cancellation)); }
+            try { await dispatch.Run(post); }
             finally
             {
                 // A partial gesture may have delivered only a move. A real down already notified peers.
@@ -75,7 +75,7 @@ internal sealed partial class DesktopExecutor
         }
         var post = await context.Sta.Invoke(_ => Input.ResolveMoveWindowMouse(pointer.Window, pointer.Geometry, pointer.X, pointer.Y, context),
             context.Cancellation);
-        return WindowPointer(state, context, site, post);
+        return WindowPointer(state, context, site, () => context.Sta.Invoke(post, context.Cancellation));
     }
 
     private async Task<ResolvedOperation> ResolveClick(ClientState state, JsonElement parameters, RequestContext context)

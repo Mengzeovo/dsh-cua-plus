@@ -153,10 +153,10 @@ internal sealed class RequestContext(NativeConfig config, CancellationToken canc
 
     // Short gestures own a temporary watch. Keep ownership visible even if cancellation
     // wins the observation STA post-work check after the hooks were registered.
-    internal RecipientWatch Watch(WindowState window, nint recipient)
+    internal async Task<RecipientWatch> Watch(WindowState window, nint recipient)
     {
         RecipientWatch? watch = null;
-        try { return inputThread.InvokeSync(_ => watch = new RecipientWatch(inputThread, window, recipient), Cancellation); }
+        try { return await inputThread.Invoke(_ => watch = new RecipientWatch(inputThread, window, recipient), Cancellation); }
         catch { watch?.Dispose(); throw; }
     }
 

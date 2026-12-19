@@ -226,7 +226,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var post = await sta.Invoke(_ => Input.ResolvePressWindowKey(target, String(parameters, "key"), Modifiers(parameters), context), cancellation);
                 return new(async () =>
                 {
-                    try { await context.Dispatch.Run(() => sta.Invoke(post, cancellation)); }
+                    try { await context.Dispatch.Run(post); }
                     finally { if (context.Dispatch.Posted) Record(target); }
                     return SampleActionResult();
                 });

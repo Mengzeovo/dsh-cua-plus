@@ -208,17 +208,17 @@ internal static class Input
         };
     }
 
-    internal static Action ResolvePressWindowKey(WindowState window, string name, string[] modifiers, RequestContext context)
+    internal static Func<Task> ResolvePressWindowKey(WindowState window, string name, string[] modifiers, RequestContext context)
     {
         var layout = KeyboardLayout(window.Handle);
         var key = ResolveChord(name, modifiers, layout);
         return ResolvePressWindowVk(window, key.Key, key.Extended, key.Modifiers, context, layout);
     }
 
-    internal static void PressWindowVk(WindowState window, Forms.Keys key, bool extended, Forms.Keys[] modifiers, RequestContext context) =>
-        ResolvePressWindowVk(window, key, extended, modifiers, context, KeyboardLayout(window.Handle))();
+    internal static Func<Task> ResolvePasteChord(WindowState window, Forms.Keys key, bool extended, Forms.Keys[] modifiers, RequestContext context) =>
+        ResolvePressWindowVk(window, key, extended, modifiers, context, KeyboardLayout(window.Handle));
 
-    private static Action ResolvePressWindowVk(WindowState window, Forms.Keys key, bool extended, Forms.Keys[] modifiers, RequestContext context, nint layout)
+    private static Func<Task> ResolvePressWindowVk(WindowState window, Forms.Keys key, bool extended, Forms.Keys[] modifiers, RequestContext context, nint layout)
     {
         var keys = modifiers.Distinct()
             .Select(modifier => WindowStroke.Resolve(modifier, modifier == Forms.Keys.LWin, layout))
@@ -228,11 +228,12 @@ internal static class Input
                 throw new NativeFailure("INPUT_BUSY", "This key or button is already held; release it before a complete action uses it");
         var events = keys.Select(item => (item, Down: true))
             .Concat(keys.Reverse().Select(item => (item, Down: false))).ToArray();
-        return () =>
+        return async () =>
         {
-            var recipient = WindowInputRecipient(window, context);
-            using var watch = context.Watch(window, recipient);
-            SendWindowKeyEvents(window, events, context.Cancellation, recipient, watch, context.Dispatch);
+            var recipient = await context.Sta.Invoke(_ => WindowInputRecipient(window, context), context.Cancellation);
+            using var watch = await context.Watch(window, recipient);
+            await context.Sta.Invoke(_ => SendWindowKeyEvents(window, events, context.Cancellation, recipient, watch, context.Dispatch),
+                context.Cancellation);
         };
     }
 
@@ -388,7 +389,7 @@ internal static class Input
         {
             if (text.Length == 0) return;
             var recipient = await context.Sta.Invoke(_ => WindowInputRecipient(window, context), context.Cancellation);
-            using var watch = context.Watch(window, recipient);
+            using var watch = await context.Watch(window, recipient);
             foreach (var character in text)
             {
                 context.Check();
@@ -652,7 +653,7 @@ internal static class Input
         if (remaining == 0) watch.Dispose();
     }
 
-    internal static Action ResolveGesture(WindowState window, WindowGeometry geometry, double fromX, double fromY,
+    internal static Func<Task> ResolveGesture(WindowState window, WindowGeometry geometry, double fromX, double fromY,
         string button, string[] modifiers, RequestContext context, Action pressedDown, int count = 1, int hold = 0,
         (double X, double Y, int Steps, int Duration)? drag = null)
     {
@@ -669,10 +670,14 @@ internal static class Input
         if (drag is { } end) WindowMousePoint(window, recipient, WindowState.Point(geometry, end.X, end.Y));
         var pressed = WindowModifiers(window, modifiers);
         var doubles = count > 1 && (Win32.GetClassLongPtr(recipient, Win32.GCL_STYLE) & Win32.CS_DBLCLKS) != 0;
-        return () =>
+        return async () =>
         {
-            using var temporary = capture == null ? context.Watch(window, recipient) : null;
-            var watch = capture?.Watch ?? temporary!;
+            using var temporary = capture == null ? await context.Watch(window, recipient) : null;
+            await context.Sta.Invoke(() => Perform(capture?.Watch ?? temporary!), context.Cancellation);
+        };
+
+        void Perform(RecipientWatch watch)
+        {
             var last = from;
             var owed = false;
             var dispatch = context.Dispatch;
@@ -722,7 +727,7 @@ internal static class Input
                 catch (NativeFailure) { dispatch.CleanupFailed = true; }
                 finally { ReleaseWindowModifiers(window, pressed); }
             }
-        };
+        }
     }
 
     // System input reaches whichever window is in front, so each posting step checks the foreground and the window
