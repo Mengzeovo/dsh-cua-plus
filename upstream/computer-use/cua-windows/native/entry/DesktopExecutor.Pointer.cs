@@ -41,6 +41,22 @@ internal sealed partial class DesktopExecutor
 
     // Each method below makes every check that can fail before input is posted, and returns the step that posts it.
 
+    private ResolvedOperation WindowPointer(ClientState state, RequestContext context, PointerSite site, Action post) =>
+        new(async () =>
+        {
+            var dispatch = context.Dispatch;
+            try { await dispatch.Run(() => context.Sta.Invoke(post, context.Cancellation)); }
+            finally
+            {
+                // A partial gesture may have delivered only a move. A real down already notified peers.
+                if (dispatch.Posted) activity.Dispatch(state.Connection, site.App.Handle, site.Window.Id, site.Window.ProcessId,
+                    notifyPeers: !dispatch.PointerDown);
+            }
+            if (site.Target.Gesture is PointerGesture.Move)
+                return new HoverResult(dispatch.Posted, HoverRoute.WindowMessage, false);
+            return SampleActionResult(dispatched: dispatch.Posted);
+        }, site);
+
     private async Task<ResolvedOperation> ResolveMouseMove(ClientState state, JsonElement parameters, RequestContext context)
     {
         var app = state.App(String(parameters, "appHandle"));
@@ -59,7 +75,7 @@ internal sealed partial class DesktopExecutor
         }
         var post = await context.Sta.Invoke(_ => Input.ResolveMoveWindowMouse(pointer.Window, pointer.Geometry, pointer.X, pointer.Y, context),
             context.Cancellation);
-        return new(async () => Moved(await context.Sta.Invoke(_ => post(), context.Cancellation)), site);
+        return WindowPointer(state, context, site, post);
     }
 
     private async Task<ResolvedOperation> ResolveClick(ClientState state, JsonElement parameters, RequestContext context)
@@ -110,9 +126,9 @@ internal sealed partial class DesktopExecutor
                 return Task.FromResult<object>(Clicked(before));
             }, site);
         }
-        var post = await context.Sta.Invoke(_ => Input.ResolveClickWindowMouse(pointer.Window, pointer.Geometry, pointer.X, pointer.Y,
-            button, count, modifiers, hold, context, OnPointerDown), context.Cancellation);
-        return new(async () => { await context.Sta.Invoke(post, context.Cancellation); return Clicked(0); }, site);
+        var post = await context.Sta.Invoke(_ => Input.ResolveGesture(pointer.Window, pointer.Geometry, pointer.X, pointer.Y,
+            button, modifiers, context, OnPointerDown, count, hold ?? 0), context.Cancellation);
+        return WindowPointer(state, context, site, post);
     }
 
     private async Task<ResolvedOperation> ResolveDrag(ClientState state, JsonElement parameters, RequestContext context)
@@ -150,8 +166,8 @@ internal sealed partial class DesktopExecutor
             }, Site(observed));
         }
         var geometry = window.RequireObservation(app, context);
-        var post = await context.Sta.Invoke(_ => Input.ResolveDragWindowMouse(window, geometry, fromX, fromY, toX, toY,
-            button, modifiers, durationMs, steps, context, OnPointerDown), context.Cancellation);
-        return new(async () => { await context.Sta.Invoke(post, context.Cancellation); return Dragged(0); }, Site(geometry));
+        var post = await context.Sta.Invoke(_ => Input.ResolveGesture(window, geometry, fromX, fromY, button, modifiers,
+            context, OnPointerDown, drag: (toX, toY, steps, durationMs)), context.Cancellation);
+        return WindowPointer(state, context, Site(geometry), post);
     }
 }

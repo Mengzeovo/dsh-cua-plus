@@ -391,6 +391,7 @@ internal static class Input
                     InputFocus.RequirePosted(false, () => window.IsCurrent && Win32.IsWindow(recipient)
                         && (recipient == window.Handle || Win32.IsChild(window.Handle, recipient)), error);
                 }
+                context.Dispatch.Posted = true;
                 posted();
                 if (context.Config.TextEventIntervalMs > 0)
                     await Task.Delay(TimeSpan.FromMilliseconds(context.Config.TextEventIntervalMs * 2), context.Cancellation);
@@ -581,7 +582,7 @@ internal static class Input
     // Each Resolve method below validates one gesture against the window geometry that the caller read, and posts
     // nothing. It returns the step that posts the gesture, which the caller runs on the same dispatcher.
 
-    internal static Func<HoverResult> ResolveMoveWindowMouse(WindowState window, WindowGeometry geometry, double x, double y,
+    internal static Action ResolveMoveWindowMouse(WindowState window, WindowGeometry geometry, double x, double y,
         RequestContext context)
     {
         var screen = WindowState.Point(geometry, x, y);
@@ -591,9 +592,14 @@ internal static class Input
         return () =>
         {
             if (capture?.Watch.Current() == false) throw RecipientWatch.Changed();
-            PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, capture?.Buttons ?? 0, screen, 0, context);
+            if (!PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, capture?.Buttons ?? 0, screen, 0, context, watch: capture?.Watch))
+            {
+                if (!window.IsCurrent || !Win32.IsWindow(recipient) || !InputFocus.BelongsToWindow(window.Handle, recipient, Win32.IsChild))
+                    throw RecipientWatch.Changed();
+                return;
+            }
+            context.Dispatch.Posted = true;
             window.MousePosition = new Win32.Point { X = screen.X - geometry.Pixels.Left, Y = screen.Y - geometry.Pixels.Top };
-            return new HoverResult(true, HoverRoute.WindowMessage, false);
         };
     }
 
@@ -638,71 +644,78 @@ internal static class Input
         if (remaining == 0) watch.Dispose();
     }
 
-    internal static Action ResolveClickWindowMouse(WindowState window, WindowGeometry geometry, double x, double y, string button,
-        int count, string[] modifiers, int? holdMs, RequestContext context, Action pressedDown)
+    internal static Action ResolveGesture(WindowState window, WindowGeometry geometry, double fromX, double fromY,
+        string button, string[] modifiers, RequestContext context, Action pressedDown, int count = 1, int hold = 0,
+        (double X, double Y, int Steps, int Duration)? drag = null)
     {
-        var hold = holdMs ?? 0;
         if (hold < 0 || hold > context.Config.MaxClickHoldMs)
             throw new NativeFailure("INVALID_ARGUMENT", "The requested click exceeds maxClickHoldMs");
         var messages = WindowMouseButton(button);
-        var screen = WindowState.Point(geometry, x, y);
-        var recipient = MouseRecipient(window, screen, context);
-        WindowMousePoint(window, recipient, screen);
+        var capture = window.MouseCapture;
+        var buttons = capture?.Buttons ?? 0;
+        if ((buttons & messages.Mask) != 0)
+            throw new NativeFailure("INPUT_BUSY", "This mouse button is already held; release it before a complete action uses it");
+        var from = WindowState.Point(geometry, fromX, fromY);
+        var recipient = capture?.Recipient ?? MouseRecipient(window, from, context);
+        WindowMousePoint(window, recipient, from);
+        if (drag is { } end) WindowMousePoint(window, recipient, WindowState.Point(geometry, end.X, end.Y));
         var pressed = WindowModifiers(window, modifiers);
-        var supportDoubleClick = (Win32.GetClassLongPtr(recipient, Win32.GCL_STYLE) & Win32.CS_DBLCLKS) != 0;
+        var doubles = count > 1 && (Win32.GetClassLongPtr(recipient, Win32.GCL_STYLE) & Win32.CS_DBLCLKS) != 0;
         return () =>
         {
+            var last = from;
+            var owed = false;
+            var dispatch = context.Dispatch;
+            void Post(uint message, uint mask, Win32.Point screen, int delay, Action? down = null)
+            {
+                if (!window.IsCurrent || capture?.Watch.Current() == false) throw RecipientWatch.Changed();
+                if (!PostWindowMouse(window, recipient, message, mask, screen, delay, context, down, capture?.Watch))
+                {
+                    if (!window.IsCurrent || !Win32.IsWindow(recipient) || !InputFocus.BelongsToWindow(window.Handle, recipient, Win32.IsChild))
+                        throw RecipientWatch.Changed();
+                    throw new NativeFailure("INPUT_BLOCKED", "Windows refused a pointer message.");
+                }
+                dispatch.Posted = true;
+            }
+            void Move(Win32.Point point, int delay)
+            {
+                Post(Win32.WM_MOUSEMOVE, owed ? buttons | messages.Mask : buttons, point, delay);
+                last = point;
+                window.MousePosition = new Win32.Point { X = point.X - geometry.Pixels.Left, Y = point.Y - geometry.Pixels.Top };
+            }
             HoldWindowModifiers(window, pressed);
             try
             {
-                PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, 0, screen, 0, context);
-                window.MousePosition = new Win32.Point { X = screen.X - geometry.Pixels.Left, Y = screen.Y - geometry.Pixels.Top };
+                Move(from, 0);
                 for (var click = 0; click < count; click++)
                 {
-                    context.Check();
-                    PostWindowMouse(window, recipient, supportDoubleClick && click % 2 == 1 ? messages.DoubleClick : messages.Down,
-                        messages.Mask, screen, hold, context, pressedDown);
-                    PostWindowMouse(window, recipient, messages.Up, 0, screen, click + 1 < count ? WindowMessageHoldMs : 0, null);
+                    Post(doubles && click % 2 == 1 ? messages.DoubleClick : messages.Down, buttons | messages.Mask,
+                        from, hold, () => { owed = true; dispatch.PointerDown = true; pressedDown(); });
+                    if (drag is { } path)
+                    {
+                        for (var step = 1; step <= path.Steps; step++)
+                        {
+                            context.Check();
+                            Move(WindowState.Point(geometry, fromX + (path.X - fromX) * step / path.Steps,
+                                fromY + (path.Y - fromY) * step / path.Steps), path.Duration / path.Steps);
+                        }
+                    }
+                    Post(messages.Up, buttons, last, click + 1 < count ? WindowMessageHoldMs : 0);
+                    owed = false;
                 }
             }
-            finally { ReleaseWindowModifiers(window, pressed); }
-        };
-    }
-
-    internal static Action ResolveDragWindowMouse(WindowState window, WindowGeometry geometry, double fromX, double fromY,
-        double toX, double toY, string button, string[] modifiers, int durationMs, int steps, RequestContext context, Action pressedDown)
-    {
-        var messages = WindowMouseButton(button);
-        var from = WindowState.Point(geometry, fromX, fromY);
-        var to = WindowState.Point(geometry, toX, toY);
-        var recipient = MouseRecipient(window, from, context);
-        WindowMousePoint(window, recipient, from);
-        WindowMousePoint(window, recipient, to);
-        var pressed = WindowModifiers(window, modifiers);
-        var delay = durationMs / steps;
-        return () =>
-        {
-            HoldWindowModifiers(window, pressed);
-            try
+            finally
             {
-                PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, 0, from, 0, context);
-                window.MousePosition = new Win32.Point { X = from.X - geometry.Pixels.Left, Y = from.Y - geometry.Pixels.Top };
-                PostWindowMouse(window, recipient, messages.Down, messages.Mask, from, 0, context, pressedDown);
-                var last = from;
+                // Exactly one cleanup attempt at the last accepted point. Never repeat a down or a move.
                 try
                 {
-                    for (var step = 1; step <= steps; step++)
-                    {
-                        context.Check();
-                        var screen = WindowState.Point(geometry, fromX + (toX - fromX) * step / steps, fromY + (toY - fromY) * step / steps);
-                        PostWindowMouse(window, recipient, Win32.WM_MOUSEMOVE, messages.Mask, screen, delay, context);
-                        last = screen;
-                        window.MousePosition = new Win32.Point { X = screen.X - geometry.Pixels.Left, Y = screen.Y - geometry.Pixels.Top };
-                    }
+                    if (owed && (!window.IsCurrent || capture?.Watch.Current() == false ||
+                        !PostWindowMouse(window, recipient, messages.Up, buttons, last, 0, null, watch: capture?.Watch)))
+                        dispatch.CleanupFailed = true;
                 }
-                finally { PostWindowMouse(window, recipient, messages.Up, 0, last, 0, null); }
+                catch (NativeFailure) { dispatch.CleanupFailed = true; }
+                finally { ReleaseWindowModifiers(window, pressed); }
             }
-            finally { ReleaseWindowModifiers(window, pressed); }
         };
     }
 

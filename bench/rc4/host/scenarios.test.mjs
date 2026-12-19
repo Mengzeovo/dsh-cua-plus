@@ -102,3 +102,22 @@ test('07 固定与候选拒投仅在隔离检出，真实业务和配对不得�
     assert.throws(() => requireKeyboardCandidate('rc4/t07', [...files, path], '07'))
   }
 })
+
+test('08 的固定七版只作对照，普通组合与 K/M 复跑使用未插桩 HEAD', () => {
+  const prior = '1aba533faebd3dddbfcf394755cdbef2881f0cc1'
+  assert.equal(buildRevision(scenario('partial-fixed').backendRevision, 'a'.repeat(40)), prior)
+  for (const name of ['key', 'single', 'candidate', 'normal', 'buttons', 'mixed', 'pairs', 'recipient']) {
+    const mode = scenario('partial-' + name)
+    assert.equal(mode.partition, '08')
+    assert.equal(mode.backendRevision, 'clean-head')
+    assert.equal(!!mode.probe, ['key', 'single', 'candidate'].includes(name))
+    assert.equal(!!mode.matrix, ['candidate', 'normal'].includes(name))
+  }
+  const files = ['bench/rc4/dispatch/PartialBoundary.cs', 'bench/rc4/mouse/Fixture.cs']
+  requireKeyboardCandidate('rc4/t08', files, '08')
+  assert.throws(() => requireKeyboardCandidate('rc4/t07', files, '08'))
+  for (const name of ['partial-fixed ' + prior, 'partial-script', 'partial-05', 'partial-normal --patch']) assert.throws(() => scenario(name))
+  for (const path of ['dev/cua-mcp.patch.yml', 'bench/harness/programs.mjs', 'bench/rc4/dispatch/../evil.mjs']) {
+    assert.throws(() => requireKeyboardCandidate('rc4/t08', [...files, path], '08'))
+  }
+})

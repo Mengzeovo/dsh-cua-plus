@@ -361,7 +361,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var typing = new object();
                 var type = Input.ResolveType(app, target, String(parameters, "text"), context, () =>
                     activity.Dispatch(state.Connection, app.Handle, target.Id, target.ProcessId, typing));
-                return new(async () => { await type(); return SampleActionResult(foreground); });
+                return new(async () => { await context.Dispatch.Run(type); return SampleActionResult(foreground); });
             }
             case "paste":
             {
@@ -371,8 +371,9 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var maximumBytes = parameters.GetProperty("maxClipboardBytes").GetInt32();
                 return new(async () =>
                 {
-                    await clipboard.Paste(target, text, format, maximumBytes, context);
-                    return completed(target, foreground, true);
+                    try { await context.Dispatch.Run(() => clipboard.Paste(target, text, format, maximumBytes, context)); }
+                    finally { if (context.Dispatch.Posted) record(target); }
+                    return SampleActionResult(foreground);
                 });
             }
             case "scroll":

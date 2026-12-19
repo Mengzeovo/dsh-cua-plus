@@ -31,6 +31,7 @@ internal sealed class RecipientLifetime(nint window, nint recipient, uint proces
 internal sealed class WindowDispatch
 {
     internal bool Posted { get; set; }
+    internal bool PointerDown { get; set; }
     internal bool CleanupFailed { get; set; }
 
     internal async Task Run(Func<Task> perform)
