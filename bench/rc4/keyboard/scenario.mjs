@@ -12,6 +12,7 @@ export async function run({ cua, receipt, recheck }) {
   const fixture = await startNativeFixture({ mode: 'keyboard' })
   const { events, state, title, pid } = fixture
   const p = receipt.keyboard = { title, pid, events, actions: [] }
+  const pairs = receipt.feature === 'enter-pairs' ? await import('./pairs.mjs') : null
   const images = receipt.images = {}
   async function call(code, label) {
     await recheck(pid)
@@ -87,7 +88,8 @@ export async function run({ cua, receipt, recheck }) {
     } catch (e) { p.failure = e.message }
     assert.match(p.failure, /Error: rc4_keyboard_cleanup_probe\b/)
     p.final = await observe('text2', 'after')
+    if (pairs) await pairs.runPairs(p, call, observe)
     await recheck(pid)
   } finally { await fixture.close() }
-  p.verdict = evaluate(p)
+  p.verdict = (pairs?.evaluatePairs ?? evaluate)(p)
 }

@@ -9,6 +9,7 @@ export function scenario(feature) {
   if (feature === 'candidate-keyboard') return candidate
   if (feature === 'candidate-recipient') return { ...candidate, recipient: true }
   if (feature === 'enter-keyboard') return { ...candidate, partition: '05' }
+  if (feature === 'enter-pairs') return { ...candidate, partition: '05', pairs: true }
   if (feature === 'enter-recipient') return { ...candidate, partition: '05', recipient: true }
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }

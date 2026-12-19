@@ -7,6 +7,7 @@ using System.Windows.Forms;
 sealed class Fixture : IMessageFilter
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern short GetKeyState(int key);
     readonly Form window = new Form();
     readonly Label marker = new Label { Left = 22, Top = 13, AutoSize = true };
     readonly TextBox first, second;
@@ -57,7 +58,9 @@ sealed class Fixture : IMessageFilter
         string focus = first.Focused ? first.Name : second.Focused ? second.Name : "none";
         Console.WriteLine("{\"seq\":" + (++sequence) + ",\"field\":\"" + field + "\",\"value\":\"" + value +
             "\",\"via\":\"" + via + "\",\"focus\":\"" + focus + "\",\"hwnd\":\"" + hwnd.ToInt64() +
-            "\",\"window\":\"" + window.Handle.ToInt64() + "\"}");
+            "\",\"window\":\"" + window.Handle.ToInt64() + "\"" +
+            (via == "WindowMessage" ? ",\"enter\":" + (GetKeyState(13) < 0 ? 1 : 0) +
+                ",\"shift\":" + (GetKeyState(16) < 0 ? 1 : 0) : "") + "}");
         Console.Out.Flush();
     }
 
@@ -65,7 +68,7 @@ sealed class Fixture : IMessageFilter
     {
         if (m.Msg != 0x100 && m.Msg != 0x101) return false;
         int vk = (int)m.WParam;
-        if (vk != 118 && vk != 119 && vk != 120 && vk != 13) return false;
+        if (vk != 118 && vk != 119 && vk != 120 && vk != 13 && vk != 16) return false;
         string recipient = m.HWnd == first.Handle ? first.Name : m.HWnd == second.Handle ? second.Name : "other";
         string key = vk + (m.Msg == 0x100 ? ":down:" : ":up:") + ((m.LParam.ToInt64() >> 24) & 1);
         Emit("key", recipient + ":" + key, "WindowMessage", m.HWnd);
