@@ -6,11 +6,11 @@ import { startNativeFixture, nativeFixtureExe } from '../../harness/native-fixtu
 import { selectWindow } from '../../harness/programs.mjs'
 import { evaluate, operations } from './guard.mjs'
 
-export async function run({ cua, receipt, recheck }) {
+export async function run({ cua, receipt, recheck, withPeer }) {
   assert.equal(process.env.COMPUTERNAME, 'DSH-CUA-WIN11')
   mkdirSync(join(root, 'fixtures/win'), { recursive: true })
   copyFileSync(join(import.meta.dirname, 'Fixture.cs'), join(root, 'fixtures/win/Fixture.cs'), constants.COPYFILE_EXCL)
-  const fixture = await startNativeFixture({ mode: 'mouse' })
+  const fixture = await startNativeFixture({ mode: receipt.feature === 'mouse-mixed' ? 'mixed' : 'mouse' })
   const { pid, title, events } = fixture
   const p = receipt.mouse = { pid, title, events, steps: [] }
   const images = receipt.images = {}
@@ -35,6 +35,14 @@ export async function run({ cua, receipt, recheck }) {
     p.tree = (await call('fx.tree = await fx.win.getAccessibilityTree(); inspect(fx.tree)', 'Locate both test pads')).text
     assert.ok(p.tree.includes(title) && ['origin', 'outside'].every(id => p.tree.includes(`automationId="${id}"`)))
     p.initial = await shot('before')
+    if (receipt.feature === 'mouse-mixed') {
+      const { runMixed, evaluateMixed } = await import('./mixed.mjs')
+      await runMixed({ cua, fixture, recheck, withPeer, p, app })
+      p.final = await shot('after')
+      await recheck(pid)
+      p.verdict = evaluateMixed(p)
+      return
+    }
     for (const op of operations(receipt.feature)) {
       const step = { op, before: events.length }
       p.steps.push(step)

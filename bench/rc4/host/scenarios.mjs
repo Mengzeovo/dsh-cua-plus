@@ -14,6 +14,7 @@ export function scenario(feature) {
   const mouse = { ...candidate, partition: '06' }
   if (feature === 'mouse-capture') return { ...mouse, mouse: true }
   if (feature === 'mouse-buttons') return { ...mouse, mouse: true, buttons: true }
+  if (feature === 'mouse-mixed') return { ...mouse, mouse: true, mixed: true }
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }
 }

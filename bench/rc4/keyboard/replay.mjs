@@ -4,6 +4,7 @@ import { readFileSync } from 'node:fs'
 import { basename, join, resolve, win32 } from 'node:path'
 import { checkDoctor, checkProvider, version } from '../host/guard.mjs'
 import { backendRevision, plusExe, plusPatch, payload, linkTools } from '../host/plus.mjs'
+import { mixedSamples, evaluateMixed } from '../mouse/mixed.mjs'
 import * as mouse from '../mouse/guard.mjs'
 import { evaluate, keys } from './guard.mjs'
 import { evaluatePairs, pairImages, pairSamples } from './pairs.mjs'
@@ -77,7 +78,14 @@ const expected = win32.join(root, 'plus', plusExe)
 // Verify every before-operation sample; a second host is required only during the peer case.
 const profiles = [g.provider.host]
 const samples = []
-if (mode.recipient) {
+if (mode.mixed) {
+  assert.deepEqual(g.peerGrants, ['accept'])
+  assert.equal(record.close.pid, g.peerHost.pid)
+  assert.notEqual(g.peerHost.pid, g.provider.host.pid)
+  assert.equal(g.peerHost.parent, g.provider.host.parent)
+  assert.ok(g.peerHost.patch && g.peerHost.patchMatched && g.peerHost.start)
+  samples.push(...mixedSamples)
+} else if (mode.recipient) {
   assert.deepEqual(g.peerGrants, ['accept'])
   assert.notEqual(g.peerHost.pid, g.provider.host.pid)
   assert.equal(g.peerHost.parent, g.provider.host.parent)
@@ -95,7 +103,7 @@ if (mode.recipient) {
   }
   samples.push(false, false) // before closing the target and after closure
 }
-assert.equal(g.samples.length, mode.mouse ? mouse.sampleCount(r.feature) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
+assert.equal(g.samples.length, mode.mixed ? samples.length : mode.mouse ? mouse.sampleCount(r.feature) : mode.recipient ? samples.length : 25 + (mode.pairs ? pairSamples : 0))
 for (const [i, p] of g.samples.entries()) {
   assert.deepEqual(checkProvider(p, expected, expectedPatch), g.provider.server)
   assert.ok(p.hosts.every(h => h.path === g.launch.dshExe && (!h.patch || h.patchMatched)))
@@ -115,7 +123,7 @@ for (const name of frames) {
   assert.equal(image.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
   assert.ok(image.readUInt32BE(16) && image.readUInt32BE(20))
 }
-const verdict = mode.mouse ? mouse.evaluate(record, r.feature) : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
+const verdict = mode.mixed ? evaluateMixed(record) : mode.mouse ? mouse.evaluate(record, r.feature) : mode.recipient ? evaluateRecipient(record) : (mode.pairs ? evaluatePairs : evaluate)(record)
 assert.deepEqual(verdict, r.verdict)
 assert.deepEqual(verdict, record.verdict)
 const ok = Object.values(verdict).every(Boolean)

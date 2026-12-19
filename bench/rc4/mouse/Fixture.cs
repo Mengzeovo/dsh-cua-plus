@@ -8,6 +8,8 @@ sealed class Fixture : IMessageFilter
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
     readonly Form main = new Form();
+    sealed class Passive : Form { protected override bool ShowWithoutActivation { get { return true; } } }
+    readonly Form sibling = new Passive();
     int sequence;
 
     sealed class Pad : Control
@@ -41,6 +43,14 @@ sealed class Fixture : IMessageFilter
     {
         var c = Control.FromHandle(m.HWnd);
         if (c == null) return false;
+        if (m.Msg == 0x100 || m.Msg == 0x101)
+        {
+            int vk = (int)m.WParam;
+            string key = vk == 120 ? "f9" : vk == 119 ? "f8" : vk == 13 ?
+                ((m.LParam.ToInt64() & (1 << 24)) == 0 ? "enter" : "kp_enter") : "unexpected";
+            Emit("Key", key + (m.Msg == 0x100 ? ":down" : ":up"), c);
+            return true;
+        }
         if (m.Msg >= 0x200 && m.Msg <= 0x209)
         {
             int n = m.Msg - 0x201;
@@ -52,14 +62,34 @@ sealed class Fixture : IMessageFilter
         return false;
     }
 
-    Fixture(string title)
+    Fixture(string title, bool mixed)
     {
         main.Text = title;
         main.StartPosition = FormStartPosition.Manual;
-        main.SetBounds(50, 60, 438, 210);
+        main.SetBounds(50, 60, 585, 210);
         var a = new Pad("origin", 20);
         var b = new Pad("outside", 235);
         main.Controls.AddRange(new Control[] { a, b });
+        if (mixed)
+        {
+            sibling.Text = "Peer " + title.Substring(title.Length - 6);
+            sibling.StartPosition = FormStartPosition.Manual;
+            sibling.SetBounds(50, 300, 480, 200);
+            var other = new Pad("other", 20);
+            sibling.Controls.Add(other);
+            var rebuild = new Button { Name = "rebuild", Text = "Rebuild outside", Left = 420, Top = 30, Width = 125 };
+            rebuild.Click += delegate {
+                b.Dispose();
+                b = new Pad("outside", 235);
+                main.Controls.Add(b);
+                Emit("Rebuilt", "ready", b);
+            };
+            main.Controls.Add(rebuild);
+            main.Shown += delegate {
+                sibling.Show();
+                Emit("Sibling", sibling.Text, other);
+            };
+        }
         main.Shown += delegate {
             Emit("Control", "ready", a);
             Emit("Control", "ready", b);
@@ -69,10 +99,10 @@ sealed class Fixture : IMessageFilter
 
     [STAThread] static void Main(string[] args)
     {
-        if (args.Length != 6 || args[0] != "mouse") return;
+        if (args.Length != 6 || (args[0] != "mouse" && args[0] != "mixed")) return;
         SetProcessDPIAware();
         Application.EnableVisualStyles();
-        var f = new Fixture(args[1]);
+        var f = new Fixture(args[1], args[0] == "mixed");
         Application.AddMessageFilter(f);
         Application.Run(f.main);
     }

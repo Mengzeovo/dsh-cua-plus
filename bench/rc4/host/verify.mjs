@@ -81,6 +81,7 @@ function pack() {
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
   const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
     'bench/rc4/abba/plan.mjs', ...['guest', 'runtime', 'guard', 'scenarios'].map(x => `bench/rc4/host/${x}.mjs`)]
+  if (mode.mixed) sources.push('bench/rc4/mouse/mixed.mjs')
   if (plus) sources.push('bench/rc4/host/plus.mjs')
   git('ls-files', '--error-unmatch', ...sources)
   for (const name of files) assert.ok(lstatSync(join(root, name)).isFile())
@@ -125,7 +126,7 @@ function doctor() {
   checkDoctor(report.doctor)
 }
 
-function runGuest() {
+async function runGuest() {
   const source = join(share, relative(main, archive))
   const code = [
     `$ErrorActionPreference='Stop'`,
@@ -188,7 +189,7 @@ function runGuest() {
       assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
       assert.ok(bytes.readUInt32BE(16) && bytes.readUInt32BE(20))
     }
-    report.verdict = mode.mouse ? checks.evaluate(g.mouse, feature) : mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
+    report.verdict = mode.mixed ? (await import('../mouse/mixed.mjs')).evaluateMixed(g.mouse) : mode.mouse ? checks.evaluate(g.mouse, feature) : mode.recipient ? checks.evaluateRecipient(g.recipient) : (pairs?.evaluatePairs ?? checks.evaluate)(g.keyboard)
     assert.deepEqual(report.verdict, (mode.mouse ? g.mouse : mode.recipient ? g.recipient : g.keyboard).verdict)
     assert.ok(Object.values(report.verdict).every(Boolean), `${mode.mouse ? 'mouse' : 'keyboard'} regression: ${json(report.verdict)}`)
     assert.equal(g.ok, true)
@@ -205,7 +206,7 @@ function runGuest() {
 try {
   pack()
   doctor()
-  runGuest()
+  await runGuest()
   report.ok = true
 } catch (e) { report.error = e.stack.replace(/(Users[\\/]+)[^\\/]+/gi, '$1<REDACTED>') } finally {
   try {

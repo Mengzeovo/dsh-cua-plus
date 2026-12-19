@@ -158,7 +158,7 @@ async function verify() {
       }
     }
     async function withPeer(pid, probe) {
-      assert.ok(mode.recipient && !receipt.peerHost && !peerCaps)
+      assert.ok((mode.recipient || mode.mixed) && !receipt.peerHost && !peerCaps)
       await recheck(pid)
       const peer = await connectCua({ allowApps: [/dsh-cua-fixture/i], home })
       try {
@@ -170,7 +170,11 @@ async function verify() {
         receipt.peerGrants = peer.elicitations.map(e => e.result.action)
         assert.deepEqual(receipt.peerGrants, ['accept'])
         await recheck(pid)
-      } finally { await peer.close(); peerCaps = undefined }
+      } finally {
+        const closed = await peer.close()
+        if (mode.mixed) receipt.mouse.close = closed
+        peerCaps = undefined
+      }
       await recheck(pid)
     }
     await recheck()
