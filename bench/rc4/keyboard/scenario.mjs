@@ -4,6 +4,7 @@ import { join } from 'node:path'
 import { root } from '../../harness/paths.mjs'
 import { startNativeFixture, nativeFixtureExe } from '../../harness/native-fixture.mjs'
 import { selectWindow } from '../../harness/programs.mjs'
+import { scenario } from '../host/scenarios.mjs'
 import { checkSetup, evaluate, explicit, held, keys } from './guard.mjs'
 
 export async function run({ cua, receipt, recheck }) {
@@ -12,7 +13,7 @@ export async function run({ cua, receipt, recheck }) {
   const fixture = await startNativeFixture({ mode: 'keyboard' })
   const { events, state, title, pid } = fixture
   const p = receipt.keyboard = { title, pid, events, actions: [] }
-  const pairs = ['enter-pairs', 'mouse-pairs'].includes(receipt.feature) ? await import('./pairs.mjs') : null
+  const pairs = scenario(receipt.feature).pairs ? await import('./pairs.mjs') : null
   const images = receipt.images = {}
   async function call(code, label) {
     await recheck(pid)
