@@ -153,6 +153,47 @@ internal static class HeldInputChecks
         check(inputs.Release(a, default).Length == 0 && events.Skip(start).SequenceEqual(["22:f8:up", "11:f8:up"]),
             "Neither duplicate up nor cleanup can post another F8");
 
+        inputs.RecordWindowEvent(a, child, 13, "enter", true, true, () => Post("regular up"));
+        inputs.RecordWindowEvent(a, child, 13, "kp_enter", true, true, () => Post("keypad up"), extended: true);
+        described = JsonSerializer.SerializeToElement(inputs.Get(a), WireJson.Options);
+        check(described.EnumerateArray().Select(x => x.GetProperty("key").GetString()).SequenceEqual(["enter", "kp_enter"]),
+            "Two Enter keys on the same edit must both appear in the window reminder");
+        start = events.Count;
+        check(inputs.Release(a, default).Length == 2 && events.Skip(start).SequenceEqual(["keypad up", "regular up"]),
+            "The extended bit must survive reverse cleanup");
+
+        foreach (var keypadFirst in new[] { false, true })
+        {
+            var forgotten = new List<bool>();
+            bool Hold(bool pad) => inputs.RecordWindowEvent(a, child, 13, pad ? "kp_enter" : "enter", true, true,
+                () => Post(pad ? "keypad up" : "regular up"), forgotten.Add, extended: pad);
+            check(Hold(keypadFirst) && Hold(!keypadFirst) && !Hold(keypadFirst),
+                "Two distinct holds but one matching repeat on the same edit");
+            inputs.RequireAvailable(13); // The window has not reserved either system key.
+            start = events.Count;
+            refuses(() => inputs.WindowKeyUp(b, target, 13, default, keypadFirst), "INPUT_NOT_HELD");
+            check(inputs.WindowKeyUp(a, target, 13, default, keypadFirst) && forgotten.SequenceEqual([false]),
+                "Retire the requested identity even if the other Enter arrived later");
+            refuses(() => inputs.WindowKeyUp(a, target, 13, default, keypadFirst), "INPUT_NOT_HELD");
+            described = JsonSerializer.SerializeToElement(inputs.Get(a), WireJson.Options);
+            check(described.GetArrayLength() == 1 && described[0].GetProperty("key").GetString() == (keypadFirst ? "enter" : "kp_enter"),
+                "Only the other Enter is owed after one explicit release");
+            check(inputs.Release(a, default).Length == 1 && inputs.Release(a, default).Length == 0
+                && events.Skip(start).SequenceEqual(keypadFirst ? new[] { "keypad up", "regular up" } : new[] { "regular up", "keypad up" }),
+                "Failure cleanup and repeated cleanup dispatch only the remaining identity once");
+        }
+
+        inputs.RecordWindowEvent(a, child, 120, "f9", true, true, () => Post("f9 up"));
+        inputs.RecordWindowEvent(a, child, 13, "enter", true, true, () => Post("regular up"));
+        inputs.RecordWindowEvent(a, child, 13, "kp_enter", true, true, () => Post("keypad up"), extended: true);
+        start = events.Count;
+        try { inputs.WindowKeyUp(a, target, 13, new CancellationToken(true), true); throw new Exception("Expected cancelled keypad up"); }
+        catch (OperationCanceledException) { check(events.Count == start && inputs.Get(a).Length == 3, "Cancelled up retains both identities"); }
+        using (var queue = new SemaphoreSlim(1, 1))
+            inputs.ReleaseOnDisconnect(a, queue, 1000, OnDesktop).GetAwaiter().GetResult();
+        check(inputs.Release(a, default).Length == 0 && events.Skip(start).SequenceEqual(["keypad up", "regular up", "f9 up"]),
+            "Disconnect releases both Enter keys before F9; another cleanup is silent");
+
         var retired = new List<bool>();
         inputs.RecordWindowEvent(a, child, 119, "f8", true, true, () => Post("11:f8:up"), forgotten: retired.Add);
         inputs.RecordWindowEvent(a, next, 119, "f8", true, true, () => throw new NativeFailure("WINDOW_CHANGED", "gone"), forgotten: retired.Add);

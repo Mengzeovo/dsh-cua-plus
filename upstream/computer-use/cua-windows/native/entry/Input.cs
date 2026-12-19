@@ -135,6 +135,18 @@ internal static class Input
         var key => key,
     };
 
+    // Bit 24 is part of the identity. Resolve it once, before checking for conflicts, and reuse
+    // that exact encoding for both posts, including a later release after a layout change.
+    private readonly record struct WindowStroke(Forms.Keys Key, bool Extended, uint Scan)
+    {
+        internal (Forms.Keys Key, bool Extended) Identity => (Key, Extended);
+        internal static WindowStroke Resolve(Forms.Keys key, bool extended, nint layout)
+        {
+            var scan = Win32.MapVirtualKeyEx(key, 4, layout);
+            return new(key, extended || (scan & 0xFF00) == 0xE000, scan & 0xFF);
+        }
+    }
+
     private static void UpdateKeyboardState(byte[] state, Forms.Keys key, bool down)
     {
         ReadOnlySpan<Forms.Keys> codes = key switch
@@ -154,7 +166,9 @@ internal static class Input
     internal static Func<Task<bool>> ResolveWindowKeyEvent(Guid connection, string handle, WindowState window, string name, bool down,
         RequestContext context, StaDispatcher observation)
     {
-        var key = ResolveKey(name, KeyboardLayout(window.Handle), includeModifiers: true);
+        var layout = KeyboardLayout(window.Handle);
+        var key = ResolveKey(name, layout, includeModifiers: true);
+        var stroke = WindowStroke.Resolve(key.Key, key.Extended, layout);
         if (key.Modifiers.Length != 0)
             throw new NativeFailure("UNSUPPORTED", "This key requires modifiers in the target keyboard layout; send each modifier and the base key separately");
         var ledger = context.HeldInputs;
@@ -164,7 +178,7 @@ internal static class Input
             // Give the independent message pump a turn before acquiring the ledger or attaching input.
             await observation.Invoke(() => { }, cancellation);
             return await context.Sta.Invoke(_ => ledger.WindowKeyUp(connection, new(handle, window.Id, Instance: window),
-                (ushort)key.Key, cancellation), cancellation);
+                (ushort)key.Key, cancellation, stroke.Extended), cancellation);
         };
         return async () =>
         {
@@ -178,15 +192,15 @@ internal static class Input
                 await observation.Invoke(() => watch = new RecipientWatch(observation, window, recipient), cancellation);
                 return await context.Sta.Invoke(_ =>
                 {
-                    if (SendWindowKeyEvents(window, [(key.Key, key.Extended, true)], cancellation, recipient, watch) == 0) return false;
+                    if (SendWindowKeyEvents(window, [(stroke, true)], cancellation, recipient, watch) == 0) return false;
                     retained = ledger.RecordWindowEvent(connection, new(handle, window.Id, recipient, window), (ushort)key.Key,
                         HoldKeyName(name), true, true,
-                        token => SendWindowKeyEvents(window, [(key.Key, key.Extended, false)], token, recipient, watch) != 0,
+                        token => SendWindowKeyEvents(window, [(stroke, false)], token, recipient, watch) != 0,
                         stillPressed =>
                         {
                             watch!.Dispose();
-                            if (!stillPressed) window.PressedKeys.Remove(key.Key);
-                        }, watch!.Current);
+                            if (!stillPressed) window.PressedKeys.Remove(stroke.Identity);
+                        }, watch!.Current, stroke.Extended);
                     return true;
                 }, cancellation);
             }
@@ -196,23 +210,24 @@ internal static class Input
 
     internal static Action ResolvePressWindowKey(WindowState window, string name, string[] modifiers, RequestContext context)
     {
-        var key = ResolveChord(name, modifiers, KeyboardLayout(window.Handle));
-        return ResolvePressWindowVk(window, key.Key, key.Extended, key.Modifiers, context);
+        var layout = KeyboardLayout(window.Handle);
+        var key = ResolveChord(name, modifiers, layout);
+        return ResolvePressWindowVk(window, key.Key, key.Extended, key.Modifiers, context, layout);
     }
 
     internal static void PressWindowVk(WindowState window, Forms.Keys key, bool extended, Forms.Keys[] modifiers, RequestContext context) =>
-        ResolvePressWindowVk(window, key, extended, modifiers, context)();
+        ResolvePressWindowVk(window, key, extended, modifiers, context, KeyboardLayout(window.Handle))();
 
-    private static Action ResolvePressWindowVk(WindowState window, Forms.Keys key, bool extended, Forms.Keys[] modifiers, RequestContext context)
+    private static Action ResolvePressWindowVk(WindowState window, Forms.Keys key, bool extended, Forms.Keys[] modifiers, RequestContext context, nint layout)
     {
         var keys = modifiers.Distinct()
-            .Select(modifier => (Key: modifier, Extended: modifier == Forms.Keys.LWin))
-            .Append((Key: key, Extended: extended)).ToArray();
+            .Select(modifier => WindowStroke.Resolve(modifier, modifier == Forms.Keys.LWin, layout))
+            .Append(WindowStroke.Resolve(key, extended, layout)).ToArray();
         foreach (var item in keys)
-            if (window.PressedKeys.Contains(item.Key))
+            if (window.PressedKeys.Contains(item.Identity))
                 throw new NativeFailure("INPUT_BUSY", "This key or button is already held; release it before a complete action uses it");
-        var events = keys.Select(item => (item.Key, item.Extended, Down: true))
-            .Concat(keys.Reverse().Select(item => (item.Key, item.Extended, Down: false))).ToArray();
+        var events = keys.Select(item => (item, Down: true))
+            .Concat(keys.Reverse().Select(item => (item, Down: false))).ToArray();
         return () => SendWindowKeyEvents(window, events, context.Cancellation);
     }
 
@@ -248,30 +263,29 @@ internal static class Input
         => WithWindowInputThread(window, context.Cancellation, (_, recipient) => recipient);
 
     // For a single event, return the control that accepted the post, or zero if nothing was queued.
-    private static nint SendWindowKeyEvents(WindowState window, (Forms.Keys Key, bool Extended, bool Down)[] events,
+    private static nint SendWindowKeyEvents(WindowState window, (WindowStroke Stroke, bool Down)[] events,
         CancellationToken cancellation, nint savedRecipient = 0, RecipientWatch? watch = null)
     {
         if (savedRecipient != 0 && watch?.Current() != true) throw RecipientWatch.Changed();
-        return WithWindowInputThread(window, cancellation, (targetThread, recipient) =>
+        return WithWindowInputThread(window, cancellation, (_, recipient) =>
         {
-            var layout = Win32.GetKeyboardLayout(targetThread);
             var state = new byte[256];
             if (!Win32.GetKeyboardState(state))
                 throw new NativeFailure("INPUT_UNAVAILABLE", $"Windows could not read the attached keyboard state (Win32 error {Marshal.GetLastWin32Error()})");
-            foreach (var pressed in window.PressedKeys) UpdateKeyboardState(state, pressed, down: true);
-            foreach (var key in events)
+            foreach (var pressed in window.PressedKeys) UpdateKeyboardState(state, pressed.Key, down: true);
+            foreach (var (key, down) in events)
             {
                 // On cancellation, finish only the ups for keys already sent in this chord.
                 if (events.Length == 1) cancellation.ThrowIfCancellationRequested();
-                else if (key.Down && cancellation.IsCancellationRequested) continue;
-                else if (!key.Down && !window.PressedKeys.Contains(key.Key)) continue;
-                UpdateKeyboardState(state, key.Key, key.Down);
+                else if (down && cancellation.IsCancellationRequested) continue;
+                else if (!down && !window.PressedKeys.Contains(key.Identity)) continue;
+                // Win32 has only one state byte per VK, even when both Enter identities are down.
+                UpdateKeyboardState(state, key.Key, down || window.PressedKeys.Contains((key.Key, !key.Extended)));
                 Win32.SetKeyboardState(state);
-                var scan = Win32.MapVirtualKeyEx(key.Key, 4, layout);
-                var parameter = 1u | ((scan & 0xFF) << 16);
-                if (key.Extended || (scan & 0xFF00) == 0xE000) parameter |= 1u << 24;
-                if (!key.Down) parameter |= (1u << 30) | (1u << 31);
-                var message = key.Down ? 0x0100u : 0x0101u;
+                var parameter = 1u | (key.Scan << 16);
+                if (key.Extended) parameter |= 1u << 24;
+                if (!down) parameter |= (1u << 30) | (1u << 31);
+                var message = down ? 0x0100u : 0x0101u;
 
                 if (watch != null)
                 {
@@ -292,8 +306,8 @@ internal static class Input
                 // If we use a persistant thread attached to the input queue, we can return immediately because the keyboard state is held.
                 Thread.Sleep(WindowMessageHoldMs);
 
-                if (key.Down) window.PressedKeys.Add(key.Key);
-                else if (watch == null) window.PressedKeys.Remove(key.Key); // held releases retire via the ledger
+                if (down) window.PressedKeys.Add(key.Identity);
+                else if (watch == null) window.PressedKeys.Remove(key.Identity); // held releases retire via the ledger
             }
             return recipient;
         }, savedRecipient);
@@ -435,8 +449,8 @@ internal static class Input
         var point = WindowMousePoint(window, recipient, screen);
         var parameter = unchecked((nint)((point.Y << 16) | (point.X & 0xFFFF)));
         var flags = buttons;
-        if (window.PressedKeys.Contains(Forms.Keys.ShiftKey)) flags |= Win32.MK_SHIFT;
-        if (window.PressedKeys.Contains(Forms.Keys.ControlKey)) flags |= Win32.MK_CONTROL;
+        if (window.PressedKeys.Contains((Forms.Keys.ShiftKey, false))) flags |= Win32.MK_SHIFT;
+        if (window.PressedKeys.Contains((Forms.Keys.ControlKey, false))) flags |= Win32.MK_CONTROL;
         var thread = Win32.GetCurrentThreadId();
         uint attachedThread = 0;
         if (window.PressedKeys.Count != 0)
@@ -455,7 +469,7 @@ internal static class Input
                 var state = new byte[256];
                 if (!Win32.GetKeyboardState(state))
                     throw new NativeFailure("INPUT_UNAVAILABLE", $"Windows could not read the attached keyboard state (Win32 error {Marshal.GetLastWin32Error()})");
-                foreach (var pressed in window.PressedKeys) UpdateKeyboardState(state, pressed, down: true);
+                foreach (var pressed in window.PressedKeys) UpdateKeyboardState(state, pressed.Key, down: true);
                 // DO NOT set the mouse button state in SetKeyboardState. This can cause VSCode to hang.
                 Win32.SetKeyboardState(state);
             }
@@ -534,21 +548,21 @@ internal static class Input
 
     // Posted mouse messages take modifiers from PressedKeys, which also drives the attached keyboard state.
     // Every name resolves before the first key is recorded, so an unknown modifier leaves PressedKeys untouched.
-    private static Forms.Keys[] WindowModifiers(WindowState window, string[] modifiers)
+    private static (Forms.Keys Key, bool Extended)[] WindowModifiers(WindowState window, string[] modifiers)
     {
-        var keys = ModifierKeys(modifiers);
+        var keys = ModifierKeys(modifiers).Select(key => (key, key == Forms.Keys.LWin)).ToArray();
         foreach (var key in keys)
             if (window.PressedKeys.Contains(key))
                 throw new NativeFailure("INPUT_BUSY", "This key or button is already held; release it before a complete action uses it");
         return keys;
     }
 
-    private static void HoldWindowModifiers(WindowState window, Forms.Keys[] keys)
+    private static void HoldWindowModifiers(WindowState window, (Forms.Keys Key, bool Extended)[] keys)
     {
         foreach (var key in keys) window.PressedKeys.Add(key);
     }
 
-    private static void ReleaseWindowModifiers(WindowState window, Forms.Keys[] keys)
+    private static void ReleaseWindowModifiers(WindowState window, (Forms.Keys Key, bool Extended)[] keys)
     {
         foreach (var key in keys) window.PressedKeys.Remove(key);
     }

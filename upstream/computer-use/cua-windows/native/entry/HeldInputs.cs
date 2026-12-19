@@ -8,9 +8,10 @@ internal sealed class HeldInputs(Action<Win32.Input> send)
 {
     internal readonly record struct Target(string AppHandle, nint Window, nint Recipient = 0, object? Instance = null);
     private sealed record Press(Guid Connection, Target Target, ushort Control, string Name, bool Keyboard, Func<CancellationToken, bool> Up,
-        Action<bool>? Forgotten = null, Func<bool>? Current = null)
+        Action<bool>? Forgotten = null, Func<bool>? Current = null, bool Extended = false)
     {
         internal bool System => Target.Recipient == 0;
+        internal bool SameControl(ushort code, bool extended) => Control == code && Extended == extended;
         internal bool SendUp(CancellationToken cancellation = default)
         {
             if (Current?.Invoke() == false)
@@ -74,20 +75,21 @@ internal sealed class HeldInputs(Action<Win32.Input> send)
 
     // Window messages participate in cleanup order without reserving a system control.
     internal bool RecordWindowEvent(Guid connection, Target target, ushort control, string name, bool keyboard, bool down,
-        Func<bool> up, Action<bool>? forgotten = null, Func<bool>? current = null) =>
-        RecordWindowEvent(connection, target, control, name, keyboard, down, _ => up(), forgotten, current);
+        Func<bool> up, Action<bool>? forgotten = null, Func<bool>? current = null, bool extended = false) =>
+        RecordWindowEvent(connection, target, control, name, keyboard, down, _ => up(), forgotten, current, extended);
 
     internal bool RecordWindowEvent(Guid connection, Target target, ushort control, string name, bool keyboard, bool down,
-        Func<CancellationToken, bool> up, Action<bool>? forgotten, Func<bool>? current)
+        Func<CancellationToken, bool> up, Action<bool>? forgotten, Func<bool>? current, bool extended)
     {
         if (target.Recipient == 0) return false;
         lock (gate)
         {
             var index = pressed.FindIndex(press => press.Connection == connection
-                && press.Target == target && press.Keyboard == keyboard && press.Control == control && (press.Current?.Invoke() ?? true));
+                && press.Target == target && press.Keyboard == keyboard && press.SameControl(control, extended)
+                && (press.Current?.Invoke() ?? true));
             if (down && index < 0)
             {
-                pressed.Add(new(connection, target, control, name, keyboard, up, forgotten, current));
+                pressed.Add(new(connection, target, control, name, keyboard, up, forgotten, current, extended));
                 return true;
             }
             if (!down && index >= 0) Forget(index);
@@ -96,13 +98,13 @@ internal sealed class HeldInputs(Action<Win32.Input> send)
     }
 
     // The selected edit may have changed. Resolve the owner before sending anything.
-    internal bool WindowKeyUp(Guid connection, Target window, ushort control, CancellationToken cancellation)
+    internal bool WindowKeyUp(Guid connection, Target window, ushort control, CancellationToken cancellation, bool extended = false)
     {
         lock (gate)
         {
             cancellation.ThrowIfCancellationRequested();
             var index = pressed.FindLastIndex(p => !p.System && p.Keyboard && p.Connection == connection
-                && p.Target.AppHandle == window.AppHandle && p.Target.Window == window.Window && p.Control == control);
+                && p.Target.AppHandle == window.AppHandle && p.Target.Window == window.Window && p.SameControl(control, extended));
             if (index < 0) throw new NativeFailure("INPUT_NOT_HELD", "This connection did not hold that key on the selected window");
             var press = pressed[index];
             try
@@ -197,6 +199,6 @@ internal sealed class HeldInputs(Action<Win32.Input> send)
         pressed.RemoveAt(index);
         released.Forgotten?.Invoke(pressed.Exists(p => !p.System && p.Keyboard && p.Connection == released.Connection
             && p.Target.AppHandle == released.Target.AppHandle && p.Target.Window == released.Target.Window
-            && ReferenceEquals(p.Target.Instance, released.Target.Instance) && p.Control == released.Control));
+            && ReferenceEquals(p.Target.Instance, released.Target.Instance) && p.SameControl(released.Control, released.Extended)));
     }
 }
