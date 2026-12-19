@@ -26,3 +26,19 @@ node bench/rc4/keyboard/replay.mjs "<Evidence 目录>"
 ## 收尾
 
 正常和失败路径均关闭本次靶子与连接，只清理本轮主机 `transfer`、独立构建目录、来宾 ID 目录。核对 `hostCleaned`、`cleanup.cleaned`、空的 `cleanup.remaining` 及原安装指纹未变，再重读三份 JSON 和四张 PNG。中断、忙、锁定、归属不明或缺清理回执时立即停测，按验收技能逐项核对 PID、路径、命令行与创建时间，不重放，不按名称杀进程。单轮或旧版证据不能代替同一候选的两次同因实测。
+
+## 05 · 双回车独立配对
+
+先遵守上面的授权、宿主、预检与清理要求，以及 [K4 的复核步骤](recipient.md)。仅限已审查、包含最新集成尖端的干净 `rc4/t05` 工作树。以下为窗口键盘任务，不是需要系统鼠标的 05 基准。按次串行，**每轮**先重读回执、确认清理并核对图片，才可继续。中转和原件限 `.scratch/rc4-sync/evidence/05/<id>`。
+
+```powershell
+node --test bench/rc4/host/*.test.mjs bench/rc4/keyboard/*.test.mjs
+node bench/rc4/host/verify.mjs enter-keyboard   # 原 03 序列，后端改用本单当前提交
+node bench/rc4/host/verify.mjs enter-pairs      # 同序列，再在同一 text2 上独立逐步验证 K2、K3
+node bench/rc4/host/verify.mjs enter-recipient  # 同一候选重跑 K4
+node bench/rc4/keyboard/replay.mjs "<单轮 Evidence 目录>"
+```
+
+`enter-pairs` 的 `guest.keyboard.baseEnd` 之前是原始序列，之后 `pairs` 按动作保存调用原文、独立截图观察的提醒与事件边界。前四组交换按下和显式松开顺序；另两组只松一个就报错；反向按下后只报错并再次报错。`reverse` 要求两种逆序清理都正确。快捷键必须拒绝同键和别名、允许另一回车；修饰键组必须保留 Shift 占用。每次捕获预期拒绝均在调用内完成，不让异常清理掩盖持有。
+
+`WindowMessage` 的 `enter`、`shift` 是靶子在收消息时通过 `GetKeyState` 观察到的高位，不是辅助程序的内部集合。两种回车共用 VK 13，扩展位取自消息位 24，另一回车还在时高位必须为 1。逐张核对四张基线图和按组命名的九张图：同一随机标题，首张 text1，其余 text2。`enter-recipient` 使用原 K4 判据和图片。取消和断连另由原生检查覆盖，不以这些程序错误代替真实断连。

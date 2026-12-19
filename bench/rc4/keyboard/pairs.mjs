@@ -61,7 +61,8 @@ export function evaluatePairs(record) {
   for (const { name, actions } of record.pairs) {
     const want = probes[name]
     assert.deepEqual(actions.map(a => a.op), want.map(s => s.op))
-    verdict[name] = true
+    // Both reverse orders must pass: never overwrite a failed F9 + Enter + keypad baseline.
+    verdict[name] ??= true
     for (const [i, a] of actions.entries()) {
       assert.equal(a.before, cursor)
       assert.ok(Number.isInteger(a.end) && a.end >= cursor && a.end <= events.length)
@@ -76,7 +77,8 @@ export function evaluatePairs(record) {
       const held = reminders(a.observation)
       if (a.op === 'fail') {
         assert.match(a.raw, /Error: rc4_pair_cleanup_probe\b/)
-        if (!equal(messages, want[i].keys) || held.length || !equal(state, want[i].keys.map((_, j) => [Number(j + 1 < messages.length), 0]))) verdict[name] = false
+        const expectedState = want[i].keys.map((_, j, keys) => [Number(j + 1 < keys.length), 0])
+        if (!equal(messages, want[i].keys) || held.length || !equal(state, expectedState)) verdict[name] = false
       } else {
         const result = JSON.parse(a.raw.split('\n')[0])
         if (!equal(held, reminders(a.raw)) || !scorePair({ result, messages, state, held }, want[i])) verdict[name] = false
