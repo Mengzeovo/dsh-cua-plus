@@ -1,0 +1,114 @@
+// Run by the lab controller only, from a hash-checked disposable directory.
+import assert from 'node:assert/strict'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
+import { join, resolve } from 'node:path'
+import { checkDesktop, checkDoctor, checkProvider, helper, version } from './guard.mjs'
+import { emit, run, runtime, sha } from './runtime.mjs'
+
+const [id, digest] = process.argv.slice(2)
+const env = process.env
+const root = resolve(import.meta.dirname, '../../..')
+const receipt = { id, machine: env.COMPUTERNAME, node: process.version, scratch: root, ok: false }
+const ps = code => JSON.parse(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
+  `$ErrorActionPreference='Stop'; ${code.join('; ')} | ConvertTo-Json -Compress -Depth 5`], { timeout: 30000 }))
+let sample = 0
+async function desktop() {
+  // Bypass the benchmark's 10s memoisation for each pre-input observation.
+  const d = (await import(`../../harness/desktop.mjs?read=${++sample}`)).desktopState()
+  checkDesktop(d)
+  return d
+}
+
+function session() {
+  return ps([
+    '$sid=(Get-Process -Id $PID).SessionId',
+    `$busy=@(Get-Process node,dsh-cua-windows,dsh-cua-fixture,"DeepSeek Harness" -ErrorAction SilentlyContinue | Where-Object Id -ne ${process.pid} | Select-Object Id,ProcessName)`,
+    '@{vm=(Get-CimInstance Win32_ComputerSystem).Manufacturer;sid=$sid;shell=[bool](Get-Process explorer | Where-Object SessionId -eq $sid);busy=$busy}',
+  ])
+}
+
+function environment(edge) {
+  return ps([
+    `Add-Type -Namespace Lab -Name Display -MemberDefinition '[DllImport("shcore.dll")] public static extern int GetScaleFactorForDevice(int device);'`,
+    '$display=@(Get-CimInstance Win32_VideoController | Where-Object CurrentHorizontalResolution | Select-Object CurrentHorizontalResolution,CurrentVerticalResolution)',
+    `@{os=(Get-CimInstance Win32_OperatingSystem).Version;display=$display;scalePercent=[Lab.Display]::GetScaleFactorForDevice(0);edge=(Get-Item -LiteralPath '${edge}').VersionInfo.ProductVersion}`,
+  ])
+}
+
+function processes() {
+  return ps([
+    `$all=@(Get-CimInstance Win32_Process -Filter "Name='dsh-cua-windows.exe' OR Name='DeepSeek Harness.exe' OR Name='dsh-cua-fixture.exe' OR Name='node.exe'")`,
+    '$helpers=@($all | Where-Object Name -eq dsh-cua-windows.exe | ForEach-Object { @{path=$_.ExecutablePath;pid=$_.ProcessId;start=[string]$_.CreationDate.Ticks;server=($_.CommandLine -like "*--shared-server*")} })',
+    '$hosts=@($all | Where-Object Name -eq "DeepSeek Harness.exe" | ForEach-Object { @{path=$_.ExecutablePath;pid=$_.ProcessId;parent=$_.ParentProcessId;start=[string]$_.CreationDate.Ticks;profile=($_.CommandLine -like "*--profile cua-mcp*");patch=($_.CommandLine -like "*--patch*")} })',
+    '$fixtures=@($all | Where-Object Name -eq dsh-cua-fixture.exe | Select-Object ProcessId,ExecutablePath)',
+    `$foreign=@($all | Where-Object { $_.Name -eq 'node.exe' -and $_.ProcessId -ne ${process.pid} } | Select-Object -ExpandProperty ProcessId)`,
+    '@{helpers=$helpers;hosts=$hosts;fixtures=$fixtures;foreign=$foreign}',
+  ])
+}
+
+async function verify() {
+  assert.match(id, /^rc4-[0-9a-f]{8}-[0-9a-f]{4}$/)
+  assert.equal(root, resolve(env.LOCALAPPDATA, id))
+  assert.equal(receipt.machine, 'DSH-CUA-WIN11')
+  assert.equal(env.DSH_CUA_ALLOW_INPUT, undefined)
+  assert.equal(env.DSH_CUA_ALLOW_LOCKED, undefined)
+  receipt.archive = sha(join(root, 'bundle.tar'))
+  assert.equal(receipt.archive, digest)
+  const manifest = JSON.parse(readFileSync(join(root, 'measurement.json'), 'utf8'))
+  assert.equal(manifest.id, id)
+  receipt.revision = manifest.revision
+  const home = join(root, 'home')
+  assert.ok(!existsSync(home))
+  mkdirSync(home)
+  for (const key of Object.keys(env)) if (/^(DSH_|ELECTRON_|NODE_OPTIONS$|NODE_PATH$)/i.test(key)) delete env[key]
+  Object.assign(env, { DSH_HOME: home, DSH_CUA_HOME: home, DSH_INSTALL_ROOT: root, DSH_CUA_ENV: 'vm', DSH_CUA_VARIANT: id })
+  process.chdir(join(root, 'bench'))
+  const { dshCli, dshExe, dshHome, browserPath } = await import('../../harness/paths.mjs')
+  const { nativeFixtureExe } = await import('../../harness/native-fixture.mjs')
+  assert.equal(dshHome, home)
+  assert.equal(dshExe, join(root, 'DeepSeek Harness.exe'))
+  receipt.launch = { dshExe, dshCli, home, profile: 'cua-mcp', patch: env.DSH_CUA_PATCH ?? null, allowed: [nativeFixtureExe] }
+  receipt.session = session()
+  receipt.desktop = await desktop()
+  checkDoctor({ ...receipt, feature: 'doctor', ready: true })
+  receipt.environment = environment(browserPath('edge'))
+  assert.ok(receipt.environment.display.length && receipt.environment.scalePercent > 0 && receipt.environment.edge)
+  assert.ok(Number(receipt.environment.os.split('.')[2]) >= 22000)
+  receipt.runtime = runtime(root)
+  assert.deepEqual(receipt.runtime, manifest.runtime)
+  const dsh = run(dshExe, ['--expose-internals', dshCli, '--version'], { env: { ...env, ELECTRON_RUN_AS_NODE: '1' }, timeout: 30000 })
+  receipt.dsh = dsh
+  assert.equal(dsh, version)
+  const { connectCua } = await import('../../harness/dsh-mcp.mjs')
+  const { smoke } = await import('./native.mjs')
+  const cua = await connectCua({ allowApps: [/dsh-cua-fixture/i] })
+  try {
+    const result = await cua.run('inspect(JSON.stringify(await cua.getCapabilities()))', 'Verify isolated Windows capabilities')
+    const caps = JSON.parse(result.text.split('\n')[0])
+    receipt.samples = []
+    async function recheck(pid) {
+      const live = processes()
+      const p = { ...caps, dsh, patch: receipt.launch.patch, ...live, desktop: await desktop() }
+      receipt.samples.push(p)
+      const server = checkProvider(p, join(root, helper))
+      assert.deepEqual(live.foreign, [])
+      assert.deepEqual(live.fixtures, pid ? [{ ProcessId: pid, ExecutablePath: nativeFixtureExe }] : [])
+      assert.ok(live.hosts.every(h => h.path === dshExe && h.patch === false))
+      const hosts = live.hosts.filter(h => h.parent === process.pid && h.profile)
+      assert.equal(hosts.length, 1, 'not the isolated cua-mcp process')
+      if (!receipt.provider) receipt.provider = { server, host: hosts[0] }
+      assert.deepEqual(receipt.provider, { server, host: hosts[0] })
+    }
+    await recheck()
+    await smoke({ cua, id, receipt, recheck })
+    await recheck()
+    receipt.grants = cua.elicitations.map(e => e.result.action)
+    assert.deepEqual(receipt.grants, ['accept'])
+  } finally { await cua.close() }
+  receipt.end = await desktop()
+  receipt.finalSession = session()
+  checkDoctor({ ...receipt, session: receipt.finalSession, desktop: receipt.end, feature: 'doctor', ready: true })
+}
+
+try { await verify(); receipt.ok = true } catch (error) { receipt.error = error.stack }
+emit(receipt)
