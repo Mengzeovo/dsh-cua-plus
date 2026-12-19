@@ -9,12 +9,13 @@ export const backendRevision = '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9'
 export const plusExe = 'native/bin/win-x64/dsh-cua-windows.exe'
 export const plusPatch = 'dev/cua-mcp.patch.yml'
 
-// rc.4 Desktop ships pnpm 11.28.5. Pin only the manifest, launcher and its JS bundle.
+// rc.4 Desktop ships pnpm 11.28.5. Pin only the manifest, launcher, JS bundle and link worker.
 const toolsDir = 'resources/runtime/primary-runtime/dependencies/pnpm/'
 export const launcher = toolsDir + 'bin/pnpm.mjs'
 export const linkTools = {
   [toolsDir + 'bin/pnpm.mjs']: 'ff3224d46b47fbb24a7e9fe15fededef7e00892d07d4e376b6762d4899906bfd',
   [toolsDir + 'dist/pnpm.mjs']: 'e3738fda08262f74611d7a1ffc11b3e87fa52b466c07eb73211d179ebcb98810',
+  [toolsDir + 'dist/worker.js']: '5878ae8493ead2e083a4fbf33844d2d463ecebb1a1cd3fc86c04be16721bf156',
   [toolsDir + 'package.json']: '2dd7bab34254562873ed6a748748f7259b727b143c2f8cca9966069cfdcae800',
 }
 export function measureTools(root) {
