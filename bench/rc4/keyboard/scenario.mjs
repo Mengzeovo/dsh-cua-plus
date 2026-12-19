@@ -12,7 +12,7 @@ export async function run({ cua, receipt, recheck }) {
   const fixture = await startNativeFixture({ mode: 'keyboard' })
   const { events, state, title, pid } = fixture
   const p = receipt.keyboard = { title, pid, events, actions: [] }
-  const pairs = receipt.feature === 'enter-pairs' ? await import('./pairs.mjs') : null
+  const pairs = ['enter-pairs', 'mouse-pairs'].includes(receipt.feature) ? await import('./pairs.mjs') : null
   const images = receipt.images = {}
   async function call(code, label) {
     await recheck(pid)

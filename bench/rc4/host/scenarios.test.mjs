@@ -64,3 +64,17 @@ test('任务 04 的候选必须来自已审查工作树及允许的差异', () =
     assert.throws(() => requireKeyboardCandidate('rc4/t04', [...allowed, path]))
   }
 })
+
+test('06 永久回归锁定同一干净版，仅附带本单协议客户端和静态场景', () => {
+  for (const feature of ['mouse-buttons', 'mouse-mixed', 'mouse-keyboard', 'mouse-pairs', 'mouse-recipient']) {
+    const mode = scenario(feature)
+    assert.equal(mode.partition, '06')
+    assert.equal(mode.backendRevision, 'clean-head')
+    assert.equal(mode.plus, true)
+    requireKeyboardCandidate('rc4/t06', ['bench/harness/dsh-mcp.mjs'], mode.partition)
+    for (const path of ['bench/harness/native-fixture.mjs', 'bench/rc4/mouse/../outside', 'package.json']) {
+      assert.throws(() => requireKeyboardCandidate('rc4/t06', [path], mode.partition))
+    }
+  }
+  assert.throws(() => scenario('mouse-pairs --patch alt'))
+})

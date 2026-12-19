@@ -37,10 +37,10 @@ const plan = [
   ['owner', 'left:up', '', 'f9 middle', 'WINDOW_CHANGED'],
   ['owner', 'error', 'origin:f9:up'], ['owner', 'inspect'],
   ['owner', 'origin', 'origin:move:0'], ['owner', 'left:down', 'origin:left:down:1', 'left'],
-  ['owner', 'f9:down', 'origin:f9:down', 'left f9'], ['peer', 'inspect', '', 'right f8'],
+  ['owner', 'f9:down', 'rebuild:f9:down', 'left f9'], ['peer', 'inspect', '', 'right f8'],
   ['peer', 'disconnect', 'origin:f8:up origin:right:up:0'],
   ['owner', 'inspect', '', 'left f9'], ['owner', 'left:up', 'origin:left:up:0', 'f9'],
-  ['owner', 'f9:up', 'origin:f9:up'], ['owner', 'error'], ['owner', 'inspect'],
+  ['owner', 'f9:up', 'rebuild:f9:up'], ['owner', 'error'], ['owner', 'inspect'],
   ['owner', 'right:down', 'origin:right:down:2', 'right'], ['owner', 'right:up', 'origin:right:up:0'],
 ]
 
@@ -141,7 +141,10 @@ export function evaluateMixed(p) {
   const clients = {}
   const verdict = { ownership: true, messages: true, reminders: true, error: true, cancel: true, reset: true,
     disconnect: true, invalid: true, reuse: true }
-  const byName = { origin, outside, other }
+  // UIA Invoke puts focus on the rebuild button. Fresh keyboard downs now belong there.
+  const hwnd = /\[42\/(\d+)\] Button .*automationId="rebuild"/.exec(p.tree)?.[1]
+  assert.ok(hwnd)
+  const byName = { origin, outside, other, rebuild: { hwnd, window: id } }
   for (const [i, e] of events.entries()) {
     assert.equal(e.seq, i + 1)
     assert.equal(e.pointer, origin.pointer)
@@ -167,7 +170,7 @@ export function evaluateMixed(p) {
       `${e.field}:${e.value}` + (e.via === 'Mouse' ? ':' + e.mask : ''))
     const expected = words(messages)
     // Check each receiver independently. The native callback test proves cross-window dispatch order.
-    const group = values => ['origin', 'outside', 'other'].map(name => values.filter(v => v.startsWith(name + ':')))
+    const group = values => ['origin', 'outside', 'other', 'rebuild'].map(name => values.filter(v => v.startsWith(name + ':')))
     const matched = actual.length === expected.length && equal(group(actual), group(expected))
     verdict.messages &&= matched
     if (op === 'identify') {
