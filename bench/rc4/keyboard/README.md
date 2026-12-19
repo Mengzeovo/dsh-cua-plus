@@ -4,7 +4,7 @@
 
 ## 启动前
 
-先遵守 [隔离宿主说明](../host/README.md) 的所有前置和授权要求。在当前映射下，专用 Windows 主机上的干净独立 Git 工作树须可访问固定提交，主工作树提供已配置的只读共享 `plus` 和原验收技能。无需实验副本、个人目录或旧进程。需要 Node 24、npm 配套离线缓存（含锁内 esbuild 和 win32-x64）、.NET 10 SDK 与已缓存的 NuGet 依赖。不自行为缺失项安装或联网。
+先遵守 [隔离宿主说明](../host/README.md) 的所有前置和授权要求。在当前映射下，专用 Windows 主机上的干净独立 Git 工作树须可访问固定提交，主工作树提供已配置的只读共享 `plus` 和原验收技能。无需实验副本、个人目录或旧进程。需要 Node 24、npm 配套离线缓存（含锁内 esbuild 和 win32-x64）、.NET 10 SDK 与已缓存的 NuGet 依赖。不自行为缺失项安装或联网。官方宿主中另只取随附 pnpm 11.28.5 的清单、入口、JS 主包和 worker 共四个固定哈希文件。临时 home、store、缓存全在本轮 ID 内，只允许本次 link:。链接前在该副本核对 offline=true、ignore-scripts=true、update-notifier=false 及实际存储路径。
 
 ```powershell
 node --test bench/rc4/host/guard.test.mjs bench/rc4/keyboard/guard.test.mjs
@@ -19,7 +19,7 @@ node bench/rc4/keyboard/replay.mjs "<Evidence 目录>"
 ## 判读
 
 - `report.json` 的 `build.backendRevision`、`build.driverRevision`、`build.inputs` 和 `build.files` 分别记录来源和摘要；`guest.build` 在来宾重算载荷，`guest.runtime` 记录单独的官方宿主。不要用 `runtime.exe` 当作 Plus 进程身份。
-- `guest.keyboard` 记录目标标题、窗口 ID、控件 HWND、初始树、每一步派发原文和提醒。`events` 的 `seq` 是独立窗体顺序，`WindowMessage` 值为 `接收者:VK:方向:扩展位`，`focus` 是当时焦点。读树只在建立初始焦点前进行；此后用公开窗口截图和窗体焦点事件观察，不再遍历树。依次核对 `text1.png`、`text2.png`、`explicit.png`、`after.png` 是同一随机标题，焦点标签和高亮分别为 text1、text2、text2、text2。
+- `guest.keyboard` 记录目标标题、窗口 ID、控件 HWND、初始树、每一步派发原文和提醒。`events` 的 `seq` 是独立窗体顺序，`WindowMessage` 值为 `接收者:VK:方向:扩展位`，`focus` 是当时焦点。仅在第一次点击前读取一次 maxDepth=2 的树，命名容器 text1Target 和 text2Target 完全由对应原生输入框覆盖。点击容器中心后以实际文本框的 MouseDown、GotFocus 或既有焦点及独立 HWND 核实命中，不把容器 ID 当作接收者。Shown 后到首击前不得有焦点变化；此后用窗口截图和焦点事件观察，不再遍历编辑区。依次核对 `text1.png`、`text2.png`、`explicit.png`、`after.png` 是同一随机标题，焦点标签和高亮分别为 text1、text2、text2、text2。
 - F7 同框各一次，F8 只应在 text1 成对，松开时焦点仍在 text2，提醒立即清空。`explicit` 在故意报错之前独立计算，后来的补发不能修正这个结果。随后在 text2 依次按 F9、普通回车和小键盘回车，核对三项持有；`rc4_keyboard_cleanup_probe` 之后严格要求小键盘回车、普通回车、F9 逆序各一次，且没有迟到的 F8 或残留提醒。
 - 错投、漏发、重复、迟到、提醒有误均不是通过。完整现场即使有缺陷，仍须保住 `verdict` 各项和原始消息；产品断言为假时真实入口及离线重读都须非零退出。未见识别码、失焦、观察扰动、靶子或环境身份不符、数据缺失、清理异常不得当作复现。退出 0 仍需人工核对图片。
 
