@@ -48,7 +48,7 @@ const disconnect = plan.findIndex(([, op]) => op === 'disconnect')
 export const mixedSamples = [
   false, false, false, false, false, // initial, select, tree, screenshot, before peer
   true, true, // peer capabilities, selection
-  ...plan.slice(0, disconnect).map(() => true), true, // before close
+  ...plan.slice(0, disconnect).map(() => true), true, true, // cancellation barrier + before close
   false, ...plan.slice(disconnect + 1).map(() => false), false, false, false,
 ]
 const first = text => JSON.parse(text.split('\n')[0])
@@ -69,7 +69,7 @@ export async function runMixed({ cua, fixture, recheck, withPeer, p, app }) {
     p.steps.push(s)
     const run = async code => (await client.run(code, 'Mixed input: ' + op)).text
     if (op === 'identify') s.raw = await run(identify)
-    else if (op === 'select') s.raw = await run(select + '\ninspect(JSON.stringify(fx.app.appHandle))')
+    else if (op === 'select') s.raw = await run(select + '\n' + identify)
     else if (op === 'inspect') s.raw = await run('inspect(JSON.stringify(typeof globalThis.fx))')
     else if (op === 'error') {
       try { await run(`throw new Error('rc4_mixed_failure')`) } catch (e) { s.raw = e.message }
@@ -85,6 +85,9 @@ export async function runMixed({ cua, fixture, recheck, withPeer, p, app }) {
         assert.equal(events[s.before]?.value, 'middle:down')
         assert.equal(events.length, s.before + 1)
       })
+      // A synchronous identity sample can delay stdout event delivery; await a serialization barrier.
+      await recheck(pid)
+      s.barrier = await run('inspect(JSON.stringify("cancel barrier"))')
     } else {
       const [kind, dir] = op.split(':')
       const target = kind === 'other' ? 'fx.other' : 'fx.win'
@@ -175,12 +178,16 @@ export function evaluateMixed(p) {
       clients[who] = handle.app
     } else if (op === 'select') {
       assert.equal(first(s.raw).windowId, id)
-      clients[who] = JSON.parse(s.raw.split('\n')[1])
+      const selection = JSON.parse(s.raw.split('\n')[1])
+      assert.equal(selection.other, other.window)
+      clients[who] = selection.app
     } else if (op === 'cancel') {
       const { requestId, started, sent } = s.cancel
       assert.ok(Number.isSafeInteger(requestId) && requestId > 0)
+      assert.equal(first(s.barrier), 'cancel barrier')
+      assert.deepEqual(reminder(s.barrier, clients[who], id, other.window), [])
       verdict.cancel &&= matched && started <= received[0].at && received[0].at <= sent && received[1].at >= sent &&
-        steps[i + 1].finished - started < 30000 && received.at(-1).at <= steps[i + 1].finished
+        s.finished - started < 30000 && received.at(-1).at <= s.finished
       continue
     } else if (op === 'disconnect') {
       verdict.disconnect &&= matched && !close.forced && close.code === 0 && close.finished >= close.started &&

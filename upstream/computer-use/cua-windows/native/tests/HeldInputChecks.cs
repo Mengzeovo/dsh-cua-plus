@@ -258,6 +258,32 @@ internal static class HeldInputChecks
         check(inputs.Release(a, default).Length == 2 && inputs.Release(b, default).Length == 1
             && events.Skip(start).SequenceEqual(["owner up", "mouse", "119:up", "peer up"]), "Reverse cleanup remains connection-local");
 
+        // Cross-window receipt order is not dispatch order: observe the actual release callbacks.
+        var sibling = new HeldInputs.Target("app", 73, 21);
+        bool Mouse(Guid owner, HeldInputs.Target site, string label, Func<bool>? current = null) =>
+            inputs.RecordWindowEvent(owner, site, 1, "left", false, true, () => Post(label), current: current);
+        start = events.Count;
+        check(Mouse(a, child, "main left") && Mouse(b, child, "peer left"), "A window button is local to each connection");
+        inputs.RecordWindowEvent(a, child, 120, "f9", true, true, () => Post("main f9"));
+        check(Mouse(a, sibling, "other left"), "The other window may hold the same button");
+        inputs.RecordWindowEvent(a, sibling, 4, "middle", false, true, () => Post("gone"), current: () => false);
+        check(inputs.Release(a, default).Length == 3 && inputs.Release(a, default).Length == 0
+            && events.Skip(start).SequenceEqual(["other left", "main f9", "main left"]) && inputs.Get(b).Length == 1,
+            "Ignore an invalid capture and dispatch the remaining cross-window releases in reverse order, once");
+        foreach (var occupied in new[] { true, false })
+        {
+            using var queue = new SemaphoreSlim(occupied ? 0 : 1, 1);
+            start = events.Count;
+            Mouse(a, child, "left");
+            inputs.RecordWindowEvent(a, child, 120, "f9", true, true, () => Post("f9"));
+            inputs.RecordWindowEvent(a, sibling, 4, "middle", false, true, () => Post("middle"));
+            inputs.ReleaseOnDisconnect(a, queue, occupied ? 0 : 1000, OnDesktop).GetAwaiter().GetResult();
+            check(events.Skip(start).SequenceEqual(occupied ? Array.Empty<string>() : ["middle", "f9", "left"])
+                && inputs.Get(a).Length == 0 && inputs.Get(b).Length == 1 && inputs.Release(a, default).Length == 0,
+                "Mixed disconnect respects the deadline, including expiry before dispatch, and leaves the peer untouched");
+        }
+        check(inputs.Release(b, default).Length == 1 && events.Last() == "peer left", "The peer keeps its own button");
+
         Key(a, 87, "w");
         Key(b, 68, "d");
         var beforeRelease = events.Count;
