@@ -273,26 +273,31 @@ internal static class Input
             if (!Win32.GetKeyboardState(state))
                 throw new NativeFailure("INPUT_UNAVAILABLE", $"Windows could not read the attached keyboard state (Win32 error {Marshal.GetLastWin32Error()})");
             foreach (var pressed in window.PressedKeys) UpdateKeyboardState(state, pressed.Key, down: true);
+            var next = new byte[state.Length];
             bool Post(WindowStroke key, bool down, bool cleanup = false)
             {
-                if (!cleanup) cancellation.ThrowIfCancellationRequested();
                 bool Current() => watch?.Current() ?? (window.IsCurrent && Win32.IsWindow(recipient)
                     && InputFocus.BelongsToWindow(window.Handle, recipient, Win32.IsChild));
-                if (!Current()) throw RecipientWatch.Changed();
                 // Win32 has only one state byte per VK, even when both Enter identities are down.
-                UpdateKeyboardState(state, key.Key, down || window.PressedKeys.Contains((key.Key, !key.Extended)));
-                Win32.SetKeyboardState(state);
+                // Win32 requires setting the attached state before posting. Commit it only on success;
+                // otherwise a later cleanup up can expose a key whose down was refused.
+                state.CopyTo(next, 0);
+                UpdateKeyboardState(next, key.Key, down || window.PressedKeys.Contains((key.Key, !key.Extended)));
                 var parameter = 1u | (key.Scan << 16);
                 if (key.Extended) parameter |= 1u << 24;
                 if (!down) parameter |= (1u << 30) | (1u << 31);
                 var message = down ? 0x0100u : 0x0101u;
 
                 if (!cleanup) cancellation.ThrowIfCancellationRequested();
+                if (!Current()) throw RecipientWatch.Changed();
+                Win32.SetKeyboardState(next);
                 if (!Win32.PostMessage(recipient, message, (nuint)(int)key.Key, unchecked((nint)(int)parameter)))
                 {
+                    Win32.SetKeyboardState(state);
                     if (!Current()) throw RecipientWatch.Changed();
                     return false;
                 }
+                (state, next) = (next, state);
 
                 // Unlike system generated message or SendInput, application posted message doesn't carry a snapshot of keyboard state.
                 // SendMessage invokes target WndProc directly and behaves differently. The best thing we can do is to wait for some time for target window to process the message.
