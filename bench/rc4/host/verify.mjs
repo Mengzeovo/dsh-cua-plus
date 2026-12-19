@@ -37,7 +37,8 @@ function pack() {
   const files = ['DeepSeek Harness.exe', 'icudtl.dat', 'ffmpeg.dll', 'snapshot_blob.bin', 'v8_context_snapshot.bin',
     'resources/app.asar', helper, helper + '.config', ...native,
     // DSH walks the installation dependency graph even for the minimal cua-mcp profile.
-    ...['@deepseek-ai/libreoffice-kit', '@deepseek-ai/libreoffice-kit-win32-x64', '@swc/helpers', 'base64-js',
+    ...['@deepseek-ai/dsh-session-log-export/node_modules/fflate',
+      '@deepseek-ai/libreoffice-kit', '@deepseek-ai/libreoffice-kit-win32-x64', '@swc/helpers', 'base64-js',
       'brotli', 'clone', 'dfa', 'fast-deep-equal', 'fflate', 'fontkit', 'pako', 'restructure', 'saxes', 'tiny-inflate',
       'unicode-properties', 'unicode-trie', 'xmlchars'].map(name => `${modules}/${name}/package.json`),
     ...['fast-deep-equal/index.js', 'fast-deep-equal/es6/index.js',
