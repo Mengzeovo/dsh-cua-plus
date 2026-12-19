@@ -27,6 +27,24 @@ internal sealed class RecipientLifetime(nint window, nint recipient, uint proces
     }
 }
 
+// Per operation, including the cancellation check made by the STA after its work returns.
+internal sealed class WindowDispatch
+{
+    internal bool Posted { get; set; }
+    internal bool CleanupFailed { get; set; }
+
+    internal async Task Run(Func<Task> perform)
+    {
+        try { await perform(); }
+        catch (NativeFailure error) when (Posted) { throw Partial(error.Code, error.Message); }
+        catch (OperationCanceledException) when (Posted) { throw Partial("NATIVE_CANCELLED", "Native operation cancelled."); }
+    }
+
+    private NativeFailure Partial(string code, string reason) => new(code,
+        "Input may have partially taken effect; observe before further input. " +
+        (CleanupFailed ? "A required release failed. " : "") + reason);
+}
+
 internal static class InputFocus
 {
     internal static bool BelongsToWindow(nint window, nint focused, Func<nint, nint, bool> isChild) =>

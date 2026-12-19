@@ -224,7 +224,12 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     });
                 }
                 var post = await sta.Invoke(_ => Input.ResolvePressWindowKey(target, String(parameters, "key"), Modifiers(parameters), context), cancellation);
-                return new(async () => { await sta.Invoke(post, cancellation); return Completed(target); });
+                return new(async () =>
+                {
+                    try { await context.Dispatch.Run(() => sta.Invoke(post, cancellation)); }
+                    finally { if (context.Dispatch.Posted) Record(target); }
+                    return SampleActionResult();
+                });
             }
             case "toggleMouse":
             {

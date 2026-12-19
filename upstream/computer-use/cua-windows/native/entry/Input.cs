@@ -228,7 +228,7 @@ internal static class Input
                 throw new NativeFailure("INPUT_BUSY", "This key or button is already held; release it before a complete action uses it");
         var events = keys.Select(item => (item, Down: true))
             .Concat(keys.Reverse().Select(item => (item, Down: false))).ToArray();
-        return () => SendWindowKeyEvents(window, events, context.Cancellation);
+        return () => SendWindowKeyEvents(window, events, context.Cancellation, dispatch: context.Dispatch);
     }
 
     private static T WithWindowInputThread<T>(WindowState window, CancellationToken cancellation, Func<uint, nint, T> action, nint savedRecipient = 0)
@@ -264,7 +264,7 @@ internal static class Input
 
     // For a single event, return the control that accepted the post, or zero if nothing was queued.
     private static nint SendWindowKeyEvents(WindowState window, (WindowStroke Stroke, bool Down)[] events,
-        CancellationToken cancellation, nint savedRecipient = 0, RecipientWatch? watch = null)
+        CancellationToken cancellation, nint savedRecipient = 0, RecipientWatch? watch = null, WindowDispatch? dispatch = null)
     {
         if (savedRecipient != 0 && watch?.Current() != true) throw RecipientWatch.Changed();
         return WithWindowInputThread(window, cancellation, (_, recipient) =>
@@ -273,12 +273,12 @@ internal static class Input
             if (!Win32.GetKeyboardState(state))
                 throw new NativeFailure("INPUT_UNAVAILABLE", $"Windows could not read the attached keyboard state (Win32 error {Marshal.GetLastWin32Error()})");
             foreach (var pressed in window.PressedKeys) UpdateKeyboardState(state, pressed.Key, down: true);
-            foreach (var (key, down) in events)
+            bool Post(WindowStroke key, bool down, bool cleanup = false)
             {
-                // On cancellation, finish only the ups for keys already sent in this chord.
-                if (events.Length == 1) cancellation.ThrowIfCancellationRequested();
-                else if (down && cancellation.IsCancellationRequested) continue;
-                else if (!down && !window.PressedKeys.Contains(key.Identity)) continue;
+                if (!cleanup) cancellation.ThrowIfCancellationRequested();
+                bool Current() => watch?.Current() ?? (window.IsCurrent && Win32.IsWindow(recipient)
+                    && InputFocus.BelongsToWindow(window.Handle, recipient, Win32.IsChild));
+                if (!Current()) throw RecipientWatch.Changed();
                 // Win32 has only one state byte per VK, even when both Enter identities are down.
                 UpdateKeyboardState(state, key.Key, down || window.PressedKeys.Contains((key.Key, !key.Extended)));
                 Win32.SetKeyboardState(state);
@@ -287,16 +287,11 @@ internal static class Input
                 if (!down) parameter |= (1u << 30) | (1u << 31);
                 var message = down ? 0x0100u : 0x0101u;
 
-                if (watch != null)
+                if (!cleanup) cancellation.ThrowIfCancellationRequested();
+                if (!Win32.PostMessage(recipient, message, (nuint)(int)key.Key, unchecked((nint)(int)parameter)))
                 {
-                    if (!watch.Current()) throw RecipientWatch.Changed();
-                    cancellation.ThrowIfCancellationRequested();
-                }
-                var posted = Win32.PostMessage(recipient, message, (nuint)(int)key.Key, unchecked((nint)(int)parameter));
-                if (!posted && events.Length == 1)
-                {
-                    if (watch?.Current() == false) throw RecipientWatch.Changed();
-                    return 0;
+                    if (!Current()) throw RecipientWatch.Changed();
+                    return false;
                 }
 
                 // Unlike system generated message or SendInput, application posted message doesn't carry a snapshot of keyboard state.
@@ -306,10 +301,37 @@ internal static class Input
                 // If we use a persistant thread attached to the input queue, we can return immediately because the keyboard state is held.
                 Thread.Sleep(WindowMessageHoldMs);
 
-                if (down) window.PressedKeys.Add(key.Identity);
-                else if (watch == null) window.PressedKeys.Remove(key.Identity); // held releases retire via the ledger
+                return true;
             }
-            return recipient;
+
+            if (dispatch == null)
+            {
+                var (stroke, down) = events.Single();
+                if (!Post(stroke, down)) return 0;
+                if (down) window.PressedKeys.Add(stroke.Identity); // held releases retire via the ledger
+                return recipient;
+            }
+
+            // The accepted downs form a prefix; each accepted up consumes its last entry.
+            var owed = 0;
+            try
+            {
+                foreach (var (key, down) in events)
+                {
+                    if (!Post(key, down)) throw new NativeFailure("INPUT_BLOCKED", "Windows refused a keyboard message.");
+                    dispatch.Posted = true;
+                    owed += down ? 1 : -1;
+                }
+                return recipient;
+            }
+            finally
+            {
+                while (owed > 0)
+                {
+                    try { if (!Post(events[--owed].Stroke, false, cleanup: true)) dispatch.CleanupFailed = true; }
+                    catch (NativeFailure) { dispatch.CleanupFailed = true; }
+                }
+            }
         }, savedRecipient);
     }
 

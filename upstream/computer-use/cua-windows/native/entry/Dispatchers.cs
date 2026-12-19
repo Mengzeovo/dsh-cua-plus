@@ -147,6 +147,7 @@ internal sealed class RequestContext(NativeConfig config, CancellationToken canc
     internal MtaDispatcher Mta { get; } = mta;
     internal StaDispatcher Sta { get; } = sta;
     internal HeldInputs HeldInputs { get; } = heldInputs;
+    internal WindowDispatch Dispatch { get; } = new();
     internal void Check() => Cancellation.ThrowIfCancellationRequested();
 
     internal T Ax<T>(Func<T> call)
