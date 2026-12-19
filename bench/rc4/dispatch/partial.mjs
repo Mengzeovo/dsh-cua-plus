@@ -34,7 +34,7 @@ export async function run({ cua, fixture, recheck, withPeer, p, app, receipt }) 
   p.trace = readFileSync(trace, 'utf8').trim().split('\n').map(line => JSON.parse(line))
 }
 
-export function evaluate(p) {
+export function evaluate(p, feature, build) {
   assert.deepEqual(p.peer, p.window)
   assert.match(p.title, /^dsh-cua dispatch [a-f0-9]{6}$/)
   assert.equal(p.window.title, p.title)
@@ -56,6 +56,8 @@ export function evaluate(p) {
   assert.equal(p.steps[0].before, 3)
   const action = first(p.steps[0].raw)
   return {
+    ...(['1f147e7ef1f4439c9dbbded6e18473d3354f9270', '0cbc21b67ce86b025ce3714b1705fd5fd9b4c96c'].includes(build?.driverRevision)
+      ? {} : { keyState: received.every(e => e.f9 === 0) }),
     partial: !!call.error && call.result === null && /partial/i.test(action.message) && action.dispatched === undefined,
     cleanup: equal(attempts.slice(2), [[257, 16, true]]),
     messages: equal(received.map(e => [e.hwnd, e.value]), [[a.hwnd, 'shift:down'], [a.hwnd, 'shift:up']]),

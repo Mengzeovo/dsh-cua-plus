@@ -7,6 +7,7 @@ using System.Windows.Forms;
 sealed class Fixture : IMessageFilter
 {
     [DllImport("user32.dll")] static extern bool SetProcessDPIAware();
+    [DllImport("user32.dll")] static extern short GetKeyState(int key);
     readonly Form main = new Form();
     sealed class Passive : Form { protected override bool ShowWithoutActivation { get { return true; } } }
     readonly Form sibling = new Passive();
@@ -47,7 +48,8 @@ sealed class Fixture : IMessageFilter
         Console.WriteLine("{\"seq\":" + (++sequence) + ",\"field\":\"" + (via == "Shown" ? "ready" : c.Name) +
             "\",\"via\":\"" + via + "\",\"value\":\"" + value + "\",\"hwnd\":\"" + c.Handle.ToInt64() +
             "\",\"window\":\"" + c.FindForm().Handle.ToInt64() + "\",\"pointer\":\"" + pos.X + ":" + pos.Y +
-            "\",\"mask\":" + mask + ",\"x\":" + (x + origin.X) + ",\"y\":" + (y + origin.Y) + "}");
+            "\",\"f9\":" + (GetKeyState(120) < 0 ? 1 : 0) +
+            ",\"mask\":" + mask + ",\"x\":" + (x + origin.X) + ",\"y\":" + (y + origin.Y) + "}");
         Console.Out.Flush();
     }
 
