@@ -8,13 +8,16 @@ export function scenario(feature) {
   const candidate = { partition: '04', keyboard: true, plus: true, backendRevision: 'clean-head' }
   if (feature === 'candidate-keyboard') return candidate
   if (feature === 'candidate-recipient') return { ...candidate, recipient: true }
+  if (feature === 'enter-keyboard') return { ...candidate, partition: '05' }
+  if (feature === 'enter-recipient') return { ...candidate, partition: '05', recipient: true }
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }
 }
 
 // New tasks must explicitly register their own branch and evidence partition after review.
-export function requireKeyboardCandidate(branch, changed) {
-  assert.equal(branch, 'rc4/t04')
+export function requireKeyboardCandidate(branch, changed, partition = '04') {
+  assert.ok(partition === '04' || partition === '05')
+  assert.equal(branch, 'rc4/t' + partition)
   for (const path of changed) {
     assert.ok(new RegExp('^bench/rc4/(keyboard|host)/[a-zA-Z0-9_.-]+$').test(path) ||
       new RegExp('^upstream/computer-use/cua-windows/native/(entry|tests)/[a-zA-Z0-9_.-]+[.]cs$').test(path),

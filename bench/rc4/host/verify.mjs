@@ -45,7 +45,7 @@ function pack() {
     git('merge-base', '--is-ancestor', plus.backendRevision, report.integration)
     report.branch = git('branch', '--show-current')
     report.changed = git('diff', '--no-renames', '--name-only', report.integration, report.revision).split(/\r?\n/)
-    requireKeyboardCandidate(report.branch, report.changed)
+    requireKeyboardCandidate(report.branch, report.changed, partition)
   }
   const root = dirname(process.env.DSH_NODE_EXECUTABLE)
   report.runtime = runtime(root)

@@ -41,7 +41,7 @@ assert.equal(g.linkConfig.ignoreScripts, 'true')
 for (const key of ['cache', 'store']) assert.equal(win32.normalize(g.linkConfig[key]), win32.join(g.launch.home, key))
 if (mode.backendRevision === 'clean-head') {
   assert.match(r.integration, /^[a-f0-9]{40}$/)
-  requireKeyboardCandidate(r.branch, r.changed)
+  requireKeyboardCandidate(r.branch, r.changed, mode.partition)
   assert.equal(r.build.backendRevision, r.revision)
 } else assert.equal(r.build.backendRevision, backendRevision)
 assert.equal(r.build.driverRevision, r.revision)

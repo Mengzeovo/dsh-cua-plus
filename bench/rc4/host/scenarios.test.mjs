@@ -30,6 +30,19 @@ test('实验室仅允许已审查模式，后端、场景和证据分区彼此�
 })
 
 import { requireKeyboardCandidate } from './scenarios.mjs'
+test('05 仅限独立任务分支，不与 03 固定样本或 04 候选交叉使用', () => {
+  const mode = { partition: '05', keyboard: true, plus: true, backendRevision: 'clean-head' }
+  assert.deepEqual(scenario('enter-keyboard'), mode)
+  assert.deepEqual(scenario('enter-recipient'), { ...mode, recipient: true })
+  const files = ['bench/rc4/host/verify.mjs', 'upstream/computer-use/cua-windows/native/tests/Input.cs']
+  requireKeyboardCandidate('rc4/t05', files, '05')
+  for (const partition of ['04', '03', '05a', '11']) assert.throws(() => requireKeyboardCandidate('rc4/t05', files, partition))
+  for (const branch of ['rc4/t04', 'main', 'rc4/t05-extra', 'integration/rc4-sync']) {
+    assert.throws(() => requireKeyboardCandidate(branch, files, '05'))
+  }
+  assert.throws(() => requireKeyboardCandidate('rc4/t05', [...files, 'dev/cua-mcp.patch.yml'], '05'))
+})
+
 test('任务 04 的候选必须来自已审查工作树及允许的差异', () => {
   const candidate = { partition: '04', keyboard: true, plus: true, backendRevision: 'clean-head' }
   assert.deepEqual(scenario('candidate-keyboard'), candidate)
