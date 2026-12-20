@@ -32,20 +32,29 @@ internal readonly record struct TreeReadOutcome(bool Truncated, bool HasUnreadab
 
 internal static class AccessibilityTreeRead
 {
-    // Narrow probes (<=32 elements) stay on per-node walking so they remain interruptible per element
-    // and avoid fetching or pinning a large window's full cached subtree.
-    internal const int SmallElementLimit = 32;
+    // Narrow reads must not fetch a whole subtree, including on the very first
+    // observation (no full-tree sizing pass). D2 can use a single level of cache.
+    internal const int SmallElementLimit = 128;
+    private const int BulkMinimum = 512;
+    private const int ShallowDepthLimit = 12;
 
     internal static TreeReadStrategy SelectStrategy(int maximumElements, int maximumDepth)
     {
         if (maximumElements <= SmallElementLimit || maximumDepth <= 1) return TreeReadStrategy.ElementWalker;
         if (maximumDepth == 2) return TreeReadStrategy.ElementAndChildren;
+        // Switching at 65/129 or D4 just moves the cliff. Keep the intermediate
+        // band interruptible; wide and default requests still use the batch path.
+        if (maximumElements < BulkMinimum || maximumDepth <= ShallowDepthLimit) return TreeReadStrategy.ElementWalker;
         return TreeReadStrategy.Subtree;
     }
 
+    // RPC_E_SERVERCALL_RETRYLATER and UIA_E_ELEMENTNOTAVAILABLE are transient;
+    // a generic COMException can just as easily mean denied, timed out or out of memory.
+    internal static bool IsTransientProviderError(Exception error) => error is COMException com
+        && com.HResult is unchecked((int)0x8001010A) or unchecked((int)0x80040201);
+
     internal static bool IsPrefetchFallbackException(Exception error) =>
-        error is not OperationCanceledException and not NativeFailure
-        && error is ElementNotAvailableException or COMException or InvalidOperationException;
+        error is ElementNotAvailableException || IsTransientProviderError(error);
 
     internal static string? FormatRuntimeId(int[]? parts)
     {
@@ -74,7 +83,7 @@ internal static class AccessibilityTreeRead
         Action<string, TElement, string> retain,
         Func<Exception, bool>? isPrefetchFallback = null) where TElement : class
     {
-        var fallbackPredicate = isPrefetchFallback ?? IsPrefetchFallbackException;
+        adapter.Check();
         var strategy = SelectStrategy(maximumElements, maximumDepth);
         var effectiveStrategy = strategy;
         TElement rootElement;
@@ -88,9 +97,10 @@ internal static class AccessibilityTreeRead
             {
                 rootElement = adapter.FetchRoot(strategy);
             }
-            catch (Exception error) when (error is not OperationCanceledException and not NativeFailure
-                && fallbackPredicate(error) && adapter.IsWindowCurrent())
+            catch (Exception error) when (IsPrefetchFallbackException(error) && (isPrefetchFallback?.Invoke(error) ?? true))
             {
+                adapter.Check();
+                if (!adapter.IsWindowCurrent()) throw;
                 adapter.Check();
                 effectiveStrategy = TreeReadStrategy.ElementWalker;
                 rootElement = adapter.FetchRoot(TreeReadStrategy.ElementWalker);

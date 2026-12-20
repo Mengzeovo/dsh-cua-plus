@@ -6,27 +6,16 @@ using DeepSeek.Cua.Windows;
 
 internal static class AccessibilityTreeReadChecks
 {
+    private static readonly int[] Depths = [1, 2, 3, 4, 11, 12, 13, 25, 60];
+    private static readonly int[] Limits = [1, 31, 32, 33, 34, 63, 64, 65, 127, 128, 129, 256, 511, 512, 513, 2000, 10000];
+
     internal static void Run(Action<bool, string> check)
     {
-        // Strategy selection by traversal limits (including SmallElementLimit boundary).
-        check(AccessibilityTreeRead.SelectStrategy(1, 25) == TreeReadStrategy.ElementWalker,
-            "Single-element reads stay on element-only walking");
-        check(AccessibilityTreeRead.SelectStrategy(AccessibilityTreeRead.SmallElementLimit, 25) == TreeReadStrategy.ElementWalker,
-            "Narrow probes up to SmallElementLimit stay on element-only walking");
-        check(AccessibilityTreeRead.SelectStrategy(AccessibilityTreeRead.SmallElementLimit, 2) == TreeReadStrategy.ElementWalker,
-            "Narrow depth-2 probes stay on element-only walking");
-        check(AccessibilityTreeRead.SelectStrategy(2000, 1) == TreeReadStrategy.ElementWalker,
-            "Root-only maxDepth=1 reads avoid subtree prefetch");
-        check(AccessibilityTreeRead.SelectStrategy(AccessibilityTreeRead.SmallElementLimit + 1, 2) == TreeReadStrategy.ElementAndChildren,
-            "Depth-2 reads above SmallElementLimit prefetch immediate children");
-        check(AccessibilityTreeRead.SelectStrategy(2000, 2) == TreeReadStrategy.ElementAndChildren,
-            "Default-limit depth-2 reads prefetch immediate children");
-        check(AccessibilityTreeRead.SelectStrategy(AccessibilityTreeRead.SmallElementLimit + 1, 3) == TreeReadStrategy.Subtree,
-            "Depth>=3 reads above SmallElementLimit use subtree prefetch");
-        check(AccessibilityTreeRead.SelectStrategy(2000, 25) == TreeReadStrategy.Subtree,
-            "Default reads use subtree prefetch");
-        check(AccessibilityTreeRead.SelectStrategy(10000, 60) == TreeReadStrategy.Subtree,
-            "Large reads use subtree prefetch");
+        // Exercise the cost boundary on the adapter, not just the formatter.
+        CheckSymptom(check);
+        CheckBudgetMatrix(check);
+        CheckBoundaries(check);
+        Console.WriteLine($"G1 matrix: N={string.Join(",", Limits)} D={string.Join(",", Depths)}");
 
         // RuntimeId formatting (zero-LINQ single source of truth).
         check(AccessibilityTreeRead.FormatRuntimeId(null) is null, "Null RuntimeId formats to null");
@@ -37,10 +26,10 @@ internal static class AccessibilityTreeReadChecks
         // Production prefetch fallback exception whitelist.
         check(AccessibilityTreeRead.IsPrefetchFallbackException(new ElementNotAvailableException()),
             "ElementNotAvailableException allows fallback when window stays current");
-        check(AccessibilityTreeRead.IsPrefetchFallbackException(new COMException("transient")),
-            "COMException allows fallback when window stays current");
-        check(AccessibilityTreeRead.IsPrefetchFallbackException(new InvalidOperationException("uncached")),
-            "InvalidOperationException allows fallback when window stays current");
+        check(AccessibilityTreeRead.IsPrefetchFallbackException(Busy()),
+            "A temporarily busy provider allows a bounded retry");
+        check(!AccessibilityTreeRead.IsPrefetchFallbackException(new InvalidOperationException("uncached")),
+            "An unclassified failure cannot trigger a second root request");
         check(!AccessibilityTreeRead.IsPrefetchFallbackException(new OperationCanceledException()),
             "OperationCanceledException never triggers fallback");
         check(!AccessibilityTreeRead.IsPrefetchFallbackException(new NativeFailure("AX_TIMEOUT", "timeout")),
@@ -63,7 +52,7 @@ internal static class AccessibilityTreeReadChecks
             var rows = new List<string>();
             var retained = new List<string>();
             var outcome = AccessibilityTreeRead.Walk(
-                harness.Build(), maximumElements: 100, maximumDepth: 10, includeMenus: false, details: false,
+                harness.Build(), maximumElements: 2000, maximumDepth: 25, includeMenus: false, details: false,
                 rows.Add, (id, _, _) => retained.Add(id));
 
             check(!outcome.Truncated && !outcome.HasUnreadableElements,
@@ -88,7 +77,7 @@ internal static class AccessibilityTreeReadChecks
                 "Subtree cached walk retains only visited non-omitted elements");
         }
 
-        // Subtree walk enforces both maxElements and maxDepth truncation accurately.
+        // Both walking and prefetch enforce truncation accurately.
         {
             var tree = new FakeNode([1], "R",
                 new FakeNode([1, 1], "A",
@@ -98,26 +87,26 @@ internal static class AccessibilityTreeReadChecks
             var harness = new FakeAdapter(tree);
             var rows = new List<string>();
             var byDepth = AccessibilityTreeRead.Walk(
-                harness.Build(), maximumElements: 100, maximumDepth: 3, includeMenus: false, details: false,
+                harness.Build(), maximumElements: 2000, maximumDepth: 3, includeMenus: false, details: false,
                 rows.Add, (_, _, _) => { });
-            check(harness.FetchedStrategies.SequenceEqual([TreeReadStrategy.Subtree])
+            check(harness.FetchedStrategies.SequenceEqual([TreeReadStrategy.ElementWalker])
                 && byDepth.Truncated && rows.SequenceEqual([
                     "- [1] Button \"R\"",
                     "  - [1/1] Button \"A\"",
                     "    - [1/1/1] Button \"A1\"",
                     "  - [1/2] Button \"B\"",
-                ]), "Subtree walk marks Truncated=true when depth exceeds maxDepth=3");
+                ]), "Live walk marks Truncated=true when depth exceeds maxDepth=3");
 
             // maxElements truncation inside Subtree mode (using > SmallElementLimit limit on a wider tree).
-            var wideChildren = Enumerable.Range(1, 40).Select(i => new FakeNode([1, i], "N" + i)).ToArray();
+            var wideChildren = Enumerable.Range(1, 520).Select(i => new FakeNode([1, i], "N" + i)).ToArray();
             var wideTree = new FakeNode([1], "R", wideChildren);
             var wideHarness = new FakeAdapter(wideTree);
             var wideRows = new List<string>();
             var byCount = AccessibilityTreeRead.Walk(
-                wideHarness.Build(), maximumElements: 35, maximumDepth: 10, includeMenus: false, details: false,
+                wideHarness.Build(), maximumElements: 512, maximumDepth: 25, includeMenus: false, details: false,
                 wideRows.Add, (_, _, _) => { });
             check(wideHarness.FetchedStrategies.SequenceEqual([TreeReadStrategy.Subtree])
-                && byCount.Truncated && wideRows.Count == 35 && wideHarness.FirstChildLiveCalls == 0,
+                && byCount.Truncated && wideRows.Count == 512 && wideHarness.FirstChildLiveCalls == 0,
                 "Subtree walk enforces maxElements truncation accurately with zero live walker calls");
         }
 
@@ -170,11 +159,11 @@ internal static class AccessibilityTreeReadChecks
                 new FakeNode([1, 1], "P1", new FakeNode([1, 1, 1], "A")),
                 new FakeNode([1, 2], "P2") { Gone = true },
                 new FakeNode([1, 3], "P3"));
-            var harness = new FakeAdapter(tree) { SubtreeFailure = () => new COMException("transient") };
+            var harness = new FakeAdapter(tree) { SubtreeFailure = () => Busy() };
             var rows = new List<string>();
             var retained = new List<string>();
             var outcome = AccessibilityTreeRead.Walk(
-                harness.Build(), maximumElements: 100, maximumDepth: 10, includeMenus: false, details: false,
+                harness.Build(), maximumElements: 2000, maximumDepth: 25, includeMenus: false, details: false,
                 rows.Add, (id, _, _) => retained.Add(id));
             check(harness.FetchedStrategies.SequenceEqual([TreeReadStrategy.Subtree, TreeReadStrategy.ElementWalker])
                 && outcome.HasUnreadableElements && harness.FirstChildLiveCalls > 0
@@ -197,22 +186,32 @@ internal static class AccessibilityTreeReadChecks
             try
             {
                 AccessibilityTreeRead.Walk(
-                    vanishedHarness.Build(), maximumElements: 100, maximumDepth: 10, includeMenus: false, details: false,
+                    vanishedHarness.Build(), maximumElements: 2000, maximumDepth: 25, includeMenus: false, details: false,
                     _ => { }, (_, _, _) => { });
             }
             catch (ElementNotAvailableException) { propagatedVanished = true; }
             check(propagatedVanished && vanishedHarness.FetchedStrategies.SequenceEqual([TreeReadStrategy.Subtree]),
                 "Vanished window propagates failure instead of masking it with fallback");
 
-            // Hard guard: OperationCanceledException and AX_TIMEOUT NEVER fall back even if custom predicate returns true.
-            foreach (var fatal in new Exception[] { new OperationCanceledException(), new NativeFailure("AX_TIMEOUT", "timed out") })
+            // An injected policy can narrow the allowlist but cannot make fatal errors retryable.
+            foreach (var fatal in new Exception[]
+            {
+                new OperationCanceledException(), new NativeFailure("AX_TIMEOUT", "timed out"),
+                new NativeFailure("WINDOW_CHANGED", "stale"), new UnauthorizedAccessException(),
+                new OutOfMemoryException(), new TimeoutException(), new InvalidOperationException("unknown"),
+                new COMException("access denied", unchecked((int)0x80070005)),
+                new COMException("out of memory", unchecked((int)0x8007000E)),
+                new COMException("UIA timeout", unchecked((int)0x80131505)),
+                new COMException("invalid window", unchecked((int)0x80070578)),
+                new COMException("unclassified"),
+            })
             {
                 var fatalHarness = new FakeAdapter(tree) { SubtreeFailure = () => fatal };
                 var caughtSame = false;
                 try
                 {
                     AccessibilityTreeRead.Walk(
-                        fatalHarness.Build(), maximumElements: 100, maximumDepth: 10, includeMenus: false, details: false,
+                        fatalHarness.Build(), maximumElements: 2000, maximumDepth: 25, includeMenus: false, details: false,
                         _ => { }, (_, _, _) => { }, isPrefetchFallback: _ => true);
                 }
                 catch (Exception ex) when (ReferenceEquals(ex, fatal)) { caughtSame = true; }
@@ -220,14 +219,25 @@ internal static class AccessibilityTreeReadChecks
                     "Fatal prefetch failure bypasses fallback even with permissive predicate: " + fatal.GetType().Name);
             }
 
+            var pending = new FakeAdapter(tree) { SubtreeFailure = Busy };
+            var cancelled = false;
+            try
+            {
+                var adapter = pending.Build() with { Check = () => { if (pending.FetchedStrategies.Count > 0) throw new OperationCanceledException(); } };
+                AccessibilityTreeRead.Walk(adapter, 2000, 25, false, false, _ => { }, (_, _, _) => { });
+            }
+            catch (OperationCanceledException) { cancelled = true; }
+            check(cancelled && pending.FetchedStrategies.SequenceEqual([TreeReadStrategy.Subtree]),
+                "A cancellation racing a transient error must prevent the live retry");
+
             // ElementAndChildren transient failure also falls back to ElementWalker.
             var simpleTree = new FakeNode([1], "R",
                 new FakeNode([1, 1], "P1", new FakeNode([1, 1, 1], "A")),
                 new FakeNode([1, 2], "P2"));
-            var childFailHarness = new FakeAdapter(simpleTree) { ChildrenFailure = () => new InvalidOperationException("transient") };
+            var childFailHarness = new FakeAdapter(simpleTree) { ChildrenFailure = () => Busy() };
             var childFailRows = new List<string>();
             var childFailOutcome = AccessibilityTreeRead.Walk(
-                childFailHarness.Build(), maximumElements: 100, maximumDepth: 2, includeMenus: false, details: false,
+                childFailHarness.Build(), maximumElements: 2000, maximumDepth: 2, includeMenus: false, details: false,
                 childFailRows.Add, (_, _, _) => { });
             check(childFailHarness.FetchedStrategies.SequenceEqual([TreeReadStrategy.ElementAndChildren, TreeReadStrategy.ElementWalker])
                 && childFailOutcome.Truncated
@@ -241,7 +251,7 @@ internal static class AccessibilityTreeReadChecks
             var partialHarness = new FakeAdapter(partialTree);
             var partialRows = new List<string>();
             AccessibilityTreeRead.Walk(
-                partialHarness.Build(), maximumElements: 100, maximumDepth: 10, includeMenus: false, details: false,
+                partialHarness.Build(), maximumElements: 2000, maximumDepth: 25, includeMenus: false, details: false,
                 partialRows.Add, (_, _, _) => { });
             check(partialHarness.FetchedStrategies.SequenceEqual([TreeReadStrategy.Subtree])
                 && partialHarness.FirstChildLiveCalls == 3
@@ -285,6 +295,118 @@ internal static class AccessibilityTreeReadChecks
                 "Collapsed unnamed Other root skips retain() while keeping its child");
             check(outcome.RootRuntimeId == "99",
                 "TreeReadOutcome.RootRuntimeId captures true depth-0 root even when root is collapsed");
+        }
+    }
+
+    private static COMException Busy() => new("server busy", unchecked((int)0x8001010A));
+
+    private static void CheckBudgetMatrix(Action<bool, string> check)
+    {
+        // Wide root and a deeper branch: assert actual requests, disclosure and depth,
+        // not just the enum returned by the routing policy.
+        var branches = Enumerable.Range(1, 2050).Select(i => new FakeNode([i], "B" + i,
+            new FakeNode([i, 2], "C", new FakeNode([i, 3], "D", new FakeNode([i, 4], "E"))))).ToArray();
+        var root = new FakeNode([0], "R", branches);
+        foreach (var n in Limits)
+        foreach (var d in Depths)
+        {
+            var harness = new FakeAdapter(root);
+            var rows = new List<string>();
+            var ids = new List<string>();
+            var result = AccessibilityTreeRead.Walk(harness.Build(), n, d, false, false, rows.Add,
+                (id, _, _) => ids.Add(id));
+            var expected = new List<string> { "0" };
+            foreach (var branch in branches)
+            {
+                var node = branch;
+                for (var level = 2; level <= d && node != null && expected.Count < n; level++)
+                {
+                    expected.Add(string.Join("/", node.Id));
+                    node = node.Children.FirstOrDefault();
+                }
+                if (expected.Count == n) break;
+            }
+            var label = $"N{n} D{d}";
+            check(ids.SequenceEqual(expected) && rows.Count == ids.Count && result.RootRuntimeId == "0"
+                && result.Truncated == (d < 5 || n < 1 + branches.Length * 4) && !result.HasUnreadableElements,
+                label + ": depth-first disclosure, no probe or duplicate IDs retained");
+            var route = n <= 128 || d == 1 || (d != 2 && (n < 512 || d <= 12)) ? TreeReadStrategy.ElementWalker
+                : d == 2 ? TreeReadStrategy.ElementAndChildren : TreeReadStrategy.Subtree;
+            check(harness.FetchedStrategies.SequenceEqual([route]), label + ": fetch must respect both budgets");
+            check(harness.FirstChildLiveCalls <= ids.Count && harness.NextSiblingLiveCalls <= ids.Count,
+                label + ": never traverse the remainder to detect truncation");
+        }
+    }
+
+    private static void CheckBoundaries(Action<bool, string> check)
+    {
+        var cancelled = new FakeAdapter(new FakeNode([1], "root"));
+        try
+        {
+            var adapter = cancelled.Build() with { Check = () => throw new OperationCanceledException() };
+            AccessibilityTreeRead.Walk(adapter, 2000, 25, false, false, _ => { }, (_, _, _) => { });
+            check(false, "A pre-cancelled observation must fail");
+        }
+        catch (OperationCanceledException)
+        {
+            check(cancelled.FetchedStrategies.Count == 0, "Cancellation must precede any root prefetch");
+        }
+
+        var deep = new FakeNode([61], "end");
+        for (var i = 60; i > 0; i--) deep = new FakeNode([i], "level", deep);
+        foreach (var d in Depths)
+        {
+            var rows = new List<string>();
+            var result = AccessibilityTreeRead.Walk(new FakeAdapter(deep).Build(), 10000, d, false, false,
+                rows.Add, (_, _, _) => { });
+            check(rows.Count == d && result.Truncated && rows.Last().StartsWith(AccessibilityText.Indent(d - 1) + $"- [{d}] "),
+                $"D{d}: root is level one, one deeper element requires a truncation marker");
+        }
+        var menu = new FakeNode([2], "menu", new FakeNode([3], "item")) { ControlType = "Menu" };
+        var root = new FakeNode([1], "root", menu, new FakeNode([2], "duplicate"),
+            new FakeNode([4], "gone") { Gone = true }, new FakeNode([5], "last"));
+        foreach (var open in new[] { false, true })
+        foreach (var details in new[] { false, true })
+        {
+            var rows = new List<string>();
+            var ids = new List<string>();
+            var adapter = new FakeAdapter(root).Build();
+            adapter = adapter with { ReadNode = e => new AccessibilityNode { Name = e.Name, ControlType = e.ControlType, Bounds = (1, 2, 3, 4) } };
+            var result = AccessibilityTreeRead.Walk(adapter, 33, 3, open, details, rows.Add, (id, _, _) => ids.Add(id));
+            check(!result.Truncated && result.HasUnreadableElements && ids.SequenceEqual(open ? ["1", "2", "3", "5"] : new[] { "1", "2", "5" })
+                && rows[2].StartsWith(open ? "    - [3] Button" : "    [menu contents omitted;")
+                && rows[3] == "  [One child could not be read.]" && rows.Last().Contains("bounds=[1,2,3,4]") == details,
+                "N33 D3: preserve menu, detail, duplicate and unreadable semantics");
+        }
+        foreach (var failure in new Exception[] { new OperationCanceledException(), new NativeFailure("NATIVE_RESPONSE_LIMIT", "limit") })
+        {
+            var interrupted = new FakeAdapter(root);
+            var rows = 0;
+            var caught = false;
+            try
+            {
+                AccessibilityTreeRead.Walk(interrupted.Build(), 33, 25, false, false,
+                    _ => { if (++rows == 2) throw failure; }, (_, _, _) => { });
+            }
+            catch (Exception ex) when (ReferenceEquals(ex, failure)) { caught = true; }
+            check(caught && rows == 2 && interrupted.FetchedStrategies.SequenceEqual([TreeReadStrategy.ElementWalker]),
+                "A failed output cannot continue walking or trigger another fetch");
+        }
+    }
+
+    private static void CheckSymptom(Action<bool, string> check)
+    {
+        var tree = new FakeNode([1], "root", new FakeNode([2], "group", new FakeNode([3], "list",
+            Enumerable.Range(4, 6000).Select(i => new FakeNode([i], "row")).ToArray())));
+        foreach (var (n, d) in new[] { (33, 25), (2000, 3) })
+        {
+            var adapter = new FakeAdapter(tree);
+            var retained = new List<string>();
+            var read = AccessibilityTreeRead.Walk(adapter.Build(), n, d, false, false, _ => { },
+                (id, _, _) => retained.Add(id));
+            check(read.Truncated && retained.Count == (n == 33 ? 33 : 3)
+                && adapter.FetchedStrategies.SequenceEqual([TreeReadStrategy.ElementWalker]),
+                $"N{n} D{d}: never fetch the 6000 undisclosed rows just to truncate");
         }
     }
 

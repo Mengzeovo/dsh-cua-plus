@@ -148,21 +148,26 @@ internal static class DiffFastPathChecks
             ExpectThrows<NativeFailure>("in-probe non-timeout NativeFailure",
                 () => RunProbe(() => throw new NativeFailure("WINDOW_CHANGED", "changed")), e => e.Code == "WINDOW_CHANGED");
 
-            // Transient COMException / InvalidOperationException fall back to full walk and re-check cancellation.
+            // Transient COM failures require a fresh window and cancellation check.
             var checksOnCom = 0;
-            var comFallback = RunProbe(() => throw new COMException("transient"), checkAction: () => checksOnCom++);
+            var comFallback = RunProbe(() => throw new COMException("busy", unchecked((int)0x8001010A)), checkAction: () => checksOnCom++);
             check(!comFallback.UsedFastPath && comFallback.RootRuntimeId is null,
                 "Transient COMException during root probe falls back to full walk");
             check(checksOnCom == 2, "Transient probe fallback re-checks cancellation before returning");
+            var liveChecks = 0;
+            ExpectThrows<COMException>("Do not start a fallback after losing the probed window",
+                () => DiffFastPath.TryReuseBaseline(true, new NotificationBatch([]), validBaseline, validCurrent,
+                    () => ++liveChecks == 1, () => throw new COMException("busy", unchecked((int)0x8001010A)), () => { }));
 
             // Post-catch cancellation propagates instead of returning fallback.
             var postCancelChecks = 0;
             ExpectThrows<OperationCanceledException>("post-COM-catch cancellation propagates",
-                () => RunProbe(() => throw new COMException("transient"), checkAction: () => { if (++postCancelChecks == 2) throw new OperationCanceledException(); }));
+                () => RunProbe(() => throw new COMException("busy", unchecked((int)0x8001010A)), checkAction: () => { if (++postCancelChecks == 2) throw new OperationCanceledException(); }));
 
-            var invFallback = RunProbe(() => throw new InvalidOperationException("transient"));
-            check(!invFallback.UsedFastPath && invFallback.RootRuntimeId is null,
-                "Transient InvalidOperationException during root probe falls back to full walk");
+            ExpectThrows<COMException>("COM permission failures must not cause a second observation",
+                () => RunProbe(() => throw new COMException("denied", unchecked((int)0x80070005))));
+            ExpectThrows<InvalidOperationException>("Unclassified root errors must not cause a second observation",
+                () => RunProbe(() => throw new InvalidOperationException("unknown")));
 
             // Non-transient / fatal exceptions are never swallowed.
             ExpectThrows<UnauthorizedAccessException>("UnauthorizedAccessException propagates",

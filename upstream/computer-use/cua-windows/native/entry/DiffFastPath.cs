@@ -1,5 +1,4 @@
 // Six-gate + scroll-safety O(1) reuse decision for empty-notice showDiff observations.
-using System.Runtime.InteropServices;
 using DeepSeek.Cua.Protocol;
 
 namespace DeepSeek.Cua.Windows;
@@ -49,10 +48,10 @@ internal static class DiffFastPath
         {
             parts = readRootRuntimeId();
         }
-        catch (Exception error) when (error is not OperationCanceledException and not NativeFailure
-            && error is COMException or InvalidOperationException)
+        catch (Exception error) when (AccessibilityTreeRead.IsTransientProviderError(error))
         {
             check();
+            if (!isWindowCurrent()) throw;
             return default;
         }
 
