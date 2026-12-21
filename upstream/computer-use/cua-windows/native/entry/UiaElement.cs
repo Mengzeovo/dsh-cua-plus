@@ -22,26 +22,30 @@ internal interface IUiaElement
 
 internal sealed class ComUiaElement : IUiaElement, IDisposable
 {
-    private IUIAutomationElement? raw;
+    private nint raw;
     private (double X, double Y, double Width, double Height)? cachedBounds;
     private bool hasCachedBounds;
 
-    internal ComUiaElement(IUIAutomationElement element)
+    internal ComUiaElement(nint elementPtr)
     {
-        raw = element ?? throw new ArgumentNullException(nameof(element));
+        if (elementPtr == 0) throw new ArgumentNullException(nameof(elementPtr));
+        raw = elementPtr;
         ComOwnershipTracker.ElementAcquired();
     }
 
-    internal IUIAutomationElement RawElement => RequireRaw();
+    internal nint RawPtr => RequireRaw();
 
-    private IUIAutomationElement RequireRaw() =>
-        Volatile.Read(ref raw) ?? throw new ElementNotAvailableException();
+    private nint RequireRaw()
+    {
+        var ptr = Volatile.Read(ref raw);
+        return ptr != IntPtr.Zero ? ptr : throw new ElementNotAvailableException();
+    }
 
     public void Dispose()
     {
-        var owned = Interlocked.Exchange(ref raw, null);
-        if (owned is null) return;
-        try { ComRelease.ReleaseOnce(owned); }
+        var owned = Interlocked.Exchange(ref raw, IntPtr.Zero);
+        if (owned == IntPtr.Zero) return;
+        try { ComRawUia.Release(owned); }
         finally { ComOwnershipTracker.ElementReleased(); }
     }
 
@@ -51,7 +55,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         ComVariant value = default;
         try
         {
-            var hr = element.GetCachedPropertyValueEx(UiaIds.RuntimeId, ignoreDefaultValue: 1, out value);
+            var hr = ComRawUia.GetCachedPropertyValueEx(element, UiaIds.RuntimeId, ignoreDefault: 1, out value);
             if (hr == UiaIds.E_INVALIDARG || hr == UiaIds.UIA_E_INVALIDOPERATION || hr == UiaIds.UIA_E_NOTSUPPORTED)
                 return null;
             UiaComErrors.ThrowIfFailed(hr);
@@ -66,12 +70,12 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
     internal bool TryGetCachedChildren(SnapshotResources owner, out IReadOnlyList<ComUiaElement>? children)
     {
         var element = RequireRaw();
-        if (!ComUiaCache.TryGetCachedChildrenRaw(element, out var rawArray))
+        if (!ComRawUia.TryGetCachedChildrenRaw(element, out var rawArray))
         {
             children = null;
             return false;
         }
-        if (rawArray is null)
+        if (rawArray == 0)
         {
             children = Array.Empty<ComUiaElement>();
             return true;
@@ -79,7 +83,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         ComOwnershipTracker.TransientAcquired();
         try
         {
-            UiaComErrors.ThrowIfFailed(rawArray.get_Length(out var length));
+            UiaComErrors.ThrowIfFailed(ComRawUia.ArrayGetLength(rawArray, out var length));
             if (length == 0)
             {
                 children = Array.Empty<ComUiaElement>();
@@ -88,8 +92,8 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             var items = new ComUiaElement[length];
             for (var i = 0; i < length; i++)
             {
-                UiaComErrors.ThrowIfFailed(rawArray.GetElement(i, out var childRaw));
-                if (childRaw is null) throw new ElementNotAvailableException();
+                UiaComErrors.ThrowIfFailed(ComRawUia.ArrayGetElement(rawArray, i, out var childRaw));
+                if (childRaw == 0) throw new ElementNotAvailableException();
                 var child = new ComUiaElement(childRaw);
                 owner.Track(child);
                 items[i] = child;
@@ -99,7 +103,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         }
         finally
         {
-            try { ComRelease.ReleaseOnce(rawArray); }
+            try { ComRawUia.Release(rawArray); }
             finally { ComOwnershipTracker.TransientReleased(); }
         }
     }
@@ -249,7 +253,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         var element = RequireRaw();
         return context.Ax(() =>
         {
-            var hr = element.GetRuntimeId(out var psa);
+            var hr = ComRawUia.GetRuntimeId(element, out var psa);
             UiaComErrors.ThrowIfFailed(hr);
             return OleAut32.ReadAndDestroyIntSafeArray(psa);
         });
@@ -263,7 +267,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             ComVariant value = default;
             try
             {
-                if (!ComUiaCache.TryReadProperty(element, UiaIds.BoundingRectangle, cached: false, out value))
+                if (!ComRawUia.TryReadProperty(element, UiaIds.BoundingRectangle, cached: false, out value))
                     return (ElementBounds?)null;
                 return value.TryGetBounds() is { } b ? new ElementBounds(b.X, b.Y, b.Width, b.Height) : (ElementBounds?)null;
             }
@@ -615,91 +619,94 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
     private ComLease<T> TryGetCurrentPattern<T>(int patternId, Guid iid, RequestContext context) where T : class
     {
         var element = RequireRaw();
-        var rawObj = context.Ax(() =>
+        var patternPtr = context.Ax<nint>(() =>
         {
             var riid = iid;
-            var hr = element.GetCurrentPatternAs(patternId, ref riid, out var obj);
-            if (hr == UiaIds.E_NOINTERFACE || hr == UiaIds.UIA_E_NOTSUPPORTED || (hr >= 0 && obj is null))
-                return null;
+            var hr = ComRawUia.GetCurrentPatternAs(element, patternId, ref riid, out var ptr);
+            if (hr == UiaIds.E_NOINTERFACE || hr == UiaIds.UIA_E_NOTSUPPORTED || (hr >= 0 && ptr == 0))
+                return 0;
             UiaComErrors.ThrowIfFailed(hr);
-            return obj;
+            return ptr;
         });
-        if (rawObj is null) return new ComLease<T>(null);
+        if (patternPtr == 0) return new ComLease<T>(null);
+        object rawObj;
+        try { rawObj = Marshal.GetUniqueObjectForIUnknown(patternPtr); }
+        finally { ComRawUia.Release(patternPtr); }
         if (rawObj is T typed) return new ComLease<T>(typed);
         ComRelease.ReleaseOnce(rawObj);
         throw new NativeFailure("UNSUPPORTED", "The control did not expose the expected accessibility pattern");
     }
 
-    private static bool GetCachedBoolFlag(IUIAutomationElement element, int propertyId)
+    private static bool GetCachedBoolFlag(nint element, int propertyId)
     {
         ComVariant value = default;
         try
         {
             // ignoreDefaultValue: false returns VT_BOOL false instead of VT_UNKNOWN ReservedNotSupportedValue,
             // avoiding COM AddRef + VariantClear overhead for absent pattern flags and IsPassword.
-            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value, ignoreDefaultValue: false)
+            return ComRawUia.TryReadProperty(element, propertyId, cached: true, out value, ignoreDefaultValue: false)
                 && value.TryGetBool() == true;
         }
         finally { value.Clear(); }
     }
 
-    private static bool? GetCachedBool(IUIAutomationElement element, int propertyId, bool ignoreDefaultValue = true)
+    private static bool? GetCachedBool(nint element, int propertyId, bool ignoreDefaultValue = true)
     {
         ComVariant value = default;
         try
         {
-            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value, ignoreDefaultValue) ? value.TryGetBool() : null;
+            return ComRawUia.TryReadProperty(element, propertyId, cached: true, out value, ignoreDefaultValue) ? value.TryGetBool() : null;
         }
         finally { value.Clear(); }
     }
 
-    private static int? GetCachedInt(IUIAutomationElement element, int propertyId)
+    private static int? GetCachedInt(nint element, int propertyId)
     {
         ComVariant value = default;
         try
         {
-            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value) ? value.TryGetInt() : null;
+            return ComRawUia.TryReadProperty(element, propertyId, cached: true, out value) ? value.TryGetInt() : null;
         }
         finally { value.Clear(); }
     }
 
-    private static double? GetCachedDouble(IUIAutomationElement element, int propertyId)
+    private static double? GetCachedDouble(nint element, int propertyId)
     {
         ComVariant value = default;
         try
         {
-            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value) ? value.TryGetDouble() : null;
+            return ComRawUia.TryReadProperty(element, propertyId, cached: true, out value) ? value.TryGetDouble() : null;
         }
         finally { value.Clear(); }
     }
 
-    private static string? GetCachedString(IUIAutomationElement element, int propertyId)
+    private static string? GetCachedString(nint element, int propertyId)
     {
         ComVariant value = default;
         try
         {
-            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value) ? value.TryGetString() : null;
+            return ComRawUia.TryReadProperty(element, propertyId, cached: true, out value) ? value.TryGetString() : null;
         }
         finally { value.Clear(); }
     }
 
-    private static (double X, double Y, double Width, double Height)? GetCachedBounds(IUIAutomationElement element)
+    private static (double X, double Y, double Width, double Height)? GetCachedBounds(nint element)
     {
         ComVariant value = default;
         try
         {
-            return ComUiaCache.TryReadProperty(element, UiaIds.BoundingRectangle, cached: true, out value) ? value.TryGetBounds() : null;
+            return ComRawUia.TryReadProperty(element, UiaIds.BoundingRectangle, cached: true, out value) ? value.TryGetBounds() : null;
         }
         finally { value.Clear(); }
     }
 
-    private static bool? GetCurrentBool(IUIAutomationElement element, int propertyId, RequestContext context) =>
+    private static bool? GetCurrentBool(nint element, int propertyId, RequestContext context) =>
         context.Ax(() =>
         {
             ComVariant value = default;
             try
             {
-                return ComUiaCache.TryReadProperty(element, propertyId, cached: false, out value) ? value.TryGetBool() : null;
+                return ComRawUia.TryReadProperty(element, propertyId, cached: false, out value) ? value.TryGetBool() : null;
             }
             finally { value.Clear(); }
         });

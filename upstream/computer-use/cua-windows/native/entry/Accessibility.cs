@@ -78,7 +78,7 @@ internal static class Accessibility
                         using var rootLease = context.Ax(() => ComUiaClient.Current.ElementFromHandle(target.Handle));
                         return context.Ax(() =>
                         {
-                            var hr = rootLease.Value.GetRuntimeId(out var psa);
+                            var hr = ComRawUia.GetRuntimeId(rootLease.Value, out var psa);
                             UiaComErrors.ThrowIfFailed(hr);
                             return OleAut32.ReadAndDestroyIntSafeArray(psa);
                         });
@@ -133,16 +133,16 @@ internal static class Accessibility
                             element.TryGetCachedChildren(comResources, out children),
                         FirstChildLive: element =>
                         {
-                            var raw = context.Ax(() => ComUiaClient.Current.FirstChildBuildCache(element.RawElement));
-                            if (raw is null) return null;
+                            var raw = context.Ax(() => ComUiaClient.Current.FirstChildBuildCache(element.RawPtr));
+                            if (raw == 0) return null;
                             var child = new ComUiaElement(raw);
                             comResources.Track(child);
                             return child;
                         },
                         NextSiblingLive: element =>
                         {
-                            var raw = context.Ax(() => ComUiaClient.Current.NextSiblingBuildCache(element.RawElement));
-                            if (raw is null) return null;
+                            var raw = context.Ax(() => ComUiaClient.Current.NextSiblingBuildCache(element.RawPtr));
+                            if (raw == 0) return null;
                             var sibling = new ComUiaElement(raw);
                             comResources.Track(sibling);
                             return sibling;

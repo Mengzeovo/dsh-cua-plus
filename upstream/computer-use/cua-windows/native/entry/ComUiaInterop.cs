@@ -265,7 +265,7 @@ internal struct ComVariant
             vt = VT_EMPTY;
             data1 = 0;
             data2 = 0;
-            if (unk != 0) Marshal.Release(unk);
+            if (unk != 0) ComRawUia.Release(unk);
             return;
         }
         if (vt == VT_BSTR)
@@ -853,6 +853,184 @@ internal static class ComRelease
     }
 }
 
+internal static unsafe class ComRawUia
+{
+    internal static void Release(nint ptr)
+    {
+        if (ptr == 0) return;
+        _ = ((delegate* unmanaged[Stdcall]<nint, uint>)(*(nint**)ptr)[2])(ptr);
+    }
+
+    // IUIAutomation (IUnknown slots 0..2, interface method [k] at slot 3 + k)
+    internal static int ElementFromHandle(nint uiaPtr, nint hwnd, out nint elementPtr)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)(*(nint**)uiaPtr)[6])(uiaPtr, hwnd, &result);
+        elementPtr = result;
+        return hr;
+    }
+
+    internal static int ElementFromHandleBuildCache(nint uiaPtr, nint hwnd, nint cacheReqPtr, out nint elementPtr)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, nint, nint, nint*, int>)(*(nint**)uiaPtr)[10])(uiaPtr, hwnd, cacheReqPtr, &result);
+        elementPtr = result;
+        return hr;
+    }
+
+    // IUIAutomationTreeWalker
+    internal static int GetFirstChildElementBuildCache(nint walkerPtr, nint elemPtr, nint cacheReqPtr, out nint firstPtr)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, nint, nint, nint*, int>)(*(nint**)walkerPtr)[10])(walkerPtr, elemPtr, cacheReqPtr, &result);
+        firstPtr = result;
+        return hr;
+    }
+
+    internal static int GetNextSiblingElementBuildCache(nint walkerPtr, nint elemPtr, nint cacheReqPtr, out nint nextPtr)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, nint, nint, nint*, int>)(*(nint**)walkerPtr)[12])(walkerPtr, elemPtr, cacheReqPtr, &result);
+        nextPtr = result;
+        return hr;
+    }
+
+    // IUIAutomationElement
+    internal static int GetRuntimeId(nint elemPtr, out nint psa)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, nint*, int>)(*(nint**)elemPtr)[4])(elemPtr, &result);
+        psa = result;
+        return hr;
+    }
+
+    internal static int BuildUpdatedCache(nint elemPtr, nint cacheReqPtr, out nint updatedPtr)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, nint, nint*, int>)(*(nint**)elemPtr)[9])(elemPtr, cacheReqPtr, &result);
+        updatedPtr = result;
+        return hr;
+    }
+
+    internal static int GetCurrentPropertyValueEx(nint elemPtr, int propertyId, int ignoreDefault, out ComVariant retVal)
+    {
+        ComVariant value = default;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, int, int, ComVariant*, int>)(*(nint**)elemPtr)[11])(elemPtr, propertyId, ignoreDefault, &value);
+        retVal = value;
+        return hr;
+    }
+
+    internal static int GetCachedPropertyValueEx(nint elemPtr, int propertyId, int ignoreDefault, out ComVariant retVal)
+    {
+        ComVariant value = default;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, int, int, ComVariant*, int>)(*(nint**)elemPtr)[13])(elemPtr, propertyId, ignoreDefault, &value);
+        retVal = value;
+        return hr;
+    }
+
+    internal static int GetCurrentPatternAs(nint elemPtr, int patternId, ref Guid riid, out nint patternPtr)
+    {
+        nint result = 0;
+        fixed (Guid* pRiid = &riid)
+        {
+            var hr = ((delegate* unmanaged[Stdcall]<nint, int, Guid*, nint*, int>)(*(nint**)elemPtr)[14])(elemPtr, patternId, pRiid, &result);
+            patternPtr = result;
+            return hr;
+        }
+    }
+
+    internal static int GetCachedChildren(nint elemPtr, out nint arrayPtr)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, nint*, int>)(*(nint**)elemPtr)[19])(elemPtr, &result);
+        arrayPtr = result;
+        return hr;
+    }
+
+    // IUIAutomationElementArray
+    internal static int ArrayGetLength(nint arrayPtr, out int length)
+    {
+        var result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, int*, int>)(*(nint**)arrayPtr)[3])(arrayPtr, &result);
+        length = result;
+        return hr;
+    }
+
+    internal static int ArrayGetElement(nint arrayPtr, int index, out nint elemPtr)
+    {
+        nint result = 0;
+        var hr = ((delegate* unmanaged[Stdcall]<nint, int, nint*, int>)(*(nint**)arrayPtr)[4])(arrayPtr, index, &result);
+        elemPtr = result;
+        return hr;
+    }
+
+    internal static bool TryGetCachedChildrenRaw(nint elemPtr, out nint arrayPtr)
+    {
+        var hr = GetCachedChildren(elemPtr, out var rawArray);
+        if (hr == UiaIds.E_INVALIDARG || hr == UiaIds.UIA_E_INVALIDOPERATION || hr == UiaIds.UIA_E_NOTSUPPORTED)
+        {
+            arrayPtr = 0;
+            return false;
+        }
+        UiaComErrors.ThrowIfFailed(hr);
+        arrayPtr = rawArray;
+        return true;
+    }
+
+    internal static bool TryReadProperty(nint elemPtr, int propertyId, bool cached, out ComVariant value, bool ignoreDefaultValue = true)
+    {
+        var ignore = ignoreDefaultValue ? 1 : 0;
+        var hr = cached
+            ? GetCachedPropertyValueEx(elemPtr, propertyId, ignore, out value)
+            : GetCurrentPropertyValueEx(elemPtr, propertyId, ignore, out value);
+        if (hr == UiaIds.UIA_E_NOTSUPPORTED)
+        {
+            value = default;
+            return false;
+        }
+        UiaComErrors.ThrowIfFailed(hr);
+        return true;
+    }
+}
+
+internal sealed class ComPtrLease : IDisposable
+{
+    private nint ptr;
+    private readonly bool tracked;
+
+    internal ComPtrLease(nint ptr)
+    {
+        this.ptr = ptr;
+        if (ptr != 0)
+        {
+            tracked = true;
+            ComOwnershipTracker.TransientAcquired();
+        }
+    }
+
+    internal nint Value
+    {
+        get
+        {
+            var current = Volatile.Read(ref ptr);
+            return current != IntPtr.Zero ? current : throw new ObjectDisposedException(nameof(ComPtrLease));
+        }
+    }
+
+    internal bool HasValue => Volatile.Read(ref ptr) != IntPtr.Zero;
+
+    public void Dispose()
+    {
+        var owned = Interlocked.Exchange(ref ptr, IntPtr.Zero);
+        if (owned == IntPtr.Zero) return;
+        try { ComRawUia.Release(owned); }
+        finally
+        {
+            if (tracked) ComOwnershipTracker.TransientReleased();
+        }
+    }
+}
+
 internal sealed class ComLease<T> : IDisposable where T : class
 {
     private T? value;
@@ -935,6 +1113,12 @@ internal sealed class ComUiaClient
     private readonly IUIAutomationCacheRequest elementAndChildrenCache;
     private readonly IUIAutomationCacheRequest subtreeCache;
     private readonly IUIAutomationCacheRequest actionAvailabilityCache;
+    private readonly nint automationPtr;
+    private readonly nint controlViewWalkerPtr;
+    private readonly nint elementCachePtr;
+    private readonly nint elementAndChildrenCachePtr;
+    private readonly nint subtreeCachePtr;
+    private readonly nint actionAvailabilityCachePtr;
 
     internal static ComUiaClient Current => instance ??= Create();
 
@@ -945,7 +1129,13 @@ internal sealed class ComUiaClient
         IUIAutomationCacheRequest elementCache,
         IUIAutomationCacheRequest elementAndChildrenCache,
         IUIAutomationCacheRequest subtreeCache,
-        IUIAutomationCacheRequest actionAvailabilityCache)
+        IUIAutomationCacheRequest actionAvailabilityCache,
+        nint automationPtr,
+        nint controlViewWalkerPtr,
+        nint elementCachePtr,
+        nint elementAndChildrenCachePtr,
+        nint subtreeCachePtr,
+        nint actionAvailabilityCachePtr)
     {
         this.automation = automation;
         this.controlViewCondition = controlViewCondition;
@@ -954,6 +1144,12 @@ internal sealed class ComUiaClient
         this.elementAndChildrenCache = elementAndChildrenCache;
         this.subtreeCache = subtreeCache;
         this.actionAvailabilityCache = actionAvailabilityCache;
+        this.automationPtr = automationPtr;
+        this.controlViewWalkerPtr = controlViewWalkerPtr;
+        this.elementCachePtr = elementCachePtr;
+        this.elementAndChildrenCachePtr = elementAndChildrenCachePtr;
+        this.subtreeCachePtr = subtreeCachePtr;
+        this.actionAvailabilityCachePtr = actionAvailabilityCachePtr;
     }
 
     private static ComUiaClient Create()
@@ -973,6 +1169,7 @@ internal sealed class ComUiaClient
         IUIAutomationCacheRequest? elemChildren = null;
         IUIAutomationCacheRequest? subtree = null;
         IUIAutomationCacheRequest? availability = null;
+        nint uiaPtr = 0, walkerPtr = 0, elemPtr = 0, elemChildrenPtr = 0, subtreePtr = 0, availabilityPtr = 0;
         try
         {
             UiaComErrors.ThrowIfFailed(uia.get_ControlViewCondition(out condition));
@@ -990,10 +1187,23 @@ internal sealed class ComUiaClient
                     UiaIds.IsWindowPatternAvailable, UiaIds.IsDockPatternAvailable, UiaIds.IsMultipleViewPatternAvailable,
                     UiaIds.IsVirtualizedItemPatternAvailable, UiaIds.IsSynchronizedInputPatternAvailable,
                 ]);
-            return new ComUiaClient(uia, condition, walker, elem, elemChildren, subtree, availability);
+            uiaPtr = Marshal.GetComInterfaceForObject(uia, typeof(IUIAutomation));
+            walkerPtr = Marshal.GetComInterfaceForObject(walker, typeof(IUIAutomationTreeWalker));
+            elemPtr = Marshal.GetComInterfaceForObject(elem, typeof(IUIAutomationCacheRequest));
+            elemChildrenPtr = Marshal.GetComInterfaceForObject(elemChildren, typeof(IUIAutomationCacheRequest));
+            subtreePtr = Marshal.GetComInterfaceForObject(subtree, typeof(IUIAutomationCacheRequest));
+            availabilityPtr = Marshal.GetComInterfaceForObject(availability, typeof(IUIAutomationCacheRequest));
+            return new ComUiaClient(uia, condition, walker, elem, elemChildren, subtree, availability,
+                uiaPtr, walkerPtr, elemPtr, elemChildrenPtr, subtreePtr, availabilityPtr);
         }
         catch
         {
+            SafeReleasePtr(availabilityPtr);
+            SafeReleasePtr(subtreePtr);
+            SafeReleasePtr(elemChildrenPtr);
+            SafeReleasePtr(elemPtr);
+            SafeReleasePtr(walkerPtr);
+            SafeReleasePtr(uiaPtr);
             SafeRelease(availability);
             SafeRelease(subtree);
             SafeRelease(elemChildren);
@@ -1026,54 +1236,54 @@ internal sealed class ComUiaClient
         }
     }
 
-    private IUIAutomationCacheRequest CacheFor(TreeReadStrategy strategy) => strategy switch
+    private nint CachePtrFor(TreeReadStrategy strategy) => strategy switch
     {
-        TreeReadStrategy.Subtree => subtreeCache,
-        TreeReadStrategy.ElementAndChildren => elementAndChildrenCache,
-        _ => elementCache,
+        TreeReadStrategy.Subtree => subtreeCachePtr,
+        TreeReadStrategy.ElementAndChildren => elementAndChildrenCachePtr,
+        _ => elementCachePtr,
     };
 
-    internal ComLease<IUIAutomationElement> ElementFromHandle(nint hwnd)
+    internal ComPtrLease ElementFromHandle(nint hwnd)
     {
-        var hr = automation.ElementFromHandle(hwnd, out var element);
+        var hr = ComRawUia.ElementFromHandle(automationPtr, hwnd, out var elementPtr);
         UiaComErrors.ThrowIfFailed(hr);
-        if (element is null) throw new ElementNotAvailableException();
-        return new ComLease<IUIAutomationElement>(element);
+        if (elementPtr == 0) throw new ElementNotAvailableException();
+        return new ComPtrLease(elementPtr);
     }
 
-    internal IUIAutomationElement ElementFromHandleBuildCache(nint hwnd, TreeReadStrategy strategy)
+    internal nint ElementFromHandleBuildCache(nint hwnd, TreeReadStrategy strategy)
     {
-        var hr = automation.ElementFromHandleBuildCache(hwnd, CacheFor(strategy), out var element);
+        var hr = ComRawUia.ElementFromHandleBuildCache(automationPtr, hwnd, CachePtrFor(strategy), out var elementPtr);
         UiaComErrors.ThrowIfFailed(hr);
-        return element ?? throw new ElementNotAvailableException();
+        return elementPtr != 0 ? elementPtr : throw new ElementNotAvailableException();
     }
 
-    internal IUIAutomationElement BuildUpdatedCache(IUIAutomationElement baseElement, TreeReadStrategy strategy)
+    internal nint BuildUpdatedCache(nint baseElementPtr, TreeReadStrategy strategy)
     {
-        var hr = baseElement.BuildUpdatedCache(CacheFor(strategy), out var updated);
+        var hr = ComRawUia.BuildUpdatedCache(baseElementPtr, CachePtrFor(strategy), out var updatedPtr);
         UiaComErrors.ThrowIfFailed(hr);
-        return updated ?? throw new ElementNotAvailableException();
+        return updatedPtr != 0 ? updatedPtr : throw new ElementNotAvailableException();
     }
 
-    internal IUIAutomationElement? FirstChildBuildCache(IUIAutomationElement element)
+    internal nint FirstChildBuildCache(nint elementPtr)
     {
-        var hr = controlViewWalker.GetFirstChildElementBuildCache(element, elementCache, out var child);
+        var hr = ComRawUia.GetFirstChildElementBuildCache(controlViewWalkerPtr, elementPtr, elementCachePtr, out var childPtr);
         UiaComErrors.ThrowIfFailed(hr);
-        return child;
+        return childPtr;
     }
 
-    internal IUIAutomationElement? NextSiblingBuildCache(IUIAutomationElement element)
+    internal nint NextSiblingBuildCache(nint elementPtr)
     {
-        var hr = controlViewWalker.GetNextSiblingElementBuildCache(element, elementCache, out var sibling);
+        var hr = ComRawUia.GetNextSiblingElementBuildCache(controlViewWalkerPtr, elementPtr, elementCachePtr, out var siblingPtr);
         UiaComErrors.ThrowIfFailed(hr);
-        return sibling;
+        return siblingPtr;
     }
 
-    internal ulong ReadPropertyBoolMask(IUIAutomationElement element, int[] availablePropertyIds)
+    internal ulong ReadPropertyBoolMask(nint elementPtr, int[] availablePropertyIds)
     {
-        var hr = element.BuildUpdatedCache(actionAvailabilityCache, out var snapshot);
+        var hr = ComRawUia.BuildUpdatedCache(elementPtr, actionAvailabilityCachePtr, out var snapshotPtr);
         UiaComErrors.ThrowIfFailed(hr);
-        using var lease = new ComLease<IUIAutomationElement>(snapshot ?? throw new ElementNotAvailableException());
+        using var lease = new ComPtrLease(snapshotPtr != 0 ? snapshotPtr : throw new ElementNotAvailableException());
         ulong mask = 0;
         for (var i = 0; i < availablePropertyIds.Length; i++)
         {
@@ -1082,7 +1292,7 @@ internal sealed class ComUiaClient
             ComVariant value = default;
             try
             {
-                var propHr = lease.Value.GetCachedPropertyValueEx(propId, ignoreDefaultValue: 1, out value);
+                var propHr = ComRawUia.GetCachedPropertyValueEx(lease.Value, propId, ignoreDefault: 1, out value);
                 if (propHr == UiaIds.UIA_E_NOTSUPPORTED) continue;
                 if (propHr >= 0 && value.TryGetBool() == true)
                     mask |= 1UL << i;
@@ -1098,6 +1308,12 @@ internal sealed class ComUiaClient
     {
         var current = Interlocked.Exchange(ref instance, null);
         if (current is null) return;
+        SafeReleasePtr(current.actionAvailabilityCachePtr);
+        SafeReleasePtr(current.subtreeCachePtr);
+        SafeReleasePtr(current.elementAndChildrenCachePtr);
+        SafeReleasePtr(current.elementCachePtr);
+        SafeReleasePtr(current.controlViewWalkerPtr);
+        SafeReleasePtr(current.automationPtr);
         SafeRelease(current.actionAvailabilityCache);
         SafeRelease(current.subtreeCache);
         SafeRelease(current.elementAndChildrenCache);
@@ -1105,6 +1321,13 @@ internal sealed class ComUiaClient
         SafeRelease(current.controlViewWalker);
         SafeRelease(current.controlViewCondition);
         SafeRelease(current.automation);
+    }
+
+    private static void SafeReleasePtr(nint ptr)
+    {
+        if (ptr == 0) return;
+        try { ComRawUia.Release(ptr); }
+        catch { /* Shutdown release must continue releasing remaining singletons. */ }
     }
 
     private static void SafeRelease(object? comObject)

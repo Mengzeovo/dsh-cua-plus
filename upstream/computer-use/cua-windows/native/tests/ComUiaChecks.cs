@@ -22,6 +22,7 @@ internal static class ComUiaChecks
         CheckControlTypesAndPatternMetadata(check);
         CheckErrorMappingAndFallbackBoundary(check);
         CheckComCacheHelpers(check);
+        CheckComRawUiaVtableDispatch(check);
         CheckSnapshotOwnershipAndPinning(check, refuses);
         CheckPatternComDispatch(check);
     }
@@ -298,6 +299,207 @@ internal static class ComUiaChecks
         public int GetCachedPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
         public int GetCachedParent(out IUIAutomationElement? parent) => throw new NotImplementedException();
         public int GetCachedChildren(out IUIAutomationElementArray? arr) => throw new NotImplementedException();
+    }
+
+    private sealed class RawMockElementArray(IUIAutomationElement[] items) : IUIAutomationElementArray
+    {
+        public int get_Length(out int length) { length = items.Length; return 0; }
+        public int GetElement(int index, out IUIAutomationElement? element)
+        {
+            if ((uint)index >= (uint)items.Length) { element = null; return UiaIds.E_INVALIDARG; }
+            element = items[index];
+            return 0;
+        }
+    }
+
+    private sealed class RawMockElement : IUIAutomationElement
+    {
+        public int ChildrenHr { get; set; }
+        public IUIAutomationElementArray? Children { get; set; }
+        public int PropHr { get; set; }
+        public ComVariant PropValue { get; set; }
+        public int[]? RuntimeIdValues { get; set; }
+        public object? PatternObject { get; set; }
+        public int PatternHr { get; set; }
+        public List<(bool Cached, int PropId, int IgnoreDefault)> PropCalls { get; } = [];
+        public Guid LastPatternIid { get; private set; }
+
+        public void SetFocus() => throw new NotImplementedException();
+        public int GetRuntimeId(out nint runtimeId)
+        {
+            if (RuntimeIdValues is null) { runtimeId = 0; return UiaIds.UIA_E_NOTSUPPORTED; }
+            var psa = SafeArrayCreateVector(ComVariant.VT_I4, 0, (uint)RuntimeIdValues.Length);
+            if (psa == 0) { runtimeId = 0; return UiaIds.E_OUTOFMEMORY; }
+            if (RuntimeIdValues.Length > 0 && SafeArrayAccessData(psa, out var ptr) >= 0)
+            {
+                try { Marshal.Copy(RuntimeIdValues, 0, ptr, RuntimeIdValues.Length); }
+                finally { _ = SafeArrayUnaccessData(psa); }
+            }
+            runtimeId = psa;
+            return 0;
+        }
+        public void FindFirst(int scope, IUIAutomationCondition condition, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAll(int scope, IUIAutomationCondition condition, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public void FindFirstBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? updatedElement) => throw new NotImplementedException();
+        public int GetCurrentPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal)
+        {
+            PropCalls.Add((false, propertyId, ignoreDefaultValue));
+            retVal = PropHr == 0 ? PropValue : default;
+            return PropHr;
+        }
+        public int GetCachedPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal)
+        {
+            PropCalls.Add((true, propertyId, ignoreDefaultValue));
+            retVal = PropHr == 0 ? PropValue : default;
+            return PropHr;
+        }
+        public int GetCurrentPatternAs(int patternId, ref Guid riid, out object? patternObject)
+        {
+            LastPatternIid = riid;
+            patternObject = PatternHr == 0 ? PatternObject : null;
+            return PatternHr;
+        }
+        public int GetCachedPatternAs(int patternId, ref Guid riid, out object? patternObject) => throw new NotImplementedException();
+        public int GetCurrentPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedParent(out IUIAutomationElement? parent) => throw new NotImplementedException();
+        public int GetCachedChildren(out IUIAutomationElementArray? arr)
+        {
+            arr = ChildrenHr == 0 ? Children : null;
+            return ChildrenHr;
+        }
+    }
+
+    private static void CheckComRawUiaVtableDispatch(Action<bool, string> check)
+    {
+        ComOwnershipTracker.ResetForTests();
+        var child = new RawMockElement { PropValue = new ComVariant { vt = ComVariant.VT_I4, data1 = 50000 } };
+        var invokeMock = new MockInvoke();
+        var root = new RawMockElement
+        {
+            RuntimeIdValues = [7, 42, -1],
+            PatternObject = invokeMock,
+        };
+        var elemPtr = Marshal.GetComInterfaceForObject(root, typeof(IUIAutomationElement));
+        try
+        {
+            // TryReadProperty: cached & current, ignoreDefaultValue false/true.
+            root.PropHr = 0;
+            root.PropValue = new ComVariant { vt = ComVariant.VT_BOOL, data1 = -1 };
+            check(ComRawUia.TryReadProperty(elemPtr, UiaIds.IsEnabled, cached: true, out var cVal, ignoreDefaultValue: false)
+                && cVal.TryGetBool() == true, "ComRawUia cached TryReadProperty decodes VT_BOOL true");
+            check(ComRawUia.TryReadProperty(elemPtr, UiaIds.IsPassword, cached: false, out var curVal, ignoreDefaultValue: true)
+                && curVal.TryGetBool() == true, "ComRawUia current TryReadProperty decodes VT_BOOL true");
+            check(root.PropCalls.Count == 2
+                && root.PropCalls[0] == (true, UiaIds.IsEnabled, 0)
+                && root.PropCalls[1] == (false, UiaIds.IsPassword, 1),
+                "ComRawUia TryReadProperty forwards cached flag and ignoreDefaultValue over vtable");
+
+            root.PropHr = UiaIds.UIA_E_NOTSUPPORTED;
+            check(!ComRawUia.TryReadProperty(elemPtr, UiaIds.BoundingRectangle, cached: true, out var unsup)
+                && unsup.vt == ComVariant.VT_EMPTY,
+                "ComRawUia TryReadProperty returns false on UIA_E_NOTSUPPORTED");
+
+            root.PropHr = UiaIds.UIA_E_ELEMENTNOTAVAILABLE;
+            var threwPropGone = false;
+            try { ComRawUia.TryReadProperty(elemPtr, UiaIds.IsEnabled, cached: true, out _); }
+            catch (ElementNotAvailableException) { threwPropGone = true; }
+            check(threwPropGone, "ComRawUia TryReadProperty throws ElementNotAvailableException");
+
+            // TryGetCachedChildrenRaw: leaf, missing-cache HRESULTs, gone error, and real array traversal.
+            root.ChildrenHr = 0;
+            root.Children = null;
+            check(ComRawUia.TryGetCachedChildrenRaw(elemPtr, out var leafArr) && leafArr == 0,
+                "ComRawUia TryGetCachedChildrenRaw treats S_OK + null as empty leaf");
+
+            foreach (var missingHr in new[] { UiaIds.E_INVALIDARG, UiaIds.UIA_E_INVALIDOPERATION, UiaIds.UIA_E_NOTSUPPORTED })
+            {
+                root.ChildrenHr = missingHr;
+                check(!ComRawUia.TryGetCachedChildrenRaw(elemPtr, out var missArr) && missArr == 0,
+                    $"ComRawUia TryGetCachedChildrenRaw returns false for 0x{missingHr:X8}");
+            }
+
+            root.ChildrenHr = UiaIds.UIA_E_ELEMENTNOTAVAILABLE;
+            var threwChildGone = false;
+            try { ComRawUia.TryGetCachedChildrenRaw(elemPtr, out _); }
+            catch (ElementNotAvailableException) { threwChildGone = true; }
+            check(threwChildGone, "ComRawUia TryGetCachedChildrenRaw throws ElementNotAvailableException");
+
+            root.ChildrenHr = 0;
+            root.Children = new RawMockElementArray([child]);
+            check(ComRawUia.TryGetCachedChildrenRaw(elemPtr, out var arrPtr) && arrPtr != 0,
+                "ComRawUia TryGetCachedChildrenRaw returns non-zero raw array pointer");
+            try
+            {
+                check(ComRawUia.ArrayGetLength(arrPtr, out var len) == 0 && len == 1,
+                    "ComRawUia ArrayGetLength returns exact count over vtable");
+                check(ComRawUia.ArrayGetElement(arrPtr, 0, out var childPtr) == 0 && childPtr != 0,
+                    "ComRawUia ArrayGetElement returns non-zero raw child pointer");
+                try
+                {
+                    check(ComRawUia.TryReadProperty(childPtr, UiaIds.ControlType, cached: true, out var ctVal)
+                        && ctVal.TryGetInt() == 50000,
+                        "ComRawUia reads child ControlType directly via raw pointer");
+                }
+                finally { ComRawUia.Release(childPtr); }
+            }
+            finally { ComRawUia.Release(arrPtr); }
+
+            // GetRuntimeId -> ReadAndDestroyIntSafeArray.
+            check(ComRawUia.GetRuntimeId(elemPtr, out var psa) == 0 && psa != 0,
+                "ComRawUia GetRuntimeId returns real SAFEARRAY pointer");
+            var rid = OleAut32.ReadAndDestroyIntSafeArray(psa);
+            check(rid is not null && rid.SequenceEqual([7, 42, -1]),
+                "ComRawUia GetRuntimeId decodes and destroys SAFEARRAY accurately");
+
+            // GetCurrentPatternAs: Invoke pattern via GetUniqueObjectForIUnknown + raw release, plus E_NOINTERFACE.
+            var iid = typeof(IUIAutomationInvokePattern).GUID;
+            root.PatternHr = 0;
+            check(ComRawUia.GetCurrentPatternAs(elemPtr, UiaIds.InvokePattern, ref iid, out var patternPtr) == 0 && patternPtr != 0,
+                "ComRawUia GetCurrentPatternAs returns raw pattern pointer");
+            check(root.LastPatternIid == iid, "ComRawUia GetCurrentPatternAs forwards IID unchanged");
+            object wrapped;
+            try { wrapped = Marshal.GetUniqueObjectForIUnknown(patternPtr); }
+            finally { ComRawUia.Release(patternPtr); }
+            try
+            {
+                ((IUIAutomationInvokePattern)wrapped).Invoke();
+                check(invokeMock.Last == "Invoke", "Unique RCW from ComRawUia.GetCurrentPatternAs invokes Invoke()");
+            }
+            finally { ComRelease.ReleaseOnce(wrapped); }
+
+            root.PatternHr = UiaIds.E_NOINTERFACE;
+            check(ComRawUia.GetCurrentPatternAs(elemPtr, UiaIds.InvokePattern, ref iid, out var missingPatPtr) == UiaIds.E_NOINTERFACE
+                && missingPatPtr == 0,
+                "ComRawUia GetCurrentPatternAs propagates E_NOINTERFACE with zero pointer");
+
+            // ComPtrLease acquire/dispose/double-dispose/ObjectDisposedException + tracker balance.
+            var leasePtr = Marshal.GetComInterfaceForObject(child, typeof(IUIAutomationElement));
+            var lease = new ComPtrLease(leasePtr);
+            check(lease.HasValue && lease.Value == leasePtr && ComOwnershipTracker.Snapshot().LiveTransient == 1,
+                "ComPtrLease tracks acquired raw COM pointer");
+            lease.Dispose();
+            lease.Dispose();
+            var threwDisposed = false;
+            try { _ = lease.Value; } catch (ObjectDisposedException) { threwDisposed = true; }
+            var snap = ComOwnershipTracker.Snapshot();
+            check(!lease.HasValue && threwDisposed && snap.LiveTransient == 0
+                && snap.TotalTransientAcquired == 1 && snap.TotalTransientReleased == 1,
+                "ComPtrLease disposes idempotently, throws after dispose, and balances transient counters");
+
+            // ComVariant.Clear on a real CCW VT_UNKNOWN pointer.
+            var unkPtr = Marshal.GetComInterfaceForObject(invokeMock, typeof(IUIAutomationInvokePattern));
+            var unkVar = new ComVariant { vt = ComVariant.VT_UNKNOWN, data1 = unkPtr };
+            unkVar.Clear();
+            check(unkVar.vt == ComVariant.VT_EMPTY && unkVar.data1 == 0 && unkVar.data2 == 0,
+                "ComVariant.Clear releases real CCW VT_UNKNOWN via ComRawUia.Release");
+        }
+        finally { ComRawUia.Release(elemPtr); }
+        ComOwnershipTracker.ResetForTests();
     }
 
     private sealed class TrackedDisposable(string name, List<string> log, bool throwOnDispose = false) : IDisposable
