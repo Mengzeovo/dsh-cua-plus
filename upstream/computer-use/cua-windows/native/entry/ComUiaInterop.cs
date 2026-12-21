@@ -1,5 +1,6 @@
 // Native COM UI Automation interop, vtable-exact interfaces, VARIANT decoding, and ownership tracking.
 using System.Runtime.InteropServices;
+using System.Security;
 using System.Windows.Automation;
 
 namespace DeepSeek.Cua.Windows;
@@ -258,6 +259,24 @@ internal struct ComVariant
             data2 = 0;
             return;
         }
+        if (vt == VT_UNKNOWN)
+        {
+            var unk = data1;
+            vt = VT_EMPTY;
+            data1 = 0;
+            data2 = 0;
+            if (unk != 0) Marshal.Release(unk);
+            return;
+        }
+        if (vt == VT_BSTR)
+        {
+            var bstr = data1;
+            vt = VT_EMPTY;
+            data1 = 0;
+            data2 = 0;
+            if (bstr != 0) OleAut32.SysFreeString(bstr);
+            return;
+        }
         _ = OleAut32.VariantClear(ref this);
     }
 
@@ -310,10 +329,28 @@ internal struct ComVariant
     }
 }
 
+[SuppressUnmanagedCodeSecurity]
 internal static class OleAut32
 {
+    private const ushort FadfHaveVarType = 0x0080;
+
+    [StructLayout(LayoutKind.Sequential)]
+    private struct NativeSafeArray1D
+    {
+        public ushort cDims;
+        public ushort fFeatures;
+        public uint cbElements;
+        public uint cLocks;
+        public nint pvData;
+        public uint cElements;
+        public int lLbound;
+    }
+
     [DllImport("oleaut32.dll")]
     internal static extern int VariantClear(ref ComVariant pvarg);
+
+    [DllImport("oleaut32.dll")]
+    internal static extern void SysFreeString(nint bstr);
 
     [DllImport("oleaut32.dll")]
     internal static extern int SafeArrayDestroy(nint psa);
@@ -353,6 +390,27 @@ internal static class OleAut32
 
     internal static int[]? ReadIntSafeArray(nint psa)
     {
+        if (IntPtr.Size == 8 && psa != 0)
+        {
+            unsafe
+            {
+                var sa = *(NativeSafeArray1D*)psa;
+                if ((sa.fFeatures & FadfHaveVarType) != 0)
+                {
+                    if (sa.cDims != 1 || sa.cbElements != 4 || ((uint*)psa)[-1] != ComVariant.VT_I4)
+                        return null;
+                    if (sa.cElements == 0) return [];
+                    if (sa.cElements <= 64 && sa.pvData != 0)
+                    {
+                        var fastCount = (int)sa.cElements;
+                        var result = new int[fastCount];
+                        var p = (int*)sa.pvData;
+                        for (var i = 0; i < fastCount; i++) result[i] = p[i];
+                        return result;
+                    }
+                }
+            }
+        }
         if (SafeArrayGetDim(psa) != 1) return null;
         if (SafeArrayGetVartype(psa, out var vt) < 0 || vt != ComVariant.VT_I4) return null;
         if (SafeArrayGetLBound(psa, 1, out var lower) < 0 || SafeArrayGetUBound(psa, 1, out var upper) < 0)
@@ -377,6 +435,25 @@ internal static class OleAut32
     {
         bounds = default;
         if (psa == 0) return false;
+        if (IntPtr.Size == 8)
+        {
+            unsafe
+            {
+                var sa = *(NativeSafeArray1D*)psa;
+                if ((sa.fFeatures & FadfHaveVarType) != 0)
+                {
+                    if (sa.cDims != 1 || sa.cbElements != 8 || sa.cElements != 4 || sa.pvData == 0 || ((uint*)psa)[-1] != ComVariant.VT_R8)
+                        return false;
+                    var p = (double*)sa.pvData;
+                    double x = p[0], y = p[1], width = p[2], height = p[3];
+                    if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(width) || !double.IsFinite(height))
+                        return false;
+                    if (width < 0 || height < 0) return false;
+                    bounds = (x, y, width, height);
+                    return true;
+                }
+            }
+        }
         if (SafeArrayGetDim(psa) != 1) return false;
         if (SafeArrayGetVartype(psa, out var vt) < 0 || vt != ComVariant.VT_R8) return false;
         if (SafeArrayGetLBound(psa, 1, out var lower) < 0 || SafeArrayGetUBound(psa, 1, out var upper) < 0)
@@ -430,12 +507,12 @@ internal static class OleAut32
 
 // --- Vtable-exact COM interface declarations matching Windows SDK UIAutomationClient.h ---
 
-[ComImport, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, SuppressUnmanagedCodeSecurity, Guid("352ffba8-0973-437c-a61f-f64cafd81df9"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUIAutomationCondition
 {
 }
 
-[ComImport, Guid("b32a92b5-bc25-4078-9c08-d7ee95c48e03"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, SuppressUnmanagedCodeSecurity, Guid("b32a92b5-bc25-4078-9c08-d7ee95c48e03"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUIAutomationCacheRequest
 {
     [PreserveSig] int AddProperty(int propertyId);
@@ -449,14 +526,14 @@ internal interface IUIAutomationCacheRequest
     [PreserveSig] int put_AutomationElementMode(int mode);
 }
 
-[ComImport, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, SuppressUnmanagedCodeSecurity, Guid("14314595-b4bc-4055-95f2-58f2e42c9855"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUIAutomationElementArray
 {
     [PreserveSig] int get_Length(out int length);
     [PreserveSig] int GetElement(int index, out IUIAutomationElement? element);
 }
 
-[ComImport, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, SuppressUnmanagedCodeSecurity, Guid("d22108aa-8ac5-49a5-837b-37bbb3d7591e"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUIAutomationElement
 {
     void SetFocus(); // [0]
@@ -478,7 +555,7 @@ internal interface IUIAutomationElement
     [PreserveSig] int GetCachedChildren(out IUIAutomationElementArray? children); // [16]
 }
 
-[ComImport, Guid("4042c624-389c-4afc-a630-9df854a541fc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, SuppressUnmanagedCodeSecurity, Guid("4042c624-389c-4afc-a630-9df854a541fc"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUIAutomationTreeWalker
 {
     void GetParentElement(IUIAutomationElement element, out IUIAutomationElement? parent); // [0]
@@ -493,7 +570,7 @@ internal interface IUIAutomationTreeWalker
     [PreserveSig] int GetNextSiblingElementBuildCache(IUIAutomationElement element, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? next); // [9]
 }
 
-[ComImport, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+[ComImport, SuppressUnmanagedCodeSecurity, Guid("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee"), InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
 internal interface IUIAutomation
 {
     void CompareElements(IUIAutomationElement el1, IUIAutomationElement el2, out int areSame); // [0]

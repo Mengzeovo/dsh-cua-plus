@@ -113,9 +113,44 @@ internal static class AccessibilityTreeRead
         for (var i = 0; i < parts.Length; i++)
         {
             if (i > 0) text.Append('/');
-            text.Append(parts[i].ToString(CultureInfo.InvariantCulture));
+            AppendInvariantInt(text, parts[i]);
         }
         return text.ToString();
+    }
+
+    private static void AppendInvariantInt(StringBuilder text, int value)
+    {
+        uint mag;
+        if (value < 0)
+        {
+            text.Append('-');
+            mag = unchecked(0u - (uint)value);
+        }
+        else
+        {
+            mag = (uint)value;
+        }
+        if (mag < 10u)
+        {
+            text.Append((char)('0' + mag));
+            return;
+        }
+        var start = text.Length;
+        while (mag != 0u)
+        {
+            var next = mag / 10u;
+            text.Append((char)('0' + (mag - next * 10u)));
+            mag = next;
+        }
+        var end = text.Length - 1;
+        while (start < end)
+        {
+            var tmp = text[start];
+            text[start] = text[end];
+            text[end] = tmp;
+            start++;
+            end--;
+        }
     }
 
     internal static string RequireRuntimeId(int[]? parts) =>

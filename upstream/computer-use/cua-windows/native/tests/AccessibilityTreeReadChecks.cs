@@ -1,5 +1,6 @@
 // Pure checks for accessibility tree prefetch routing, cached traversal, and fail-safe fallback.
 using System.Runtime.InteropServices;
+using System.Text.Json;
 using System.Windows.Automation;
 using DeepSeek.Cua.Protocol;
 using DeepSeek.Cua.Windows;
@@ -22,7 +23,43 @@ internal static class AccessibilityTreeReadChecks
         check(AccessibilityTreeRead.FormatRuntimeId(null) is null, "Null RuntimeId formats to null");
         check(AccessibilityTreeRead.FormatRuntimeId([]) is null, "Empty RuntimeId formats to null");
         check(AccessibilityTreeRead.FormatRuntimeId([42]) == "42", "Single-part RuntimeId formats without separator");
+        check(AccessibilityTreeRead.FormatRuntimeId([int.MinValue]) == "-2147483648", "Single-part int.MinValue RuntimeId formats accurately");
         check(AccessibilityTreeRead.FormatRuntimeId([42, 1234, 7]) == "42/1234/7", "Multi-part RuntimeId formats with slashes");
+        check(AccessibilityTreeRead.FormatRuntimeId([int.MinValue, 0, -1, int.MaxValue]) == "-2147483648/0/-1/2147483647",
+            "Multi-part RuntimeId handles int.MinValue, 0, -1, and int.MaxValue");
+
+        // AccessibilityText.Format fast-quoting equivalence with JsonSerializer.Serialize.
+        bool QuoteMatches(string sample)
+        {
+            var expectedJson = JsonSerializer.Serialize(sample, WireJson.Options);
+            var formatted = AccessibilityText.Format(new AccessibilityNode
+            {
+                ControlType = "Button",
+                Name = sample,
+                HasValue = true,
+                Value = sample,
+                Patterns = [sample],
+            }, "1/2", details: false);
+            return formatted == $"- [1/2] Button {expectedJson} = {expectedJson} patterns=[{expectedJson}]";
+        }
+        var asciiAllMatch = true;
+        for (var ch = 0x20; ch <= 0x7E; ch++)
+        {
+            if (!QuoteMatches(((char)ch).ToString())) { asciiAllMatch = false; break; }
+        }
+        check(asciiAllMatch, "AccessibilityText fast-quoting matches JsonSerializer for all ASCII 0x20..0x7E");
+        var edgeSamples = new[]
+        {
+            "条目 123",
+            "\u4E00", "\u4E2D", "\u6587", "\u9FA5",
+            "\"", "\\", "\n", "\r", "\t", "<", ">", "&", "'",
+            "\u0000", "\u007F", "\u0080", "\u9FA6",
+            "\uD83D\uDE00",
+            "abc\"def\\ghi\n条目\u9FA5\u9FA6",
+        };
+        check(edgeSamples.All(QuoteMatches), "AccessibilityText fast-quoting matches JsonSerializer for CJK boundaries and escaped characters");
+        check(AccessibilityText.Indent(0) == "" && AccessibilityText.Indent(63).Length == 126 && AccessibilityText.Indent(64).Length == 128,
+            "AccessibilityText.Indent cache covers 0..63 and falls back cleanly at 64");
 
         // Production prefetch fallback exception whitelist.
         check(AccessibilityTreeRead.IsPrefetchFallbackException(new ElementNotAvailableException()),

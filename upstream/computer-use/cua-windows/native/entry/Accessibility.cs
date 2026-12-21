@@ -46,9 +46,10 @@ internal static class Accessibility
         var addedRefToPrevious = false;
         var published = false;
         var bytes = 0;
+        var rowCapacity = Math.Min(maximumElements, 64);
         void Add(string row)
         {
-            rows ??= new List<string>();
+            rows ??= new List<string>(rowCapacity);
             bytes += Encoding.UTF8.GetByteCount(row) + (rows.Count == 0 ? 0 : 1);
             if (bytes > context.Config.MaxResponseBytes) throw new NativeFailure("NATIVE_RESPONSE_LIMIT", "Accessibility text exceeds the response limit; select a narrower window or reduce traversal limits");
             rows.Add(row);
@@ -107,12 +108,16 @@ internal static class Accessibility
                     var sizeHint = !recentlyScrolled && !hasNotices
                         ? target.TryGetTreeSizeHint(metrics, scrollGeneration, actionGeneration, includeMenus, previous?.Baseline.RootRuntimeId)
                         : null;
-                    var walkedElements = new Dictionary<string, ElementReference>(StringComparer.Ordinal);
+                    var initialCapacity = sizeHint is { VisitedCount: > 0 } hint
+                        ? Math.Min(hint.VisitedCount, maximumElements)
+                        : Math.Min(maximumElements, 64);
+                    rowCapacity = initialCapacity;
+                    var walkedElements = new Dictionary<string, ElementReference>(initialCapacity, StringComparer.Ordinal);
                     ComOwnershipTracker.RecordComRead();
                     var comResources = new SnapshotResources(context.Mta.EnqueueRelease, trackCom: true);
                     walkedResources = comResources;
                     snapshotResources = comResources;
-                    var retainedCom = new HashSet<IDisposable>();
+                    var retainedCom = new HashSet<IDisposable>(initialCapacity);
                     var rootFetchCount = 0;
                     var comAdapter = new AccessibilityTreeAdapter<ComUiaElement>(
                         FetchRoot: strategy =>

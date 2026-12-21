@@ -76,24 +76,32 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             children = Array.Empty<ComUiaElement>();
             return true;
         }
-        using var arrayLease = new ComLease<IUIAutomationElementArray>(rawArray);
-        UiaComErrors.ThrowIfFailed(arrayLease.Value.get_Length(out var length));
-        if (length == 0)
+        ComOwnershipTracker.TransientAcquired();
+        try
         {
-            children = Array.Empty<ComUiaElement>();
+            UiaComErrors.ThrowIfFailed(rawArray.get_Length(out var length));
+            if (length == 0)
+            {
+                children = Array.Empty<ComUiaElement>();
+                return true;
+            }
+            var items = new ComUiaElement[length];
+            for (var i = 0; i < length; i++)
+            {
+                UiaComErrors.ThrowIfFailed(rawArray.GetElement(i, out var childRaw));
+                if (childRaw is null) throw new ElementNotAvailableException();
+                var child = new ComUiaElement(childRaw);
+                owner.Track(child);
+                items[i] = child;
+            }
+            children = items;
             return true;
         }
-        var items = new ComUiaElement[length];
-        for (var i = 0; i < length; i++)
+        finally
         {
-            UiaComErrors.ThrowIfFailed(arrayLease.Value.GetElement(i, out var childRaw));
-            if (childRaw is null) throw new ElementNotAvailableException();
-            var child = new ComUiaElement(childRaw);
-            owner.Track(child);
-            items[i] = child;
+            try { ComRelease.ReleaseOnce(rawArray); }
+            finally { ComOwnershipTracker.TransientReleased(); }
         }
-        children = items;
-        return true;
     }
 
     internal AccessibilityNode ReadNode(RequestContext context)
@@ -223,8 +231,8 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             Value = value,
             HasValue = hasValue,
             ValueWritable = writable,
-            Enabled = GetCachedBool(element, UiaIds.IsEnabled),
-            Focused = GetCachedBool(element, UiaIds.HasKeyboardFocus),
+            Enabled = GetCachedBool(element, UiaIds.IsEnabled, ignoreDefaultValue: false),
+            Focused = GetCachedBool(element, UiaIds.HasKeyboardFocus, ignoreDefaultValue: false),
             Selected = hasSelectionItemPattern ? GetCachedBool(element, UiaIds.SelectionItemIsSelected) : null,
             Expanded = expanded,
             HasSelection = hasSelection,
@@ -635,12 +643,12 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         finally { value.Clear(); }
     }
 
-    private static bool? GetCachedBool(IUIAutomationElement element, int propertyId)
+    private static bool? GetCachedBool(IUIAutomationElement element, int propertyId, bool ignoreDefaultValue = true)
     {
         ComVariant value = default;
         try
         {
-            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value) ? value.TryGetBool() : null;
+            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value, ignoreDefaultValue) ? value.TryGetBool() : null;
         }
         finally { value.Clear(); }
     }

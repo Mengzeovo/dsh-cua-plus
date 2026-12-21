@@ -7,6 +7,15 @@ using DeepSeek.Cua.Windows;
 
 internal static class ComUiaChecks
 {
+    [DllImport("oleaut32.dll")]
+    private static extern nint SafeArrayCreateVector(ushort vt, int lLbound, uint cElements);
+
+    [DllImport("oleaut32.dll")]
+    private static extern int SafeArrayAccessData(nint psa, out nint pvData);
+
+    [DllImport("oleaut32.dll")]
+    private static extern int SafeArrayUnaccessData(nint psa);
+
     internal static void Run(Action<bool, string> check, Action<Action, string> refuses)
     {
         CheckVariantLayoutAndScalars(check);
@@ -178,6 +187,89 @@ internal static class ComUiaChecks
             "TryReadProperty forwards ignoreDefaultValue=false as 0 and true as 1");
 
         check(!OleAut32.TryReadBoundsSafeArray(0, out _), "TryReadBoundsSafeArray rejects null SAFEARRAY pointer");
+
+        // Null VT_BSTR and VT_UNKNOWN fast-path Clear checks.
+        var nullBstrClear = new ComVariant { vt = ComVariant.VT_BSTR, data1 = 0 };
+        nullBstrClear.Clear();
+        check(nullBstrClear.vt == ComVariant.VT_EMPTY && nullBstrClear.data1 == 0 && nullBstrClear.data2 == 0,
+            "Null VT_BSTR Clear resets VARIANT to VT_EMPTY safely");
+        var nullUnkClear = new ComVariant { vt = ComVariant.VT_UNKNOWN, data1 = 0 };
+        nullUnkClear.Clear();
+        check(nullUnkClear.vt == ComVariant.VT_EMPTY && nullUnkClear.data1 == 0 && nullUnkClear.data2 == 0,
+            "Null VT_UNKNOWN Clear resets VARIANT to VT_EMPTY safely");
+
+        // Real Win32 SafeArrayCreateVector tests for direct NativeSafeArray1D fast paths.
+        static nint CreateDoubleVector(double[] values)
+        {
+            var psa = SafeArrayCreateVector(ComVariant.VT_R8, 0, (uint)values.Length);
+            if (psa == 0) throw new OutOfMemoryException("SafeArrayCreateVector(VT_R8) failed");
+            if (values.Length > 0 && SafeArrayAccessData(psa, out var ptr) >= 0)
+            {
+                try { Marshal.Copy(values, 0, ptr, values.Length); }
+                finally { _ = SafeArrayUnaccessData(psa); }
+            }
+            return psa;
+        }
+        static nint CreateIntVector(int[] values)
+        {
+            var psa = SafeArrayCreateVector(ComVariant.VT_I4, 0, (uint)values.Length);
+            if (psa == 0) throw new OutOfMemoryException("SafeArrayCreateVector(VT_I4) failed");
+            if (values.Length > 0 && SafeArrayAccessData(psa, out var ptr) >= 0)
+            {
+                try { Marshal.Copy(values, 0, ptr, values.Length); }
+                finally { _ = SafeArrayUnaccessData(psa); }
+            }
+            return psa;
+        }
+
+        var validBoundsSa = CreateDoubleVector([10.5, 20.25, 300.0, 40.0]);
+        try
+        {
+            check(OleAut32.TryReadBoundsSafeArray(validBoundsSa, out var b)
+                && b == (10.5, 20.25, 300.0, 40.0),
+                "TryReadBoundsSafeArray reads valid 4-double SAFEARRAY via fast path");
+        }
+        finally { _ = OleAut32.SafeArrayDestroy(validBoundsSa); }
+
+        var shortBoundsSa = CreateDoubleVector([1.0, 2.0, 3.0]);
+        try { check(!OleAut32.TryReadBoundsSafeArray(shortBoundsSa, out _), "TryReadBoundsSafeArray rejects length-3 SAFEARRAY"); }
+        finally { _ = OleAut32.SafeArrayDestroy(shortBoundsSa); }
+
+        var wrongTypeBoundsSa = CreateIntVector([1, 2, 3, 4]);
+        try { check(!OleAut32.TryReadBoundsSafeArray(wrongTypeBoundsSa, out _), "TryReadBoundsSafeArray rejects VT_I4 SAFEARRAY"); }
+        finally { _ = OleAut32.SafeArrayDestroy(wrongTypeBoundsSa); }
+
+        var negativeWidthSa = CreateDoubleVector([1.0, 2.0, -5.0, 10.0]);
+        try { check(!OleAut32.TryReadBoundsSafeArray(negativeWidthSa, out _), "TryReadBoundsSafeArray rejects negative width"); }
+        finally { _ = OleAut32.SafeArrayDestroy(negativeWidthSa); }
+
+        var nanBoundsSa = CreateDoubleVector([1.0, double.NaN, 10.0, 10.0]);
+        try { check(!OleAut32.TryReadBoundsSafeArray(nanBoundsSa, out _), "TryReadBoundsSafeArray rejects NaN coordinate"); }
+        finally { _ = OleAut32.SafeArrayDestroy(nanBoundsSa); }
+
+        var intsSa = CreateIntVector([42, 123456, 7, -1]);
+        try
+        {
+            var decoded = OleAut32.ReadIntSafeArray(intsSa);
+            check(decoded is not null && decoded.SequenceEqual([42, 123456, 7, -1]),
+                "ReadIntSafeArray decodes 4-int SAFEARRAY via fast path");
+        }
+        finally { _ = OleAut32.SafeArrayDestroy(intsSa); }
+
+        var emptyIntsSa = CreateIntVector([]);
+        try
+        {
+            var decodedEmpty = OleAut32.ReadIntSafeArray(emptyIntsSa);
+            check(decodedEmpty is not null && decodedEmpty.Length == 0,
+                "ReadIntSafeArray decodes empty VT_I4 SAFEARRAY to []");
+        }
+        finally { _ = OleAut32.SafeArrayDestroy(emptyIntsSa); }
+
+        var destroyIntsSa = CreateIntVector([42, 123456, 7, -1]);
+        var destroyedDecoded = OleAut32.ReadAndDestroyIntSafeArray(destroyIntsSa);
+        check(destroyedDecoded is not null && destroyedDecoded.SequenceEqual([42, 123456, 7, -1]),
+            "ReadAndDestroyIntSafeArray decodes and destroys valid SAFEARRAY");
+
         ComOwnershipTracker.ResetForTests();
     }
 

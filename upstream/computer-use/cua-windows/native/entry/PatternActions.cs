@@ -21,7 +21,7 @@ internal sealed record PatternOperations(
     Guid ComInterfaceId,
     PatternAction[] Actions)
 {
-    internal string Name => Pattern.ProgrammaticName[..^"PatternIdentifiers.Pattern".Length];
+    internal string Name { get; } = Pattern.ProgrammaticName[..^"PatternIdentifiers.Pattern".Length];
 }
 
 internal static class PatternActions
