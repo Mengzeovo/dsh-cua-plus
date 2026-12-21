@@ -165,8 +165,9 @@ internal static class AccessibilityTreeRead
         var source = new AccessibilitySource<TreeNode<TElement>>(
             node =>
             {
-                var id = ResolveRuntimeId(node.Element, adapter);
-                if (ReferenceEquals(node, rootNode)) rootRuntimeId = id;
+                var isRoot = ReferenceEquals(node, rootNode);
+                var id = ResolveRuntimeId(node.Element, adapter, requireNonEmpty: isRoot);
+                if (isRoot) rootRuntimeId = id;
                 return id;
             },
             node =>
@@ -188,11 +189,12 @@ internal static class AccessibilityTreeRead
         return new(traversal.Truncated, traversal.HasUnreadableElements, rootRuntimeId, visitedCount, maxDepth);
     }
 
-    private static string ResolveRuntimeId<TElement>(TElement element, AccessibilityTreeAdapter<TElement> adapter) where TElement : class
+    private static string? ResolveRuntimeId<TElement>(TElement element, AccessibilityTreeAdapter<TElement> adapter, bool requireNonEmpty) where TElement : class
     {
         var cached = FormatRuntimeId(adapter.TryCachedRuntimeId(element));
         if (cached is not null) return cached;
-        return RequireRuntimeId(adapter.ReadLiveRuntimeId(element));
+        var live = adapter.ReadLiveRuntimeId(element);
+        return requireNonEmpty ? RequireRuntimeId(live) : FormatRuntimeId(live);
     }
 
     private static TreeNode<TElement>? FirstChild<TElement>(TreeNode<TElement> node, AccessibilityTreeAdapter<TElement> adapter) where TElement : class

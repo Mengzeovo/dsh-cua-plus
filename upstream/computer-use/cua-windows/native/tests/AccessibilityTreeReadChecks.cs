@@ -296,6 +296,53 @@ internal static class AccessibilityTreeReadChecks
                 "Collapsed unnamed Other root skips retain() while keeping its child");
             check(outcome.RootRuntimeId == "99",
                 "TreeReadOutcome.RootRuntimeId captures true depth-0 root even when root is collapsed");
+
+            // Depth-0 root with empty RuntimeId still fails with STALE_SNAPSHOT.
+            var emptyRoot = new FakeNode([], "Root") { CachedIdMissing = true };
+            var emptyRootStale = false;
+            try
+            {
+                AccessibilityTreeRead.Walk(new FakeAdapter(emptyRoot).Build(), 2000, 25, false, false, _ => { }, (_, _, _) => { });
+            }
+            catch (NativeFailure failure) { emptyRootStale = failure.Code == "STALE_SNAPSHOT"; }
+            check(emptyRootStale, "Depth-0 root with empty live RuntimeId throws STALE_SNAPSHOT");
+
+            // Depth > 0 descendant with missing cached RuntimeId and empty live [] SAFEARRAY is omitted cleanly.
+            var phantomTree = new FakeNode([1], "R",
+                new FakeNode([1, 1], "A"),
+                new FakeNode([], "Phantom", new FakeNode([1, 2, 1], "UnderPhantom")) { CachedIdMissing = true },
+                new FakeNode([1, 3], "B"));
+            var phantomHarness = new FakeAdapter(phantomTree);
+            var phantomRows = new List<string>();
+            var phantomRetained = new List<string>();
+            var phantomOutcome = AccessibilityTreeRead.Walk(
+                phantomHarness.Build(), 2000, 25, false, false, phantomRows.Add, (id, _, _) => phantomRetained.Add(id));
+            check(!phantomOutcome.HasUnreadableElements && !phantomOutcome.Truncated
+                && phantomOutcome.VisitedCount == 4
+                && phantomRetained.SequenceEqual(["1", "1/1", "1/2/1", "1/3"])
+                && phantomRows.SequenceEqual([
+                    "- [1] Button \"R\"",
+                    "  - [1/1] Button \"A\"",
+                    "  - [1/2/1] Button \"UnderPhantom\"",
+                    "  - [1/3] Button \"B\"",
+                ]), "Descendant with empty live RuntimeId is omitted without HasUnreadableElements and excluded from VisitedCount");
+
+            // Depth > 0 descendant whose live ReadLiveRuntimeId throws ElementNotAvailableException still marks unreadable.
+            var vanishedRidTree = new FakeNode([1], "R",
+                new FakeNode([1, 1], "GoneOnRid") { CachedIdMissing = true, Gone = true },
+                new FakeNode([1, 2], "B"));
+            var vanishedRidRows = new List<string>();
+            var vanishedRidRetained = new List<string>();
+            var vanishedRidOutcome = AccessibilityTreeRead.Walk(
+                new FakeAdapter(vanishedRidTree).Build(), 2000, 25, false, false,
+                vanishedRidRows.Add, (id, _, _) => vanishedRidRetained.Add(id));
+            check(vanishedRidOutcome.HasUnreadableElements
+                && vanishedRidRetained.SequenceEqual(["1", "1/2"])
+                && vanishedRidRows.SequenceEqual([
+                    "- [1] Button \"R\"",
+                    "  [One child could not be read.]",
+                    "  - [1/2] Button \"B\"",
+                ]), "Descendant disappearing during live RuntimeId read still emits unreadable marker");
         }
     }
 

@@ -31,6 +31,41 @@ internal static class AccessibilityTraversalChecks
         check(Throws(() => Traverse(new FakeElement("R", new FakeElement("A")) { Gone = true })), "A disappeared root fails the observation");
         check(Throws(() => Traverse(new FakeElement("R", new FakeElement("A") { Gone = true }), disappeared: _ => false)),
             "Element failures that are not disappearance propagate");
+
+        foreach (var missingRootId in new string?[] { null, "" })
+        {
+            var stale = false;
+            try { Traverse(new FakeElement(missingRootId, new FakeElement("A"))); }
+            catch (NativeFailure failure) { stale = failure.Code == "STALE_SNAPSHOT"; }
+            check(stale, "A root with null or empty RuntimeId throws STALE_SNAPSHOT");
+        }
+
+        var phantom = Traverse(new FakeElement("R",
+            new FakeElement("A"),
+            new FakeElement(null, new FakeElement("NestedNull")),
+            new FakeElement("", new FakeElement("NestedEmpty")),
+            new FakeElement("B") { Gone = true },
+            new FakeElement("C")));
+        check(phantom.Rows.SequenceEqual([
+            Row(0, "R"),
+            Row(1, "A"),
+            Row(1, "NestedNull"),
+            Row(1, "NestedEmpty"),
+            "  [One child could not be read.]",
+            Row(1, "C"),
+        ]), "Descendants with null/empty RuntimeId are skipped while preserving children, siblings, and vanished markers");
+        check(phantom.Retained.SequenceEqual(["R", "A", "NestedNull", "NestedEmpty", "C"])
+            && phantom.Traversal.HasUnreadableElements,
+            "Skipped phantom nodes are not retained while vanished descendant still marks HasUnreadableElements");
+
+        var phantomOnly = Traverse(new FakeElement("R",
+            new FakeElement("A"),
+            new FakeElement(""),
+            new FakeElement(null, new FakeElement("Nested")),
+            new FakeElement("B")));
+        check(!phantomOnly.Traversal.HasUnreadableElements && !phantomOnly.Traversal.Truncated
+            && phantomOnly.Retained.SequenceEqual(["R", "A", "Nested", "B"]),
+            "Unidentifiable descendants alone do not mark HasUnreadableElements or Truncated");
     }
 
     private static string Row(int level, string id) => AccessibilityText.Indent(level) + $"- [{id}] Button \"{id}\"";
@@ -49,7 +84,7 @@ internal static class AccessibilityTraversalChecks
         var retained = new List<string>();
         var traversal = new AccessibilityTraversal<FakeElement>(new(
             element => element.Gone ? throw new FakeDisappeared() : element.Id,
-            element => new AccessibilityNode { ControlType = "Button", Name = element.Id },
+            element => new AccessibilityNode { ControlType = "Button", Name = element.Id ?? "" },
             element => element.ChildrenGone ? throw new FakeDisappeared() : element.Children.FirstOrDefault(),
             element => element.SiblingsGone ? throw new FakeDisappeared() : NextSibling(element),
             disappeared ?? (error => error is FakeDisappeared), () => { }),
@@ -74,9 +109,9 @@ internal static class AccessibilityTraversalChecks
         return index + 1 < parent.Children.Length ? parent.Children[index + 1] : null;
     }
 
-    private sealed class FakeElement(string id, params FakeElement[] children)
+    private sealed class FakeElement(string? id, params FakeElement[] children)
     {
-        public string Id { get; } = id;
+        public string? Id { get; } = id;
         public FakeElement[] Children { get; } = children;
         public FakeElement? Parent { get; set; }
         public bool Gone { get; init; }

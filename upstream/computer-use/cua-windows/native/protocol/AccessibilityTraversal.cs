@@ -6,7 +6,7 @@ namespace DeepSeek.Cua.Protocol;
 /// <see cref="Disappeared"/> accepts when the element stopped existing during the observation.
 /// </summary>
 public sealed record AccessibilitySource<TElement>(
-    Func<TElement, string> RuntimeId,
+    Func<TElement, string?> RuntimeId,
     Func<TElement, AccessibilityNode> Read,
     Func<TElement, TElement?> FirstChild,
     Func<TElement, TElement?> NextSibling,
@@ -39,30 +39,42 @@ public sealed class AccessibilityTraversal<TElement>(AccessibilitySource<TElemen
         source.Check();
         if (count >= maximumElements || depth >= maximumDepth) { Truncated = true; return; }
         count++;
-        string runtimeId;
-        AccessibilityNode node;
+        string? runtimeId;
+        AccessibilityNode? node = null;
         try
         {
             runtimeId = source.RuntimeId(element);
-            if (!visited.Add(runtimeId)) return;
-            node = source.Read(element);
+            if (runtimeId is null || runtimeId.Length == 0)
+            {
+                if (depth == 0)
+                    throw new NativeFailure("STALE_SNAPSHOT", "An element has no RuntimeId; read fresh state");
+            }
+            else
+            {
+                if (!visited.Add(runtimeId)) return;
+                node = source.Read(element);
+            }
         }
         catch (Exception error) when (depth > 0 && source.Disappeared(error))
         {
             Unreadable(indent, positioned: true);
             return;
         }
-        var retained = AccessibilityText.Retain(node);
-        if (retained)
+        var retained = false;
+        if (node is not null)
         {
-            var row = AccessibilityText.Format(node, runtimeId, details);
-            retain(runtimeId, element, row);
-            add(AccessibilityText.Indent(indent) + row);
-        }
-        if (!includeMenus && node.ControlType == "Menu")
-        {
-            add(AccessibilityText.Indent(indent + 1) + "[menu contents omitted; includeMenus:true]");
-            return;
+            retained = AccessibilityText.Retain(node);
+            if (retained)
+            {
+                var row = AccessibilityText.Format(node, runtimeId!, details);
+                retain(runtimeId!, element, row);
+                add(AccessibilityText.Indent(indent) + row);
+            }
+            if (!includeMenus && node.ControlType == "Menu")
+            {
+                add(AccessibilityText.Indent(indent + 1) + "[menu contents omitted; includeMenus:true]");
+                return;
+            }
         }
         var childIndent = indent + (retained ? 1 : 0);
         if (!Step(() => source.FirstChild(element), childIndent, out var child)) return;
