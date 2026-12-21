@@ -858,6 +858,10 @@ internal sealed class ComUiaClient
 
     private static ComUiaClient Create()
     {
+        // Trigger .NET UIAutomationClient's one-time registration of UIAutomationClientsideProviders
+        // via UiaRegisterProviderCallback so native COM CUIAutomation inherits standard Win32/WinForms
+        // client-side proxies (e.g. TextPattern on WindowsForms10.EDIT and full WinForms ComboBox trees).
+        _ = AutomationElement.RootElement;
         var clsid = UiaIds.ClsidCUIAutomation;
         var iid = UiaIds.IidIUIAutomation;
         var hr = OleAut32.CoCreateInstance(ref clsid, 0, ClsCtxInProcServer, ref iid, out var raw);
