@@ -152,7 +152,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
         var cancellation = context.Cancellation;
         void Record(WindowState? window)
         {
-            if (window != null) activity.Dispatch(state.Connection, String(request.Params, "appHandle"), window.Id, window.ProcessId);
+            if (window != null)
+            {
+                window.MarkAction();
+                activity.Dispatch(state.Connection, String(request.Params, "appHandle"), window.Id, window.ProcessId);
+            }
         }
         ActionResult ReleaseSystem(string handle, string name, bool keyboard)
         {
@@ -161,6 +165,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             if (destination.Window != 0 && WindowInputMonitor.ReleaseTarget(keyboard) == destination)
             {
                 var known = state.App(handle).Windows.GetValueOrDefault(destination.Window);
+                if (known?.ProcessId == destination.Process) known.MarkAction();
                 activity.Dispatch(state.Connection, known?.ProcessId == destination.Process ? handle : null,
                     destination.Window, destination.Process);
             }
@@ -354,7 +359,10 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var target = Selected(app, parameters, context);
                 var typing = new object();
                 var type = Input.ResolveType(app, target, String(parameters, "text"), context, () =>
-                    activity.Dispatch(state.Connection, app.Handle, target.Id, target.ProcessId, typing));
+                {
+                    target.MarkAction();
+                    activity.Dispatch(state.Connection, app.Handle, target.Id, target.ProcessId, typing);
+                });
                 return new(async () => { await type(); return SampleActionResult(foreground); });
             }
             case "paste":

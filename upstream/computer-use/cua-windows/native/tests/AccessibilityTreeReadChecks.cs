@@ -15,6 +15,7 @@ internal static class AccessibilityTreeReadChecks
         CheckSymptom(check);
         CheckBudgetMatrix(check);
         CheckBoundaries(check);
+        CheckSizeHintsAndCounts(check);
         Console.WriteLine($"G1 matrix: N={string.Join(",", Limits)} D={string.Join(",", Depths)}");
 
         // RuntimeId formatting (zero-LINQ single source of truth).
@@ -330,7 +331,7 @@ internal static class AccessibilityTreeReadChecks
             check(ids.SequenceEqual(expected) && rows.Count == ids.Count && result.RootRuntimeId == "0"
                 && result.Truncated == (d < 5 || n < 1 + branches.Length * 4) && !result.HasUnreadableElements,
                 label + ": depth-first disclosure, no probe or duplicate IDs retained");
-            var route = n <= 128 || d == 1 || (d != 2 && (n < 512 || d <= 12)) ? TreeReadStrategy.ElementWalker
+            var route = n <= 128 || d == 1 || (d != 2 && (n < 256 || d <= 12)) ? TreeReadStrategy.ElementWalker
                 : d == 2 ? TreeReadStrategy.ElementAndChildren : TreeReadStrategy.Subtree;
             check(harness.FetchedStrategies.SequenceEqual([route]), label + ": fetch must respect both budgets");
             check(harness.FirstChildLiveCalls <= ids.Count && harness.NextSiblingLiveCalls <= ids.Count,
@@ -392,6 +393,104 @@ internal static class AccessibilityTreeReadChecks
             check(caught && rows == 2 && interrupted.FetchedStrategies.SequenceEqual([TreeReadStrategy.ElementWalker]),
                 "A failed output cannot continue walking or trigger another fetch");
         }
+    }
+
+    private static void CheckSizeHintsAndCounts(Action<bool, string> check)
+    {
+        // New BulkMinimum=256 cutoff: N=255 stays ElementWalker; N=256/257 use Subtree at D>=13 and ElementWalker at D<=12.
+        check(AccessibilityTreeRead.BulkMinimum == 256, "BulkMinimum cutoff is updated to 256");
+        check(AccessibilityTreeRead.SelectStrategy(255, 25) == TreeReadStrategy.ElementWalker, "N=255 D=25 stays ElementWalker");
+        check(AccessibilityTreeRead.SelectStrategy(256, 13) == TreeReadStrategy.Subtree, "N=256 D=13 uses Subtree");
+        check(AccessibilityTreeRead.SelectStrategy(257, 25) == TreeReadStrategy.Subtree, "N=257 D=25 uses Subtree");
+        check(AccessibilityTreeRead.SelectStrategy(256, 12) == TreeReadStrategy.ElementWalker, "N=256 D=12 stays ElementWalker");
+        check(AccessibilityTreeRead.SelectStrategy(257, 12) == TreeReadStrategy.ElementWalker, "N=257 D=12 stays ElementWalker");
+
+        // VisitedCount and MaxDepth exclude disappeared nodes and include collapsed unnamed containers.
+        var nested = new FakeNode([1], "",
+            new FakeNode([1, 1], "Child",
+                new FakeNode([1, 1, 1], "GrandChild")),
+            new FakeNode([1, 2], "Gone") { Gone = true }) { ControlType = "Other" };
+        var countHarness = new FakeAdapter(nested);
+        var countOutcome = AccessibilityTreeRead.Walk(
+            countHarness.Build(), 2000, 25, false, false, _ => { }, (_, _, _) => { });
+        check(countOutcome.VisitedCount == 3 && countOutcome.MaxDepth == 3 && countOutcome.HasUnreadableElements,
+            "VisitedCount=3 and MaxDepth=3 count collapsed root and readable descendants while excluding disappeared node");
+
+        var chain = new FakeNode([10], "Leaf");
+        for (var i = 9; i >= 1; i--) chain = new FakeNode([i], "L" + i, chain);
+        var chainOutcome = AccessibilityTreeRead.Walk(
+            new FakeAdapter(chain).Build(), 2000, 25, false, false, _ => { }, (_, _, _) => { });
+        check(chainOutcome.VisitedCount == 10 && chainOutcome.MaxDepth == 10,
+            "Deep chain reports exact 1-indexed VisitedCount=10 and MaxDepth=10");
+
+        // ObservedTreeHint.Match validation rules.
+        var metrics = new WindowMetrics(800, 600, 96);
+        var hint = new ObservedTreeHint(
+            VisitedCount: 16, MaxDepth: 5, Metrics: metrics, RootRuntimeId: "42/1",
+            ScrollGeneration: 2, ActionGeneration: 3, IncludeMenus: false);
+        check(hint.Match(metrics, 2, 3, false, "42/1") == new ObservedTreeSize(16, 5),
+            "Matching hint returns observed size");
+        check(hint.Match(metrics, 2, 3, false, null) == new ObservedTreeSize(16, 5),
+            "Matching hint accepts absent expected root id");
+        check(hint.Match(metrics with { Width = 801 }, 2, 3, false, "42/1") is null, "Hint invalidates on width change");
+        check(hint.Match(metrics with { Height = 601 }, 2, 3, false, "42/1") is null, "Hint invalidates on height change");
+        check(hint.Match(metrics with { Dpi = 120 }, 2, 3, false, "42/1") is null, "Hint invalidates on DPI change");
+        check(hint.Match(metrics, 3, 3, false, "42/1") is null, "Hint invalidates on scroll generation change");
+        check(hint.Match(metrics, 2, 4, false, "42/1") is null, "Hint invalidates on action generation change");
+        check(hint.Match(metrics, 2, 3, false, "42/2") is null, "Hint invalidates on root RuntimeId change");
+        check(hint.Match(metrics, 2, 3, true, "42/1") is null, "Hint invalidates when includeMenus widens false->true");
+
+        var menuHint = hint with { IncludeMenus = true };
+        check(menuHint.Match(metrics, 2, 3, false, "42/1") == new ObservedTreeSize(16, 5),
+            "Hint stays valid when includeMenus narrows true->false");
+
+        // ApplySizeHint & Walk(..., sizeHint): promotion bounds and hard narrow invariants.
+        var smallHint = new ObservedTreeSize(16, 5);
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 34, 5, smallHint) == TreeReadStrategy.Subtree,
+            "Small complete hint promotes N=34 D=5 to Subtree");
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 255, 25, smallHint) == TreeReadStrategy.Subtree,
+            "Small complete hint promotes N=255 D=25 to Subtree");
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 33, 25, smallHint) == TreeReadStrategy.ElementWalker,
+            "Small hint never promotes N<=33");
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 255, 3, smallHint) == TreeReadStrategy.ElementWalker,
+            "Small hint never promotes D<=3");
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementAndChildren, 255, 2, smallHint) == TreeReadStrategy.ElementAndChildren,
+            "Small hint preserves ElementAndChildren at D=2");
+
+        var deepSmallHint = new ObservedTreeSize(225, 14);
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 2000, 4, deepSmallHint) == TreeReadStrategy.ElementWalker,
+            "Shallow D=4 below observed MaxDepth=14 stays ElementWalker");
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 255, 14, deepSmallHint) == TreeReadStrategy.Subtree,
+            "Depth reaching observed MaxDepth=14 promotes small tree to Subtree");
+
+        var largeHint = new ObservedTreeSize(2025, 15);
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 128, 25, largeHint) == TreeReadStrategy.ElementWalker,
+            "Large tree hint never promotes ElementWalker to Subtree");
+        check(AccessibilityTreeRead.ApplySizeHint(TreeReadStrategy.ElementWalker, 255, 25, new ObservedTreeSize(257, 10)) == TreeReadStrategy.ElementWalker,
+            "Hint above SmallTreeHintLimit never promotes ElementWalker");
+
+        // End-to-end Walk() honors sizeHint while preserving N<=33 and D<=3 guardrails.
+        var promotedHarness = new FakeAdapter(chain);
+        var promotedOutcome = AccessibilityTreeRead.Walk(
+            promotedHarness.Build(), 128, 12, false, false, _ => { }, (_, _, _) => { },
+            sizeHint: new ObservedTreeSize(10, 10));
+        check(promotedHarness.FetchedStrategies.SequenceEqual([TreeReadStrategy.Subtree])
+            && promotedOutcome.VisitedCount == 10 && promotedOutcome.MaxDepth == 10,
+            "Walk promotes N=128 D=12 to Subtree when complete small hint matches");
+
+        var guardedN33 = new FakeAdapter(chain);
+        AccessibilityTreeRead.Walk(
+            guardedN33.Build(), 33, 25, false, false, _ => { }, (_, _, _) => { },
+            sizeHint: new ObservedTreeSize(10, 10));
+        check(guardedN33.FetchedStrategies.SequenceEqual([TreeReadStrategy.ElementWalker]),
+            "Walk ignores sizeHint for N=33");
+
+        var guardedD3 = new FakeAdapter(chain);
+        AccessibilityTreeRead.Walk(
+            guardedD3.Build(), 255, 3, false, false, _ => { }, (_, _, _) => { },
+            sizeHint: new ObservedTreeSize(10, 10));
+        check(guardedD3.FetchedStrategies.SequenceEqual([TreeReadStrategy.ElementWalker]),
+            "Walk ignores sizeHint for D=3");
     }
 
     private static void CheckSymptom(Action<bool, string> check)

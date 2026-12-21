@@ -33,6 +33,7 @@
     <Compile Include="../entry/InputFocus.cs" Link="InputFocus.cs" />
     <Compile Include="../entry/AccessibilityTreeRead.cs" Link="AccessibilityTreeRead.cs" />
     <Compile Include="../entry/DiffFastPath.cs" Link="DiffFastPath.cs" />
+    <Compile Include="../entry/TextSelectionVerify.cs" Link="TextSelectionVerify.cs" />
     <Compile Include="../entry/Win32.cs" Link="Win32.cs" />
   </ItemGroup>
 

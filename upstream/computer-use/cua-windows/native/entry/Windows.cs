@@ -41,13 +41,26 @@ internal sealed class WindowState(ResolvedWindow window)
     private WindowGeometry? observation;
     private long lastScrollTick = long.MinValue;
     private long scrollGeneration;
+    private long actionGeneration;
+    private ObservedTreeHint? treeHint;
 
     internal void MarkScrolled()
     {
         Interlocked.Increment(ref scrollGeneration);
         Interlocked.Exchange(ref lastScrollTick, Environment.TickCount64);
+        Volatile.Write(ref treeHint, null);
     }
     internal long ScrollGeneration => Interlocked.Read(ref scrollGeneration);
+    internal void MarkAction()
+    {
+        Interlocked.Increment(ref actionGeneration);
+        Volatile.Write(ref treeHint, null);
+    }
+    internal long ActionGeneration => Interlocked.Read(ref actionGeneration);
+    internal void ObserveTreeHint(ObservedTreeHint? hint) => Volatile.Write(ref treeHint, hint);
+    internal ObservedTreeSize? TryGetTreeSizeHint(
+        WindowMetrics metrics, long scrollGen, long actionGen, bool includeMenus, string? expectedRootRuntimeId) =>
+        Volatile.Read(ref treeHint)?.Match(metrics, scrollGen, actionGen, includeMenus, expectedRootRuntimeId);
     internal long? LastScrollTick
     {
         get
@@ -98,7 +111,11 @@ internal sealed class WindowState(ResolvedWindow window)
     }
 
     internal void Observe(WindowGeometry value) => observation = value;
-    internal void InvalidateObservation() => observation = null;
+    internal void InvalidateObservation()
+    {
+        observation = null;
+        Volatile.Write(ref treeHint, null);
+    }
 
     internal WindowGeometry RequireObservation(AppState app, RequestContext context)
     {

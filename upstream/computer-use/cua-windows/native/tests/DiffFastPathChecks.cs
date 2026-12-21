@@ -52,6 +52,14 @@ internal static class DiffFastPathChecks
                 () => true, () => [42, -7, 9], () => { });
             check(negative.UsedFastPath && negative.RootRuntimeId == "42/-7/9",
                 "Multi-part negative root RuntimeId matches on fast path");
+
+            var sameAction = DiffFastPath.TryReuseBaseline(
+                true, new NotificationBatch([]),
+                validBaseline with { ActionGeneration = 5L },
+                validCurrent with { ActionGeneration = 5L },
+                () => true, () => [42, 7], () => { });
+            check(sameAction.UsedFastPath && sameAction.RootRuntimeId == "42/7",
+                "Matching ActionGeneration reuses baseline cleanly");
         }
 
         // Precondition gates: any unmet gate rejects fast path immediately without invoking UIA probe or earlier Win32 liveness check.
@@ -98,7 +106,34 @@ internal static class DiffFastPathChecks
             ExpectBypass("dpi changed", true, empty, validBaseline, validCurrent with { Metrics = metrics with { Dpi = 96 } });
             ExpectBypass("scroll generation changed", true, empty, validBaseline, validCurrent with { ScrollGeneration = 4L });
             ExpectBypass("recently scrolled settling window", true, empty, validBaseline, validCurrent with { RecentlyScrolled = true });
+            ExpectBypass("action generation changed", true, empty, validBaseline with { ActionGeneration = 0L }, validCurrent with { ActionGeneration = 1L });
             ExpectBypass("window not current", true, empty, validBaseline, validCurrent, isWindowCurrent: false, expectZeroLivenessCalls: false);
+        }
+
+        // FormatWalkedTree returns the live tree on empty-batch bypasses without faking EmptyMessage or TooLarge.
+        {
+            const string tree = "- [1] Window \"App\"\n  - [1/2] Button \"Done\"";
+            const string overflowPrefix = "Diff too large. Showing the current tree instead.\n";
+            check(DiffFastPath.FormatWalkedTree(null, _ => null, _ => false, tree, false) == tree,
+                "FormatWalkedTree returns full tree when batch is null");
+            check(DiffFastPath.FormatWalkedTree(new NotificationBatch([]), _ => null, _ => false, tree, false) == tree,
+                "FormatWalkedTree returns full tree directly on empty batch bypass even when complete");
+            check(DiffFastPath.FormatWalkedTree(new NotificationBatch([]), _ => null, _ => false, tree, true) == tree,
+                "FormatWalkedTree returns full tree directly on empty batch bypass when incomplete");
+            check(DiffFastPath.FormatWalkedTree(new NotificationBatch(null), _ => null, _ => false, tree, false) == overflowPrefix + tree,
+                "FormatWalkedTree preserves overflow prefix on complete tree");
+            check(DiffFastPath.FormatWalkedTree(new NotificationBatch(null), _ => null, _ => false, tree, true) == overflowPrefix + tree,
+                "FormatWalkedTree preserves overflow prefix on incomplete tree");
+            check(DiffFastPath.FormatWalkedTree(
+                new NotificationBatch([new UiaNotice("ChildAdded", "1/2")]),
+                id => id == "1/2" ? "[1/2] Button \"Done\"" : null,
+                _ => false, tree, false) == "ChildAdded [1/2] Button \"Done\"",
+                "FormatWalkedTree preserves compact diff summary for non-empty notices");
+            check(DiffFastPath.FormatWalkedTree(
+                new NotificationBatch([new UiaNotice("ChildAdded", "1/2")]),
+                id => id == "1/2" ? "[1/2] Button \"Done\"" : null,
+                _ => false, "x", false) == overflowPrefix + "x",
+                "FormatWalkedTree preserves size fallback for oversized non-empty notices");
         }
 
         // Gate 6: UIA root liveness probe identity check and exception classification.

@@ -28,14 +28,47 @@ internal sealed record AccessibilityTreeAdapter<TElement>(
     Func<Exception, bool> IsDisappeared,
     Action Check) where TElement : class;
 
-internal readonly record struct TreeReadOutcome(bool Truncated, bool HasUnreadableElements, string? RootRuntimeId = null);
+internal readonly record struct ObservedTreeSize(int VisitedCount, int MaxDepth);
+
+internal sealed record ObservedTreeHint(
+    int VisitedCount,
+    int MaxDepth,
+    WindowMetrics Metrics,
+    string RootRuntimeId,
+    long ScrollGeneration,
+    long ActionGeneration,
+    bool IncludeMenus)
+{
+    internal ObservedTreeSize? Match(
+        WindowMetrics metrics,
+        long scrollGeneration,
+        long actionGeneration,
+        bool includeMenus,
+        string? expectedRootRuntimeId)
+    {
+        if (Metrics != metrics
+            || ScrollGeneration != scrollGeneration
+            || ActionGeneration != actionGeneration
+            || (!IncludeMenus && includeMenus))
+            return null;
+        if (!string.IsNullOrEmpty(expectedRootRuntimeId)
+            && !string.Equals(RootRuntimeId, expectedRootRuntimeId, StringComparison.Ordinal))
+            return null;
+        return new(VisitedCount, MaxDepth);
+    }
+}
+
+internal readonly record struct TreeReadOutcome(bool Truncated, bool HasUnreadableElements, string? RootRuntimeId = null, int VisitedCount = 0, int MaxDepth = 0);
 
 internal static class AccessibilityTreeRead
 {
     // Narrow reads must not fetch a whole subtree, including on the very first
     // observation (no full-tree sizing pass). D2 can use a single level of cache.
     internal const int SmallElementLimit = 128;
-    private const int BulkMinimum = 512;
+    internal const int BulkMinimum = 256;
+    internal const int SmallTreeHintLimit = 256;
+    internal const int NarrowHintFloorElements = 33;
+    internal const int NarrowHintFloorDepth = 3;
     private const int ShallowDepthLimit = 12;
 
     internal static TreeReadStrategy SelectStrategy(int maximumElements, int maximumDepth)
@@ -45,6 +78,22 @@ internal static class AccessibilityTreeRead
         // Switching at 65/129 or D4 just moves the cliff. Keep the intermediate
         // band interruptible; wide and default requests still use the batch path.
         if (maximumElements < BulkMinimum || maximumDepth <= ShallowDepthLimit) return TreeReadStrategy.ElementWalker;
+        return TreeReadStrategy.Subtree;
+    }
+
+    internal static TreeReadStrategy ApplySizeHint(
+        TreeReadStrategy strategy,
+        int maximumElements,
+        int maximumDepth,
+        ObservedTreeSize? sizeHint)
+    {
+        if (strategy != TreeReadStrategy.ElementWalker || sizeHint is not { } observed) return strategy;
+        // Never prefetch a full subtree for N<=33 or D<=3 (G1 / P0-A hard invariant).
+        if (maximumElements <= NarrowHintFloorElements || maximumDepth <= NarrowHintFloorDepth) return strategy;
+        if (observed.VisitedCount <= 0 || observed.VisitedCount > SmallTreeHintLimit) return strategy;
+        // Only promote when depth budget reaches the complete tree's observed depth;
+        // shallow depth walks (e.g., D4 on a 14-deep 225-node page) remain faster via ElementWalker.
+        if (observed.MaxDepth <= 0 || maximumDepth < observed.MaxDepth) return strategy;
         return TreeReadStrategy.Subtree;
     }
 
@@ -81,10 +130,12 @@ internal static class AccessibilityTreeRead
         bool details,
         Action<string> add,
         Action<string, TElement, string> retain,
-        Func<Exception, bool>? isPrefetchFallback = null) where TElement : class
+        Func<Exception, bool>? isPrefetchFallback = null,
+        ObservedTreeSize? sizeHint = null) where TElement : class
     {
         adapter.Check();
         var strategy = SelectStrategy(maximumElements, maximumDepth);
+        strategy = ApplySizeHint(strategy, maximumElements, maximumDepth, sizeHint);
         var effectiveStrategy = strategy;
         TElement rootElement;
         if (strategy == TreeReadStrategy.ElementWalker)
@@ -107,8 +158,10 @@ internal static class AccessibilityTreeRead
             }
         }
 
-        var rootNode = new TreeNode<TElement>(rootElement, null, 0, effectiveStrategy);
+        var rootNode = new TreeNode<TElement>(rootElement, null, 0, effectiveStrategy, 1);
         string? rootRuntimeId = null;
+        var visitedCount = 0;
+        var maxDepth = 0;
         var source = new AccessibilitySource<TreeNode<TElement>>(
             node =>
             {
@@ -116,7 +169,13 @@ internal static class AccessibilityTreeRead
                 if (ReferenceEquals(node, rootNode)) rootRuntimeId = id;
                 return id;
             },
-            node => adapter.ReadNode(node.Element),
+            node =>
+            {
+                var read = adapter.ReadNode(node.Element);
+                visitedCount++;
+                if (node.Depth > maxDepth) maxDepth = node.Depth;
+                return read;
+            },
             node => FirstChild(node, adapter),
             node => NextSibling(node, adapter),
             adapter.IsDisappeared,
@@ -126,7 +185,7 @@ internal static class AccessibilityTreeRead
             source, maximumElements, maximumDepth, includeMenus, details, add,
             (runtimeId, node, row) => retain(runtimeId, node.Element, row));
         traversal.Walk(rootNode);
-        return new(traversal.Truncated, traversal.HasUnreadableElements, rootRuntimeId);
+        return new(traversal.Truncated, traversal.HasUnreadableElements, rootRuntimeId, visitedCount, maxDepth);
     }
 
     private static string ResolveRuntimeId<TElement>(TElement element, AccessibilityTreeAdapter<TElement> adapter) where TElement : class
@@ -146,10 +205,10 @@ internal static class AccessibilityTreeRead
                 : TreeReadStrategy.ElementWalker;
             return children.Count == 0
                 ? null
-                : new TreeNode<TElement>(children[0], children, 0, childScope);
+                : new TreeNode<TElement>(children[0], children, 0, childScope, node.Depth + 1);
         }
         var live = adapter.FirstChildLive(node.Element);
-        return live is null ? null : new TreeNode<TElement>(live, null, 0, TreeReadStrategy.ElementWalker);
+        return live is null ? null : new TreeNode<TElement>(live, null, 0, TreeReadStrategy.ElementWalker, node.Depth + 1);
     }
 
     private static TreeNode<TElement>? NextSibling<TElement>(TreeNode<TElement> node, AccessibilityTreeAdapter<TElement> adapter) where TElement : class
@@ -158,22 +217,24 @@ internal static class AccessibilityTreeRead
         {
             var nextIndex = node.SiblingIndex + 1;
             return nextIndex < siblings.Count
-                ? new TreeNode<TElement>(siblings[nextIndex], siblings, nextIndex, node.CacheScope)
+                ? new TreeNode<TElement>(siblings[nextIndex], siblings, nextIndex, node.CacheScope, node.Depth)
                 : null;
         }
         var live = adapter.NextSiblingLive(node.Element);
-        return live is null ? null : new TreeNode<TElement>(live, null, 0, TreeReadStrategy.ElementWalker);
+        return live is null ? null : new TreeNode<TElement>(live, null, 0, TreeReadStrategy.ElementWalker, node.Depth);
     }
 
     private sealed class TreeNode<TElement>(
         TElement element,
         IReadOnlyList<TElement>? cachedSiblings,
         int siblingIndex,
-        TreeReadStrategy cacheScope) where TElement : class
+        TreeReadStrategy cacheScope,
+        int depth) where TElement : class
     {
         internal TElement Element { get; } = element;
         internal IReadOnlyList<TElement>? CachedSiblings { get; } = cachedSiblings;
         internal int SiblingIndex { get; } = siblingIndex;
         internal TreeReadStrategy CacheScope { get; } = cacheScope;
+        internal int Depth { get; } = depth;
     }
 }

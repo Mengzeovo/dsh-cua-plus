@@ -38,6 +38,7 @@ internal static class Accessibility
         var geometry = target.Geometry(app, context);
         var metrics = new WindowMetrics(geometry.Pixels.Width, geometry.Pixels.Height, geometry.Dpi);
         var scrollGeneration = target.ScrollGeneration;
+        var actionGeneration = target.ActionGeneration;
         var recentlyScrolled = target.WasScrolledWithin();
         List<string>? rows = null;
         Dictionary<string, string?>? eventRows = null;
@@ -63,7 +64,7 @@ internal static class Accessibility
             }
             var decision = DiffFastPath.TryReuseBaseline(
                 showDiff, batch, previous?.Baseline,
-                new(selected, metrics, scrollGeneration, recentlyScrolled),
+                new(selected, metrics, scrollGeneration, recentlyScrolled, actionGeneration),
                 () => target.IsCurrent,
                 () => context.Ax(plainRoot.GetRuntimeId),
                 context.Check);
@@ -101,6 +102,11 @@ internal static class Accessibility
                     ReadNode: element => Read(element, target, geometry, context),
                     IsDisappeared: error => error is ElementNotAvailableException,
                     Check: context.Check);
+                var hasNotices = batch is { Notices: null } || batch is { Notices.Length: > 0 };
+                if (hasNotices) target.ObserveTreeHint(null);
+                var sizeHint = !recentlyScrolled && !hasNotices
+                    ? target.TryGetTreeSizeHint(metrics, scrollGeneration, actionGeneration, includeMenus, previous?.Baseline.RootRuntimeId)
+                    : null;
                 outcome = AccessibilityTreeRead.Walk(adapter, maximumElements, maximumDepth, includeMenus, details, Add,
                     (runtimeId, element, row) =>
                     {
@@ -108,7 +114,8 @@ internal static class Accessibility
                             ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
                         walkedElements.Add(runtimeId, new(element, target, center));
                         if (eventRows is not null && eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
-                    });
+                    },
+                    sizeHint: sizeHint);
                 rootRuntimeId = outcome.RootRuntimeId;
                 elements = walkedElements;
             }
@@ -127,11 +134,16 @@ internal static class Accessibility
         var descriptions = Windows.DescribeAll(app, all, context);
         if (!descriptions.Windows.Any(window => window.Id == selected))
             throw new NativeFailure("WINDOW_CHANGED", "The selected window disappeared during observation; read fresh application state");
-        var baseline = new SnapshotBaseline(complete, selected, target.Id, targets.Length, afterMetrics, rootRuntimeId, scrollGeneration);
+        var baseline = new SnapshotBaseline(complete, selected, target.Id, targets.Length, afterMetrics, rootRuntimeId, scrollGeneration, actionGeneration);
         var snapshot = new Snapshot(Guid.NewGuid().ToString("N"), selected, targets, elements, baseline);
-        var tree = usedFastPath ? NotificationBatch.EmptyMessage : (rows is null ? "" : string.Join('\n', rows));
-        if (!usedFastPath && batch is { } changes)
-            tree = changes.Format(id => eventRows?.GetValueOrDefault(id), id => previous!.Elements.ContainsKey(id), tree, !complete);
+        var tree = usedFastPath
+            ? NotificationBatch.EmptyMessage
+            : DiffFastPath.FormatWalkedTree(
+                batch,
+                id => eventRows?.GetValueOrDefault(id),
+                id => previous!.Elements.ContainsKey(id),
+                rows is null ? "" : string.Join('\n', rows),
+                !complete);
         var result = new
         {
             appHandle = app.Handle, windowId = selected.ToString(CultureInfo.InvariantCulture),
@@ -141,6 +153,13 @@ internal static class Accessibility
         context.Check();
         app.Snapshots[selected] = snapshot;
         if (showDiff && complete) notifications!.LastSnapshot = snapshot.Id;
+        if (!usedFastPath)
+        {
+            if (complete && rootRuntimeId is { Length: > 0 } hintRootId && outcome.VisitedCount > 0 && outcome.MaxDepth > 0)
+                target.ObserveTreeHint(new(outcome.VisitedCount, outcome.MaxDepth, afterMetrics, hintRootId, scrollGeneration, actionGeneration, includeMenus));
+            else if (hasUnreadableElements)
+                target.ObserveTreeHint(null);
+        }
         target.Observe(after);
         return result;
     }

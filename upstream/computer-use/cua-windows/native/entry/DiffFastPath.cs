@@ -12,13 +12,15 @@ internal readonly record struct SnapshotBaseline(
     int WindowCount,
     WindowMetrics Metrics,
     string? RootRuntimeId,
-    long ScrollGeneration);
+    long ScrollGeneration,
+    long ActionGeneration = 0);
 
 internal readonly record struct DiffReadState(
     nint SelectedWindow,
     WindowMetrics Metrics,
     long ScrollGeneration,
-    bool RecentlyScrolled);
+    bool RecentlyScrolled,
+    long ActionGeneration = 0);
 
 internal readonly record struct DiffReadDecision(bool UsedFastPath, string? RootRuntimeId);
 
@@ -40,6 +42,7 @@ internal static class DiffFastPath
         if (string.IsNullOrEmpty(prior.RootRuntimeId)) return default;
         if (current.Metrics != prior.Metrics) return default;
         if (current.RecentlyScrolled || current.ScrollGeneration != prior.ScrollGeneration) return default;
+        if (current.ActionGeneration != prior.ActionGeneration) return default;
         if (!isWindowCurrent()) return default;
 
         check();
@@ -58,5 +61,17 @@ internal static class DiffFastPath
         var rootId = AccessibilityTreeRead.RequireRuntimeId(parts);
         if (!string.Equals(rootId, prior.RootRuntimeId, StringComparison.Ordinal)) return default;
         return new(true, rootId);
+    }
+
+    internal static string FormatWalkedTree(
+        NotificationBatch? batch,
+        Func<string, string?> currentRow,
+        Func<string, bool> wasVisible,
+        string fullTree,
+        bool incomplete)
+    {
+        if (batch is not { } changes) return fullTree;
+        if (changes.Notices is { Length: 0 }) return fullTree;
+        return changes.Format(currentRow, wasVisible, fullTree, incomplete);
     }
 }

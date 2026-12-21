@@ -119,8 +119,10 @@ internal static class AccessibilityActions
         var pattern = Pattern<TextPattern>(reference.Element, TextPattern.Pattern, context);
         if (context.Ax(() => pattern.SupportedTextSelection) == SupportedTextSelection.None)
             throw new NativeFailure("UNSUPPORTED", "The control does not support text selection");
+        var isPassword = context.Ax(() => reference.Element.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true)) is true;
+        var maxReadLength = context.Config.MaxResponseBytes;
         var document = context.Ax(() => pattern.DocumentRange);
-        var value = context.Ax(() => document.GetText(context.Config.MaxResponseBytes));
+        var value = context.Ax(() => document.GetText(maxReadLength));
         var expected = TextSelection.Find(value, text, prefix, suffix);
         var search = context.Ax(document.Clone);
         TextPatternRange? selected = null;
@@ -131,25 +133,65 @@ internal static class AccessibilityActions
             if (found is null) break;
             var before = context.Ax(document.Clone);
             context.Ax(() => { before.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start); return true; });
-            if (context.Ax(() => before.GetText(context.Config.MaxResponseBytes)).Length == expected.Start) { selected = found; break; }
+            if (context.Ax(() => before.GetText(maxReadLength)).Length == expected.Start) { selected = found; break; }
             var oldStart = context.Ax(search.Clone);
             context.Ax(() => { search.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.Start);
                 search.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, 1); return true; });
             if (context.Ax(() => search.CompareEndpoints(TextPatternRangeEndpoint.Start, oldStart, TextPatternRangeEndpoint.Start)) <= 0) break;
         }
-        if (selected is null || context.Ax(() => selected.GetText(context.Config.MaxResponseBytes)) != text)
+        if (selected is null || context.Ax(() => selected.GetText(maxReadLength)) != text)
             throw new NativeFailure("SELECTION_CHANGED", "The control text changed; read fresh state before selecting");
         if (selectionType == "cursor_before")
             context.Ax(() => { selected.MoveEndpointByRange(TextPatternRangeEndpoint.End, selected, TextPatternRangeEndpoint.Start); return true; });
         else if (selectionType == "cursor_after")
             context.Ax(() => { selected.MoveEndpointByRange(TextPatternRangeEndpoint.Start, selected, TextPatternRangeEndpoint.End); return true; });
+        var allowRangeFallback = !isPassword && selectionType == "text" && expected.Length > 0 && value.Length < maxReadLength;
         return () =>
         {
             context.Ax(() => { selected.Select(); return true; });
-            var actual = context.Ax(pattern.GetSelection);
-            if (actual.Length != 1 || context.Ax(() => actual[0].CompareEndpoints(TextPatternRangeEndpoint.Start, selected, TextPatternRangeEndpoint.Start)) != 0
-                || context.Ax(() => actual[0].CompareEndpoints(TextPatternRangeEndpoint.End, selected, TextPatternRangeEndpoint.End)) != 0)
+            var remainingBudgetMs = (int)Math.Max(0, context.Config.TimeoutMs - context.Elapsed.TotalMilliseconds);
+            var maxWaitMs = Math.Min(TextSelectionVerify.MaxWaitMs, remainingBudgetMs);
+            var retained = TextSelectionVerify.WaitUntilRetained(
+                expected,
+                text,
+                value,
+                allowRangeFallback,
+                () => reference.Window.IsCurrent,
+                readDetails =>
+                {
+                    var actual = context.Ax(pattern.GetSelection);
+                    if (actual.Length != 1)
+                        return new(actual.Length, null, null, null, null, null, false);
+                    var startCompare = context.Ax(() => actual[0].CompareEndpoints(TextPatternRangeEndpoint.Start, selected, TextPatternRangeEndpoint.Start));
+                    int? endCompare = startCompare == 0
+                        ? context.Ax(() => actual[0].CompareEndpoints(TextPatternRangeEndpoint.End, selected, TextPatternRangeEndpoint.End))
+                        : null;
+                    if (startCompare == 0 && endCompare == 0)
+                        return new(1, 0, 0, null, null, null, false);
+                    if (!readDetails)
+                        return new(1, startCompare, endCompare, null, null, null, false);
+                    context.Check();
+                    if (!reference.Window.IsCurrent)
+                        return new(1, startCompare, endCompare, null, null, null, false);
+                    var currentDocument = context.Ax(() => pattern.DocumentRange);
+                    var currentDocText = context.Ax(() => currentDocument.GetText(maxReadLength));
+                    var prefixRange = context.Ax(currentDocument.Clone);
+                    context.Ax(() => { prefixRange.MoveEndpointByRange(TextPatternRangeEndpoint.End, actual[0], TextPatternRangeEndpoint.Start); return true; });
+                    var prefixText = context.Ax(() => prefixRange.GetText(maxReadLength));
+                    var actualText = context.Ax(() => actual[0].GetText(maxReadLength));
+                    var truncated = currentDocText.Length >= maxReadLength || prefixText.Length >= maxReadLength || actualText.Length >= maxReadLength;
+                    return new(1, startCompare, endCompare, currentDocText, prefixText.Length, actualText, truncated);
+                },
+                () => Environment.TickCount64,
+                delay => ScrollSettling.Wait(context.Cancellation, delay),
+                context.Check,
+                maxWaitMs: maxWaitMs);
+            if (!retained)
+            {
+                if (!reference.Window.IsCurrent)
+                    throw new NativeFailure("WINDOW_CHANGED", "The selected window is no longer available; read fresh application state");
                 throw new NativeFailure("SELECTION_CHANGED", "The control did not retain the requested selection; read fresh state");
+            }
         };
     }
 }
