@@ -169,6 +169,43 @@ internal static class ComUiaChecks
         try { ComUiaCache.TryReadProperty(goneProp, UiaIds.IsEnabled, cached: false, out _); }
         catch (ElementNotAvailableException) { threwProp = true; }
         check(threwProp, "ELEMENTNOTAVAILABLE on property throws ElementNotAvailableException");
+
+        // ignoreDefaultValue forwarding and zero-allocation bounds reader boundary checks.
+        var recording = new RecordingMockUiaElement();
+        ComUiaCache.TryReadProperty(recording, UiaIds.IsPassword, cached: true, out _, ignoreDefaultValue: false);
+        ComUiaCache.TryReadProperty(recording, UiaIds.IsEnabled, cached: true, out _, ignoreDefaultValue: true);
+        check(recording.Calls.Count == 2 && recording.Calls[0] == (UiaIds.IsPassword, 0) && recording.Calls[1] == (UiaIds.IsEnabled, 1),
+            "TryReadProperty forwards ignoreDefaultValue=false as 0 and true as 1");
+
+        check(!OleAut32.TryReadBoundsSafeArray(0, out _), "TryReadBoundsSafeArray rejects null SAFEARRAY pointer");
+        ComOwnershipTracker.ResetForTests();
+    }
+
+    private sealed class RecordingMockUiaElement : IUIAutomationElement
+    {
+        public List<(int PropId, int IgnoreDefault)> Calls { get; } = [];
+        public void SetFocus() => throw new NotImplementedException();
+        public int GetRuntimeId(out nint runtimeId) => throw new NotImplementedException();
+        public void FindFirst(int scope, IUIAutomationCondition condition, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAll(int scope, IUIAutomationCondition condition, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public void FindFirstBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? updatedElement) => throw new NotImplementedException();
+        public int GetCurrentPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) => GetCachedPropertyValueEx(propertyId, ignoreDefaultValue, out retVal);
+        public int GetCachedPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal)
+        {
+            Calls.Add((propertyId, ignoreDefaultValue));
+            retVal = ignoreDefaultValue == 0 ? new ComVariant { vt = ComVariant.VT_BOOL, data1 = 0 } : default;
+            return ignoreDefaultValue == 0 ? 0 : UiaIds.UIA_E_NOTSUPPORTED;
+        }
+        public int GetCurrentPatternAs(int patternId, ref Guid riid, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedPatternAs(int patternId, ref Guid riid, out object? patternObject) => throw new NotImplementedException();
+        public int GetCurrentPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedParent(out IUIAutomationElement? parent) => throw new NotImplementedException();
+        public int GetCachedChildren(out IUIAutomationElementArray? arr) => throw new NotImplementedException();
     }
 
     private sealed class TrackedDisposable(string name, List<string> log, bool throwOnDispose = false) : IDisposable

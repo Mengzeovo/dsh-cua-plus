@@ -1,19 +1,10 @@
 // One traversal owns both the disclosed RuntimeIds and their retained UI Automation elements.
-using System.Collections;
 using System.Globalization;
 using System.Text;
 using System.Windows.Automation;
-using System.Windows.Automation.Text;
 using DeepSeek.Cua.Protocol;
 
 namespace DeepSeek.Cua.Windows;
-
-internal enum UiaReadMode
-{
-    Legacy,
-    ComWide,
-    ComAll,
-}
 
 /// <summary>A retained element of a snapshot. <c>ObservedCenter</c> is the center of its bounding rectangle in the
 /// physical pixels of its window when the snapshot was read, or null when it had no bounds.</summary>
@@ -22,16 +13,6 @@ internal sealed record Snapshot(string Id, nint Scope, WindowState[] Windows, IR
 
 internal static class Accessibility
 {
-    // Internal compile-time default; kept Legacy in B1 until B2 validation authorizes cutover.
-    private static readonly UiaReadMode DefaultReadMode = UiaReadMode.Legacy;
-
-    private static bool ShouldUseCom(TreeReadStrategy strategy) => DefaultReadMode switch
-    {
-        UiaReadMode.ComAll => true,
-        UiaReadMode.ComWide => strategy != TreeReadStrategy.ElementWalker,
-        _ => false,
-    };
-
     private static readonly AutomationProperty[] Properties = [
         AutomationElement.ControlTypeProperty, AutomationElement.NameProperty, AutomationElement.HelpTextProperty,
         AutomationElement.AutomationIdProperty, AutomationElement.IsEnabledProperty,
@@ -75,7 +56,7 @@ internal static class Accessibility
         TreeReadOutcome outcome;
         string? rootRuntimeId;
         var usedFastPath = false;
-        var usedCom = false;
+        const bool usedCom = true;
         AutomationElement? plainRoot = null;
         AutomationElement GetLegacyRoot() => plainRoot ??= AutomationElement.FromHandle(target.Handle);
         try
@@ -93,17 +74,13 @@ internal static class Accessibility
                     () => target.IsCurrent,
                     () =>
                     {
-                        if (DefaultReadMode != UiaReadMode.Legacy || (previous?.Resources.IsComBacked ?? false))
+                        using var rootLease = context.Ax(() => ComUiaClient.Current.ElementFromHandle(target.Handle));
+                        return context.Ax(() =>
                         {
-                            using var rootLease = context.Ax(() => ComUiaClient.Current.ElementFromHandle(target.Handle));
-                            return context.Ax(() =>
-                            {
-                                var hr = rootLease.Value.GetRuntimeId(out var psa);
-                                UiaComErrors.ThrowIfFailed(hr);
-                                return OleAut32.ReadAndDestroyIntSafeArray(psa);
-                            });
-                        }
-                        return context.Ax(() => GetLegacyRoot().GetRuntimeId());
+                            var hr = rootLease.Value.GetRuntimeId(out var psa);
+                            UiaComErrors.ThrowIfFailed(hr);
+                            return OleAut32.ReadAndDestroyIntSafeArray(psa);
+                        });
                     },
                     context.Check);
                 if (decision.UsedFastPath)
@@ -113,7 +90,6 @@ internal static class Accessibility
                     addedRefToPrevious = true;
                     snapshotResources = previous.Resources;
                     usedFastPath = true;
-                    usedCom = previous.Resources.IsComBacked;
                     rootRuntimeId = decision.RootRuntimeId;
                     elements = previous.Elements;
                     outcome = default;
@@ -131,100 +107,57 @@ internal static class Accessibility
                     var sizeHint = !recentlyScrolled && !hasNotices
                         ? target.TryGetTreeSizeHint(metrics, scrollGeneration, actionGeneration, includeMenus, previous?.Baseline.RootRuntimeId)
                         : null;
-                    var plannedStrategy = AccessibilityTreeRead.ApplySizeHint(
-                        AccessibilityTreeRead.SelectStrategy(maximumElements, maximumDepth),
-                        maximumElements, maximumDepth, sizeHint);
-                    usedCom = ShouldUseCom(plannedStrategy);
                     var walkedElements = new Dictionary<string, ElementReference>(StringComparer.Ordinal);
-                    if (usedCom)
-                    {
-                        ComOwnershipTracker.RecordComRead();
-                        var comResources = new SnapshotResources(context.Mta.EnqueueRelease, trackCom: true);
-                        walkedResources = comResources;
-                        snapshotResources = comResources;
-                        var retainedCom = new HashSet<IDisposable>();
-                        var rootFetchCount = 0;
-                        var comAdapter = new AccessibilityTreeAdapter<ComUiaElement>(
-                            FetchRoot: strategy =>
-                            {
-                                if (++rootFetchCount > 1) ComOwnershipTracker.RecordComFallback();
-                                var raw = context.Ax(() => ComUiaClient.Current.ElementFromHandleBuildCache(target.Handle, strategy));
-                                var elem = new ComUiaElement(raw);
-                                comResources.Track(elem);
-                                return elem;
-                            },
-                            IsWindowCurrent: () => target.IsCurrent,
-                            TryCachedChildren: (ComUiaElement element, out IReadOnlyList<ComUiaElement>? children) =>
-                                element.TryGetCachedChildren(comResources, out children),
-                            FirstChildLive: element =>
-                            {
-                                var raw = context.Ax(() => ComUiaClient.Current.FirstChildBuildCache(
-                                    GetComElement(element)));
-                                if (raw is null) return null;
-                                var child = new ComUiaElement(raw);
-                                comResources.Track(child);
-                                return child;
-                            },
-                            NextSiblingLive: element =>
-                            {
-                                var raw = context.Ax(() => ComUiaClient.Current.NextSiblingBuildCache(
-                                    GetComElement(element)));
-                                if (raw is null) return null;
-                                var sibling = new ComUiaElement(raw);
-                                comResources.Track(sibling);
-                                return sibling;
-                            },
-                            TryCachedRuntimeId: element => element.TryGetCachedRuntimeId(),
-                            ReadLiveRuntimeId: element => element.GetLiveRuntimeId(context),
-                            ReadNode: element => element.ReadNode(context),
-                            IsDisappeared: error => error is ElementNotAvailableException,
-                            Check: context.Check);
-                        outcome = AccessibilityTreeRead.Walk(comAdapter, maximumElements, maximumDepth, includeMenus, details, Add,
-                            (runtimeId, element, row) =>
-                            {
-                                (double X, double Y)? center = element.TryGetCachedBounds() is { } bounds
-                                    ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
-                                walkedElements.Add(runtimeId, new(element, target, center));
-                                retainedCom.Add(element);
-                                if (eventRows is not null && eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
-                            },
-                            sizeHint: sizeHint);
-                        comResources.TrimTo(retainedCom);
-                    }
-                    else
-                    {
-                        ComOwnershipTracker.RecordLegacyRead();
-                        var legacyResources = new SnapshotResources(null, trackCom: false);
-                        walkedResources = legacyResources;
-                        snapshotResources = legacyResources;
-                        CacheRequest? elementCache = null;
-                        CacheRequest ElementCache() => elementCache ??= CreateCache(TreeScope.Element);
-                        var adapter = new AccessibilityTreeAdapter<AutomationElement>(
-                            FetchRoot: strategy => strategy switch
-                            {
-                                TreeReadStrategy.Subtree => context.Ax(() => GetLegacyRoot().GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Subtree))),
-                                TreeReadStrategy.ElementAndChildren => context.Ax(() => GetLegacyRoot().GetUpdatedCache(CreateCache(TreeScope.Element | TreeScope.Children))),
-                                _ => context.Ax(() => GetLegacyRoot().GetUpdatedCache(ElementCache())),
-                            },
-                            IsWindowCurrent: () => target.IsCurrent,
-                            TryCachedChildren: TryReadCachedChildren,
-                            FirstChildLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetFirstChild(element, ElementCache())),
-                            NextSiblingLive: element => context.Ax(() => TreeWalker.ControlViewWalker.GetNextSibling(element, ElementCache())),
-                            TryCachedRuntimeId: TryReadCachedRuntimeId,
-                            ReadLiveRuntimeId: element => context.Ax(element.GetRuntimeId),
-                            ReadNode: element => Read(element, target, geometry, context),
-                            IsDisappeared: error => error is ElementNotAvailableException,
-                            Check: context.Check);
-                        outcome = AccessibilityTreeRead.Walk(adapter, maximumElements, maximumDepth, includeMenus, details, Add,
-                            (runtimeId, element, row) =>
-                            {
-                                (double X, double Y)? center = Property(element, AutomationElement.BoundingRectangleProperty) is System.Windows.Rect { IsEmpty: false } bounds
-                                    ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
-                                walkedElements.Add(runtimeId, new(new LegacyUiaElement(element), target, center));
-                                if (eventRows is not null && eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
-                            },
-                            sizeHint: sizeHint);
-                    }
+                    ComOwnershipTracker.RecordComRead();
+                    var comResources = new SnapshotResources(context.Mta.EnqueueRelease, trackCom: true);
+                    walkedResources = comResources;
+                    snapshotResources = comResources;
+                    var retainedCom = new HashSet<IDisposable>();
+                    var rootFetchCount = 0;
+                    var comAdapter = new AccessibilityTreeAdapter<ComUiaElement>(
+                        FetchRoot: strategy =>
+                        {
+                            if (++rootFetchCount > 1) ComOwnershipTracker.RecordComFallback();
+                            var raw = context.Ax(() => ComUiaClient.Current.ElementFromHandleBuildCache(target.Handle, strategy));
+                            var elem = new ComUiaElement(raw);
+                            comResources.Track(elem);
+                            return elem;
+                        },
+                        IsWindowCurrent: () => target.IsCurrent,
+                        TryCachedChildren: (ComUiaElement element, out IReadOnlyList<ComUiaElement>? children) =>
+                            element.TryGetCachedChildren(comResources, out children),
+                        FirstChildLive: element =>
+                        {
+                            var raw = context.Ax(() => ComUiaClient.Current.FirstChildBuildCache(element.RawElement));
+                            if (raw is null) return null;
+                            var child = new ComUiaElement(raw);
+                            comResources.Track(child);
+                            return child;
+                        },
+                        NextSiblingLive: element =>
+                        {
+                            var raw = context.Ax(() => ComUiaClient.Current.NextSiblingBuildCache(element.RawElement));
+                            if (raw is null) return null;
+                            var sibling = new ComUiaElement(raw);
+                            comResources.Track(sibling);
+                            return sibling;
+                        },
+                        TryCachedRuntimeId: element => element.TryGetCachedRuntimeId(),
+                        ReadLiveRuntimeId: element => element.GetLiveRuntimeId(context),
+                        ReadNode: element => element.ReadNode(context),
+                        IsDisappeared: error => error is ElementNotAvailableException,
+                        Check: context.Check);
+                    outcome = AccessibilityTreeRead.Walk(comAdapter, maximumElements, maximumDepth, includeMenus, details, Add,
+                        (runtimeId, element, row) =>
+                        {
+                            (double X, double Y)? center = element.TryGetCachedBounds() is { } bounds
+                                ? (bounds.X + bounds.Width / 2 - geometry.Pixels.Left, bounds.Y + bounds.Height / 2 - geometry.Pixels.Top) : null;
+                            walkedElements.Add(runtimeId, new(element, target, center));
+                            retainedCom.Add(element);
+                            if (eventRows is not null && eventRows.ContainsKey(runtimeId)) eventRows[runtimeId] = row[2..];
+                        },
+                        sizeHint: sizeHint);
+                    comResources.TrimTo(retainedCom);
                     rootRuntimeId = outcome.RootRuntimeId;
                     elements = walkedElements;
                 }
@@ -282,154 +215,6 @@ internal static class Accessibility
                 else walkedResources?.Release(aborted: true);
             }
         }
-    }
-
-    private static IUIAutomationElement GetComElement(ComUiaElement element) => element.RawElement;
-
-    private static CacheRequest CreateCache(TreeScope scope)
-    {
-        var cache = new CacheRequest
-        {
-            AutomationElementMode = AutomationElementMode.Full,
-            TreeScope = scope,
-            TreeFilter = Automation.ControlViewCondition,
-        };
-        cache.Add(AutomationElement.RuntimeIdProperty);
-        foreach (var property in Properties) cache.Add(property);
-        foreach (var pattern in PatternActions.Patterns) cache.Add(pattern.Available);
-        return cache;
-    }
-
-    private static int[]? TryReadCachedRuntimeId(AutomationElement element)
-    {
-        try { return Property(element, AutomationElement.RuntimeIdProperty) as int[]; }
-        catch (InvalidOperationException) { return null; }
-    }
-
-    private static bool TryReadCachedChildren(AutomationElement element, out IReadOnlyList<AutomationElement>? children)
-    {
-        try
-        {
-            var items = element.CachedChildren;
-            children = items.Count == 0 ? Array.Empty<AutomationElement>() : new CachedElementList(items);
-            return true;
-        }
-        catch (InvalidOperationException)
-        {
-            children = null;
-            return false;
-        }
-    }
-
-    private sealed class CachedElementList(AutomationElementCollection items) : IReadOnlyList<AutomationElement>
-    {
-        public int Count => items.Count;
-        public AutomationElement this[int index] => items[index];
-        public IEnumerator<AutomationElement> GetEnumerator()
-        {
-            for (var i = 0; i < items.Count; i++) yield return items[i];
-        }
-        IEnumerator IEnumerable.GetEnumerator() => GetEnumerator();
-    }
-
-    private static object Property(AutomationElement element, AutomationProperty property) => element.GetCachedPropertyValue(property, true);
-    private static bool Flag(AutomationElement element, AutomationProperty property) => Property(element, property) is true;
-    private static string Text(AutomationElement element, AutomationProperty property) => Property(element, property) as string ?? "";
-
-    private static AccessibilityNode Read(AutomationElement element, WindowState window, WindowGeometry geometry, RequestContext context)
-    {
-        var type = Property(element, AutomationElement.ControlTypeProperty) as ControlType;
-        List<string>? patternNames = null;
-        foreach (var pattern in PatternActions.Patterns)
-        {
-            if (Flag(element, pattern.Available)) (patternNames ??= new List<string>(4)).Add(pattern.Name);
-        }
-        var password = Flag(element, AutomationElement.IsPasswordProperty);
-        string? value = null;
-        var hasValue = false;
-        string? writable = type == ControlType.Edit || type == ControlType.Document ? "unknown" : null;
-        if (Flag(element, AutomationElement.IsValuePatternAvailableProperty))
-        {
-            hasValue = true;
-            if (!password) value = Property(element, ValuePattern.ValueProperty) as string;
-            writable = Property(element, ValuePattern.IsReadOnlyProperty) is bool readOnly ? readOnly ? "false" : "true" : "unknown";
-        }
-        else if (Flag(element, AutomationElement.IsRangeValuePatternAvailableProperty))
-        {
-            hasValue = true;
-            if (Property(element, RangeValuePattern.ValueProperty) is double number) value = number.ToString("G", CultureInfo.InvariantCulture);
-            writable = Property(element, RangeValuePattern.IsReadOnlyProperty) is bool readOnly ? readOnly ? "false" : "true" : "unknown";
-        }
-        else if (Property(element, TogglePattern.ToggleStateProperty) is ToggleState toggle)
-        {
-            hasValue = true; value = toggle == ToggleState.Indeterminate ? "mixed" : toggle == ToggleState.On ? "true" : "false";
-        }
-        bool? selectionWritable = null;
-        var hasSelection = false;
-        TextMatch? selection = null;
-        string? selectedText = null;
-        if (!password && Flag(element, AutomationElement.IsTextPatternAvailableProperty))
-        {
-            var text = context.Ax(() => (TextPattern)element.GetCurrentPattern(TextPattern.Pattern));
-            var document = context.Ax(() => text.DocumentRange);
-            value = context.Ax(() => document.GetText(context.Config.MaxResponseBytes));
-            hasValue = true;
-            selectionWritable = context.Ax(() => text.SupportedTextSelection) != SupportedTextSelection.None;
-            hasSelection = true;
-            var ranges = context.Ax(text.GetSelection);
-            if (ranges.Length == 1)
-            {
-                var prefix = context.Ax(document.Clone);
-                context.Ax(() => { prefix.MoveEndpointByRange(TextPatternRangeEndpoint.End, ranges[0], TextPatternRangeEndpoint.Start); return true; });
-                var start = context.Ax(() => prefix.GetText(context.Config.MaxResponseBytes)).Length;
-                selectedText = context.Ax(() => ranges[0].GetText(context.Config.MaxResponseBytes));
-                selection = new(start, selectedText.Length);
-            }
-        }
-        var bounds = Property(element, AutomationElement.BoundingRectangleProperty) is System.Windows.Rect rectangle && !rectangle.IsEmpty
-            ? ((double, double, double, double)?)(rectangle.X, rectangle.Y, rectangle.Width, rectangle.Height) : null;
-        var expanded = Property(element, ExpandCollapsePattern.ExpandCollapseStateProperty) is ExpandCollapseState state
-            ? state == ExpandCollapseState.Expanded ? true : state == ExpandCollapseState.Collapsed ? false : (bool?)null : null;
-        return new()
-        {
-            ControlType = ControlTypeName(type), Name = Text(element, AutomationElement.NameProperty), HelpText = Text(element, AutomationElement.HelpTextProperty),
-            AutomationId = Text(element, AutomationElement.AutomationIdProperty),
-            Value = value, HasValue = hasValue, ValueWritable = writable,
-            Enabled = Property(element, AutomationElement.IsEnabledProperty) as bool?, Focused = Property(element, AutomationElement.HasKeyboardFocusProperty) as bool?,
-            Selected = Property(element, SelectionItemPattern.IsSelectedProperty) as bool?, Expanded = expanded,
-            HasSelection = hasSelection, Selection = selection, SelectedText = selectedText, SelectionWritable = selectionWritable,
-            Patterns = patternNames is null ? [] : patternNames.ToArray(), Bounds = bounds,
-        };
-    }
-
-    private static string ControlTypeName(ControlType? type)
-    {
-        if (type == ControlType.Edit) return nameof(ControlType.Edit);
-        if (type == ControlType.Document) return nameof(ControlType.Document);
-        if (type == ControlType.Button) return nameof(ControlType.Button);
-        if (type == ControlType.CheckBox) return nameof(ControlType.CheckBox);
-        if (type == ControlType.RadioButton) return nameof(ControlType.RadioButton);
-        if (type == ControlType.Text) return nameof(ControlType.Text);
-        if (type == ControlType.Window) return nameof(ControlType.Window);
-        if (type == ControlType.MenuBar) return nameof(ControlType.MenuBar);
-        if (type == ControlType.Menu) return nameof(ControlType.Menu);
-        if (type == ControlType.MenuItem) return nameof(ControlType.MenuItem);
-        if (type == ControlType.ComboBox) return nameof(ControlType.ComboBox);
-        if (type == ControlType.List) return nameof(ControlType.List);
-        if (type == ControlType.ListItem) return nameof(ControlType.ListItem);
-        if (type == ControlType.Tree) return nameof(ControlType.Tree);
-        if (type == ControlType.TreeItem) return nameof(ControlType.TreeItem);
-        if (type == ControlType.Tab) return nameof(ControlType.Tab);
-        if (type == ControlType.TabItem) return nameof(ControlType.TabItem);
-        if (type == ControlType.Slider) return nameof(ControlType.Slider);
-        if (type == ControlType.Spinner) return nameof(ControlType.Spinner);
-        if (type == ControlType.ScrollBar) return nameof(ControlType.ScrollBar);
-        if (type == ControlType.Image) return nameof(ControlType.Image);
-        if (type == ControlType.Hyperlink) return nameof(ControlType.Hyperlink);
-        if (type == ControlType.Table) return nameof(ControlType.Table);
-        if (type == ControlType.DataGrid) return nameof(ControlType.DataGrid);
-        if (type == ControlType.Group) return nameof(ControlType.Group);
-        return "Other";
     }
 
     internal static ElementReference Element(AppState app, WindowState window, string snapshotId, string elementId,

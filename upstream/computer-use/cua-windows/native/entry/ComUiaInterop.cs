@@ -306,16 +306,7 @@ internal struct ComVariant
     internal (double X, double Y, double Width, double Height)? TryGetBounds()
     {
         if (vt != (VT_ARRAY | VT_R8) || data1 == 0) return null;
-        var rect = OleAut32.ReadDoubleSafeArray(data1, expectedLength: 4);
-        if (rect is null) return null;
-        var x = rect[0];
-        var y = rect[1];
-        var width = rect[2];
-        var height = rect[3];
-        if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(width) || !double.IsFinite(height))
-            return null;
-        if (width < 0 || height < 0) return null;
-        return (x, y, width, height);
+        return OleAut32.TryReadBoundsSafeArray(data1, out var bounds) ? bounds : null;
     }
 }
 
@@ -378,6 +369,37 @@ internal static class OleAut32
             var result = new int[count];
             Marshal.Copy(ptr, result, 0, count);
             return result;
+        }
+        finally { _ = SafeArrayUnaccessData(psa); }
+    }
+
+    internal static bool TryReadBoundsSafeArray(nint psa, out (double X, double Y, double Width, double Height) bounds)
+    {
+        bounds = default;
+        if (psa == 0) return false;
+        if (SafeArrayGetDim(psa) != 1) return false;
+        if (SafeArrayGetVartype(psa, out var vt) < 0 || vt != ComVariant.VT_R8) return false;
+        if (SafeArrayGetLBound(psa, 1, out var lower) < 0 || SafeArrayGetUBound(psa, 1, out var upper) < 0)
+            return false;
+        if (upper < lower || (long)upper - lower + 1 != 4) return false;
+        var hr = SafeArrayAccessData(psa, out var ptr);
+        if (hr < 0 || ptr == 0) return false;
+        try
+        {
+            double x, y, width, height;
+            unsafe
+            {
+                var p = (double*)ptr;
+                x = p[0];
+                y = p[1];
+                width = p[2];
+                height = p[3];
+            }
+            if (!double.IsFinite(x) || !double.IsFinite(y) || !double.IsFinite(width) || !double.IsFinite(height))
+                return false;
+            if (width < 0 || height < 0) return false;
+            bounds = (x, y, width, height);
+            return true;
         }
         finally { _ = SafeArrayUnaccessData(psa); }
     }
@@ -807,11 +829,12 @@ internal static class ComUiaCache
         return true;
     }
 
-    internal static bool TryReadProperty(IUIAutomationElement element, int propertyId, bool cached, out ComVariant value)
+    internal static bool TryReadProperty(IUIAutomationElement element, int propertyId, bool cached, out ComVariant value, bool ignoreDefaultValue = true)
     {
+        var ignore = ignoreDefaultValue ? 1 : 0;
         var hr = cached
-            ? element.GetCachedPropertyValueEx(propertyId, ignoreDefaultValue: 1, out value)
-            : element.GetCurrentPropertyValueEx(propertyId, ignoreDefaultValue: 1, out value);
+            ? element.GetCachedPropertyValueEx(propertyId, ignore, out value)
+            : element.GetCurrentPropertyValueEx(propertyId, ignore, out value);
         if (hr == UiaIds.UIA_E_NOTSUPPORTED)
         {
             value = default;

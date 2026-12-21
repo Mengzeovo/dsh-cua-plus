@@ -23,6 +23,8 @@ internal interface IUiaElement
 internal sealed class ComUiaElement : IUiaElement, IDisposable
 {
     private IUIAutomationElement? raw;
+    private (double X, double Y, double Width, double Height)? cachedBounds;
+    private bool hasCachedBounds;
 
     internal ComUiaElement(IUIAutomationElement element)
     {
@@ -59,7 +61,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
     }
 
     internal (double X, double Y, double Width, double Height)? TryGetCachedBounds() =>
-        GetCachedBounds(RequireRaw());
+        hasCachedBounds ? cachedBounds : GetCachedBounds(RequireRaw());
 
     internal bool TryGetCachedChildren(SnapshotResources owner, out IReadOnlyList<ComUiaElement>? children)
     {
@@ -99,29 +101,45 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         var element = RequireRaw();
         var typeId = GetCachedInt(element, UiaIds.ControlType);
         List<string>? patternNames = null;
+        var hasValuePattern = false;
+        var hasRangeValuePattern = false;
+        var hasTextPattern = false;
+        var hasTogglePattern = false;
+        var hasExpandCollapsePattern = false;
+        var hasSelectionItemPattern = false;
         foreach (var pattern in PatternActions.Patterns)
         {
-            if (GetCachedBool(element, pattern.AvailablePropertyId) == true)
-                (patternNames ??= new List<string>(4)).Add(pattern.Name);
+            var propertyId = pattern.AvailablePropertyId;
+            if (!GetCachedBoolFlag(element, propertyId)) continue;
+            (patternNames ??= new List<string>(4)).Add(pattern.Name);
+            switch (propertyId)
+            {
+                case UiaIds.IsValuePatternAvailable: hasValuePattern = true; break;
+                case UiaIds.IsRangeValuePatternAvailable: hasRangeValuePattern = true; break;
+                case UiaIds.IsTextPatternAvailable: hasTextPattern = true; break;
+                case UiaIds.IsTogglePatternAvailable: hasTogglePattern = true; break;
+                case UiaIds.IsExpandCollapsePatternAvailable: hasExpandCollapsePattern = true; break;
+                case UiaIds.IsSelectionItemPatternAvailable: hasSelectionItemPattern = true; break;
+            }
         }
-        var password = GetCachedBool(element, UiaIds.IsPassword) == true;
+        var password = GetCachedBoolFlag(element, UiaIds.IsPassword);
         string? value = null;
         var hasValue = false;
         string? writable = typeId == UiaIds.EditControlType || typeId == UiaIds.DocumentControlType ? "unknown" : null;
-        if (GetCachedBool(element, UiaIds.IsValuePatternAvailable) == true)
+        if (hasValuePattern)
         {
             hasValue = true;
             if (!password) value = GetCachedString(element, UiaIds.ValueValue);
             writable = GetCachedBool(element, UiaIds.ValueIsReadOnly) is bool readOnly ? (readOnly ? "false" : "true") : "unknown";
         }
-        else if (GetCachedBool(element, UiaIds.IsRangeValuePatternAvailable) == true)
+        else if (hasRangeValuePattern)
         {
             hasValue = true;
             if (GetCachedDouble(element, UiaIds.RangeValueValue) is double number)
                 value = number.ToString("G", CultureInfo.InvariantCulture);
             writable = GetCachedBool(element, UiaIds.RangeValueIsReadOnly) is bool readOnly ? (readOnly ? "false" : "true") : "unknown";
         }
-        else if (GetCachedInt(element, UiaIds.ToggleState) is int toggle && toggle is 0 or 1 or 2)
+        else if (hasTogglePattern && GetCachedInt(element, UiaIds.ToggleState) is int toggle && toggle is 0 or 1 or 2)
         {
             hasValue = true;
             value = toggle == 2 ? "mixed" : toggle == 1 ? "true" : "false";
@@ -130,7 +148,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         var hasSelection = false;
         TextMatch? selection = null;
         string? selectedText = null;
-        if (!password && GetCachedBool(element, UiaIds.IsTextPatternAvailable) == true)
+        if (!password && hasTextPattern)
         {
             using var textLease = RequireCurrentPattern<IUIAutomationTextPattern>(
                 UiaIds.TextPattern, typeof(IUIAutomationTextPattern).GUID, context);
@@ -191,7 +209,9 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             }
         }
         var bounds = GetCachedBounds(element);
-        var expanded = GetCachedInt(element, UiaIds.ExpandCollapseState) is int state
+        cachedBounds = bounds;
+        hasCachedBounds = true;
+        var expanded = hasExpandCollapsePattern && GetCachedInt(element, UiaIds.ExpandCollapseState) is int state
             ? (state == 1 ? true : state == 0 ? false : (bool?)null)
             : null;
         return new()
@@ -205,7 +225,7 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             ValueWritable = writable,
             Enabled = GetCachedBool(element, UiaIds.IsEnabled),
             Focused = GetCachedBool(element, UiaIds.HasKeyboardFocus),
-            Selected = GetCachedBool(element, UiaIds.SelectionItemIsSelected),
+            Selected = hasSelectionItemPattern ? GetCachedBool(element, UiaIds.SelectionItemIsSelected) : null,
             Expanded = expanded,
             HasSelection = hasSelection,
             Selection = selection,
@@ -602,6 +622,19 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         throw new NativeFailure("UNSUPPORTED", "The control did not expose the expected accessibility pattern");
     }
 
+    private static bool GetCachedBoolFlag(IUIAutomationElement element, int propertyId)
+    {
+        ComVariant value = default;
+        try
+        {
+            // ignoreDefaultValue: false returns VT_BOOL false instead of VT_UNKNOWN ReservedNotSupportedValue,
+            // avoiding COM AddRef + VariantClear overhead for absent pattern flags and IsPassword.
+            return ComUiaCache.TryReadProperty(element, propertyId, cached: true, out value, ignoreDefaultValue: false)
+                && value.TryGetBool() == true;
+        }
+        finally { value.Clear(); }
+    }
+
     private static bool? GetCachedBool(IUIAutomationElement element, int propertyId)
     {
         ComVariant value = default;
@@ -662,154 +695,4 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             }
             finally { value.Clear(); }
         });
-}
-
-internal sealed class LegacyUiaElement(AutomationElement element) : IUiaElement
-{
-    internal AutomationElement Inner { get; } = element;
-
-    private static T Pattern<T>(AutomationElement element, AutomationPattern pattern, RequestContext context) where T : BasePattern
-    {
-        object? value = null;
-        if (!context.Ax(() => element.TryGetCurrentPattern(pattern, out value)))
-            throw new NativeFailure("UNSUPPORTED", "The control does not expose this accessibility action");
-        return (T)value!;
-    }
-
-    public int[]? GetLiveRuntimeId(RequestContext context) => context.Ax(Inner.GetRuntimeId);
-
-    public ElementBounds? GetCurrentBoundingRectangle(RequestContext context) =>
-        ElementBounds.FromRect(context.Ax(() => Inner.Current.BoundingRectangle));
-
-    public string[] GetSupportedActionNames(RequestContext context)
-    {
-        var supported = context.Ax(Inner.GetSupportedPatterns).ToHashSet();
-        return PatternActions.Names(pattern => supported.Contains(pattern.Pattern));
-    }
-
-    public Action ResolvePerform(PatternOperations pattern, Action<BasePattern> legacyInvoke, Action<object> comInvoke, RequestContext context)
-    {
-        var resolved = Pattern<BasePattern>(Inner, pattern.Pattern, context);
-        return () => context.Ax(() => { legacyInvoke(resolved); return true; });
-    }
-
-    public Action? ResolveInvoke(RequestContext context)
-    {
-        object? pattern = null;
-        if (context.Ax(() => Inner.TryGetCurrentPattern(InvokePattern.Pattern, out pattern)))
-            return () => context.Ax(() => { ((InvokePattern)pattern!).Invoke(); return true; });
-        if (context.Ax(() => Inner.TryGetCurrentPattern(SelectionItemPattern.Pattern, out pattern)))
-            return () => context.Ax(() => { ((SelectionItemPattern)pattern!).Select(); return true; });
-        if (context.Ax(() => Inner.TryGetCurrentPattern(TogglePattern.Pattern, out pattern)))
-            return () => context.Ax(() => { ((TogglePattern)pattern!).Toggle(); return true; });
-        return null;
-    }
-
-    public Action ResolveSetValue(JsonElement value, RequestContext context)
-    {
-        object? pattern = null;
-        if (context.Ax(() => Inner.TryGetCurrentPattern(ValuePattern.Pattern, out pattern)))
-        {
-            var setter = (ValuePattern)pattern!;
-            if (context.Ax(() => setter.Current.IsReadOnly)) throw new NativeFailure("UNSUPPORTED", "The control value is read-only");
-            var text = value.ValueKind == JsonValueKind.String
-                ? value.GetString()! : value.GetDouble().ToString("G", CultureInfo.InvariantCulture);
-            return () => context.Ax(() => { setter.SetValue(text); return true; });
-        }
-        var number = double.NaN;
-        if (value.ValueKind == JsonValueKind.Number) { if (!value.TryGetDouble(out number)) number = double.NaN; }
-        else if (!double.TryParse(value.GetString(), NumberStyles.Float, CultureInfo.InvariantCulture, out number)) number = double.NaN;
-        if (!double.IsFinite(number)) throw new NativeFailure("INVALID_ARGUMENT", "This control requires a finite numeric value");
-        var range = Pattern<RangeValuePattern>(Inner, RangeValuePattern.Pattern, context);
-        var current = context.Ax(() => range.Current);
-        if (current.IsReadOnly || number < current.Minimum || number > current.Maximum)
-            throw new NativeFailure("UNSUPPORTED", "The control cannot accept this value");
-        return () => context.Ax(() => { range.SetValue(number); return true; });
-    }
-
-    public (Action Perform, Action Cleanup) ResolveSelectText(WindowState window, string text, string? prefix, string? suffix,
-        string selectionType, RequestContext context)
-    {
-        var pattern = Pattern<TextPattern>(Inner, TextPattern.Pattern, context);
-        if (context.Ax(() => pattern.SupportedTextSelection) == SupportedTextSelection.None)
-            throw new NativeFailure("UNSUPPORTED", "The control does not support text selection");
-        var isPassword = context.Ax(() => Inner.GetCurrentPropertyValue(AutomationElement.IsPasswordProperty, true)) is true;
-        var maxReadLength = context.Config.MaxResponseBytes;
-        var document = context.Ax(() => pattern.DocumentRange);
-        var value = context.Ax(() => document.GetText(maxReadLength));
-        var expected = TextSelection.Find(value, text, prefix, suffix);
-        var search = context.Ax(document.Clone);
-        TextPatternRange? selected = null;
-        while (true)
-        {
-            context.Check();
-            var found = context.Ax(() => search.FindText(text, false, false));
-            if (found is null) break;
-            var before = context.Ax(document.Clone);
-            context.Ax(() => { before.MoveEndpointByRange(TextPatternRangeEndpoint.End, found, TextPatternRangeEndpoint.Start); return true; });
-            if (context.Ax(() => before.GetText(maxReadLength)).Length == expected.Start) { selected = found; break; }
-            var oldStart = context.Ax(search.Clone);
-            context.Ax(() =>
-            {
-                search.MoveEndpointByRange(TextPatternRangeEndpoint.Start, found, TextPatternRangeEndpoint.Start);
-                search.MoveEndpointByUnit(TextPatternRangeEndpoint.Start, TextUnit.Character, 1);
-                return true;
-            });
-            if (context.Ax(() => search.CompareEndpoints(TextPatternRangeEndpoint.Start, oldStart, TextPatternRangeEndpoint.Start)) <= 0) break;
-        }
-        if (selected is null || context.Ax(() => selected.GetText(maxReadLength)) != text)
-            throw new NativeFailure("SELECTION_CHANGED", "The control text changed; read fresh state before selecting");
-        if (selectionType == "cursor_before")
-            context.Ax(() => { selected.MoveEndpointByRange(TextPatternRangeEndpoint.End, selected, TextPatternRangeEndpoint.Start); return true; });
-        else if (selectionType == "cursor_after")
-            context.Ax(() => { selected.MoveEndpointByRange(TextPatternRangeEndpoint.Start, selected, TextPatternRangeEndpoint.End); return true; });
-        var allowRangeFallback = !isPassword && selectionType == "text" && expected.Length > 0 && value.Length < maxReadLength;
-        return (() =>
-        {
-            context.Ax(() => { selected.Select(); return true; });
-            var remainingBudgetMs = (int)Math.Max(0, context.Config.TimeoutMs - context.Elapsed.TotalMilliseconds);
-            var maxWaitMs = Math.Min(TextSelectionVerify.MaxWaitMs, remainingBudgetMs);
-            var retained = TextSelectionVerify.WaitUntilRetained(
-                expected,
-                text,
-                value,
-                allowRangeFallback,
-                () => window.IsCurrent,
-                readDetails =>
-                {
-                    var actual = context.Ax(pattern.GetSelection);
-                    if (actual.Length != 1)
-                        return new(actual.Length, null, null, null, null, null, false);
-                    var startCompare = context.Ax(() => actual[0].CompareEndpoints(TextPatternRangeEndpoint.Start, selected, TextPatternRangeEndpoint.Start));
-                    int? endCompare = startCompare == 0
-                        ? context.Ax(() => actual[0].CompareEndpoints(TextPatternRangeEndpoint.End, selected, TextPatternRangeEndpoint.End))
-                        : null;
-                    if (startCompare == 0 && endCompare == 0)
-                        return new(1, 0, 0, null, null, null, false);
-                    if (!readDetails)
-                        return new(1, startCompare, endCompare, null, null, null, false);
-                    context.Check();
-                    if (!window.IsCurrent)
-                        return new(1, startCompare, endCompare, null, null, null, false);
-                    var currentDocument = context.Ax(() => pattern.DocumentRange);
-                    var currentDocText = context.Ax(() => currentDocument.GetText(maxReadLength));
-                    var prefixRange = context.Ax(currentDocument.Clone);
-                    context.Ax(() => { prefixRange.MoveEndpointByRange(TextPatternRangeEndpoint.End, actual[0], TextPatternRangeEndpoint.Start); return true; });
-                    var prefixText = context.Ax(() => prefixRange.GetText(maxReadLength));
-                    var actualText = context.Ax(() => actual[0].GetText(maxReadLength));
-                    var truncated = currentDocText.Length >= maxReadLength || prefixText.Length >= maxReadLength || actualText.Length >= maxReadLength;
-                    return new(1, startCompare, endCompare, currentDocText, prefixText.Length, actualText, truncated);
-                },
-                () => Environment.TickCount64,
-                delay => ScrollSettling.Wait(context.Cancellation, delay),
-                context.Check,
-                maxWaitMs: maxWaitMs);
-            if (!retained)
-            {
-                if (!window.IsCurrent)
-                    throw new NativeFailure("WINDOW_CHANGED", "The selected window is no longer available; read fresh application state");
-                throw new NativeFailure("SELECTION_CHANGED", "The control did not retain the requested selection; read fresh state");
-            }
-        }, () => { });
-    }
 }
