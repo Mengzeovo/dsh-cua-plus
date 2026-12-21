@@ -73,20 +73,32 @@ internal sealed class OperationPrepare(Func<object, Task> send)
         Func<TOperation, Task<TResult>> perform)
     {
         var operation = await resolve();
-        // The only place that sends a prepare frame. A request that did not ask for one does not reach target, so
-        // it reads no window or element bounds for it.
-        if (operationPrepare is not null)
+        var current = operation as IDisposable;
+        try
         {
-            var pointer = target(operation);
-            if (pointer is { } waited && WaitLimit(timeoutMs, elapsed(), waited.Gesture) is var limit && limit > TimeSpan.Zero)
+            // The only place that sends a prepare frame. A request that did not ask for one does not reach target, so
+            // it reads no window or element bounds for it.
+            if (operationPrepare is not null)
             {
-                await outside(() => operationPrepare.Wait(Frame(requestId, pointer, wait: true), limit, cancellation));
-                verify(operation);
-                operation = await resolve();
+                var pointer = target(operation);
+                if (pointer is { } waited && WaitLimit(timeoutMs, elapsed(), waited.Gesture) is var limit && limit > TimeSpan.Zero)
+                {
+                    await outside(() => operationPrepare.Wait(Frame(requestId, pointer, wait: true), limit, cancellation));
+                    verify(operation);
+                    var first = current;
+                    current = null;
+                    first?.Dispose();
+                    operation = await resolve();
+                    current = operation as IDisposable;
+                }
+                else await operationPrepare.Send(Frame(requestId, pointer, wait: false));
             }
-            else await operationPrepare.Send(Frame(requestId, pointer, wait: false));
+            return await perform(operation);
         }
-        return await perform(operation);
+        finally
+        {
+            current?.Dispose();
+        }
     }
 
     /// <summary>Sends a frame that the request does not wait on. The operation proceeds when the frame cannot be

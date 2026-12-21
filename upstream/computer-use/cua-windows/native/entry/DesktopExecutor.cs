@@ -15,6 +15,7 @@ internal sealed class ClientState
     internal Dictionary<string, AppState> Apps { get; } = new(StringComparer.Ordinal);
     internal AppState App(string handle) => Apps.GetValueOrDefault(handle)
         ?? throw new NativeFailure("STALE_APP", "Select the application again on this connection");
+    internal void ClearSnapshots() { foreach (var app in Apps.Values) app.ClearSnapshots(); }
     internal void Clear() { foreach (var app in Apps.Values) app.Dispose(); Apps.Clear(); }
 }
 
@@ -61,7 +62,13 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
 
     /// <summary>What an operation resolved before it acts: the step that acts and, for a pointer or element
     /// operation with a position in its window, where it acts.</summary>
-    private sealed record ResolvedOperation(Func<Task<object>> Perform, PointerSite? Pointer = null);
+    private sealed class ResolvedOperation(Func<Task<object>> perform, PointerSite? pointer = null, Action? cleanup = null) : IDisposable
+    {
+        private Action? cleanup = cleanup;
+        internal Func<Task<object>> Perform { get; } = perform;
+        internal PointerSite? Pointer { get; } = pointer;
+        public void Dispose() => Interlocked.Exchange(ref cleanup, null)?.Invoke();
+    }
 
     /// <summary>Where an operation acts: the window, the geometry that its coordinates were checked against (null
     /// for an element action, which uses none), and the position and gesture in the window.</summary>
@@ -389,57 +396,76 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             case "listActions":
             {
                 var target = Selected(app, parameters, context);
-                return new(async () => await mta.Invoke(() => AccessibilityActions.Actions(
-                    Accessibility.Element(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context), context), cancellation));
+                return new(async () => await mta.Invoke(() =>
+                {
+                    var (element, pin) = Accessibility.PinElement(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
+                    using (pin) return AccessibilityActions.Actions(element, context);
+                }, cancellation));
             }
             case "performAction":
             {
                 var target = Selected(app, parameters, context);
                 var argument = parameters.TryGetProperty("argument", out var raw) ? raw : (JsonElement?)null;
-                var (element, act) = await mta.Invoke(() =>
+                var (element, pin, act) = await mta.Invoke(() =>
                 {
-                    var element = Accessibility.Element(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
-                    return (element, AccessibilityActions.ResolvePerform(element, String(parameters, "action"), argument, context));
+                    var (element, pin) = Accessibility.PinElement(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
+                    try { return (element, pin, AccessibilityActions.ResolvePerform(element, String(parameters, "action"), argument, context)); }
+                    catch { pin.Dispose(); throw; }
                 }, cancellation);
                 return new(async () => { await mta.Invoke(() => { act(); return true; }, cancellation); return completed(target, foreground, true); },
-                    ElementSite(app, element, new PointerGesture.Click(1, 0)));
+                    ElementSite(app, element, new PointerGesture.Click(1, 0)), pin.Dispose);
             }
             case "invoke":
             {
                 var target = Selected(app, parameters, context);
-                var (element, act) = await mta.Invoke(() =>
+                var (element, pin, act) = await mta.Invoke(() =>
                 {
-                    var element = Accessibility.Element(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
-                    return (element, AccessibilityActions.ResolveInvoke(element, context));
+                    var (element, pin) = Accessibility.PinElement(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
+                    try { return (element, pin, AccessibilityActions.ResolveInvoke(element, context)); }
+                    catch { pin.Dispose(); throw; }
                 }, cancellation);
                 // An element without a default action receives nothing, so the operation has no position.
-                if (act is null) return Acting(() => new { dispatched = false });
+                if (act is null)
+                {
+                    pin.Dispose();
+                    return Acting(() => new { dispatched = false });
+                }
                 return new(async () =>
                 {
                     await mta.Invoke(() => { act(); return true; }, cancellation);
                     record(target);
                     return new { dispatched = true };
-                }, ElementSite(app, element, new PointerGesture.Click(1, 0)));
+                }, ElementSite(app, element, new PointerGesture.Click(1, 0)), pin.Dispose);
             }
             case "setValue":
             {
                 var target = Selected(app, parameters, context);
-                var (element, act) = await mta.Invoke(() =>
+                var (element, pin, act) = await mta.Invoke(() =>
                 {
-                    var element = Accessibility.Element(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
-                    return (element, AccessibilityActions.ResolveSetValue(element, parameters.GetProperty("value"), context));
+                    var (element, pin) = Accessibility.PinElement(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
+                    try { return (element, pin, AccessibilityActions.ResolveSetValue(element, parameters.GetProperty("value"), context)); }
+                    catch { pin.Dispose(); throw; }
                 }, cancellation);
                 return new(async () => { await mta.Invoke(() => { act(); return true; }, cancellation); return completed(target, foreground, true); },
-                    ElementSite(app, element, new PointerGesture.Move()));
+                    ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
             }
             case "selectText":
             {
                 var target = Selected(app, parameters, context);
-                var select = await mta.Invoke(() => AccessibilityActions.ResolveSelectText(
-                    Accessibility.Element(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context),
-                    String(parameters, "text"), OptionalString(parameters, "prefix"), OptionalString(parameters, "suffix"),
-                    OptionalString(parameters, "selectionType") ?? "text", context), cancellation);
-                return new(async () => { await mta.Invoke(() => { select(); return true; }, cancellation); return completed(target, foreground, true); });
+                var (pin, select, selectCleanup) = await mta.Invoke(() =>
+                {
+                    var (element, pin) = Accessibility.PinElement(app, target, String(parameters, "snapshotId"), String(parameters, "elementId"), context);
+                    try
+                    {
+                        var (perform, cleanup) = AccessibilityActions.ResolveSelectText(element,
+                            String(parameters, "text"), OptionalString(parameters, "prefix"), OptionalString(parameters, "suffix"),
+                            OptionalString(parameters, "selectionType") ?? "text", context);
+                        return (pin, perform, cleanup);
+                    }
+                    catch { pin.Dispose(); throw; }
+                }, cancellation);
+                return new(async () => { await mta.Invoke(() => { select(); return true; }, cancellation); return completed(target, foreground, true); },
+                    cleanup: () => { try { selectCleanup(); } finally { pin.Dispose(); } });
             }
             default: throw new NativeFailure("UNSUPPORTED", "Unknown native CUA operation");
         }
@@ -455,6 +481,12 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             try { await sta.Invoke(() => Input.ReleaseWindowInputs(windows), CancellationToken.None); }
             catch (Exception error) { _ = error; /* The disconnected owner cannot retry a background release. */ }
         }
+        try
+        {
+            await mta.Invoke(() => { state.ClearSnapshots(); return true; }, CancellationToken.None)
+                .WaitAsync(TimeSpan.FromMilliseconds(graceMs));
+        }
+        catch (Exception error) { NativeServer.Report("NATIVE_CLEANUP", error); }
         if (state.Notifications is { } notifications)
         {
             var removal = mta.Invoke(() => { notifications.Stop(); return true; }, CancellationToken.None);

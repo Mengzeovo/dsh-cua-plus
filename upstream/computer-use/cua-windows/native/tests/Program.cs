@@ -120,6 +120,8 @@ AccessibilityTraversalChecks.Run(Check);
 AccessibilityTreeReadChecks.Run(Check);
 DiffFastPathChecks.Run(Check);
 TextSelectionVerifyChecks.Run(Check);
+ComUiaChecks.Run(Check, Refuses);
+await ComUiaChecks.RunAsync(Check);
 ApplicationIconChecks.Run(Check);
 SharedJobChecks.Run(Check);
 DesktopSessionChecks.Run(Check);

@@ -8,12 +8,15 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
   <ItemGroup>
 	<ProjectReference Include="../protocol/CuaProtocol.csproj" />
 	<PackageReference Include="WindowsAPICodePack" Version="8.0.15.2" />
 	<Compile Include="../entry/ActionResult.cs" Link="ActionResult.cs" />
+	<Compile Include="../entry/ComUiaInterop.cs" Link="ComUiaInterop.cs" />
+	<Compile Include="../entry/SnapshotResources.cs" Link="SnapshotResources.cs" />
 	<Compile Include="../entry/PatternActions.cs" Link="PatternActions.cs" />
     <Compile Include="../entry/ApplicationAuthorization.cs" Link="ApplicationAuthorization.cs" />
     <Compile Include="../entry/ApplicationIcons.cs" Link="ApplicationIcons.cs" />

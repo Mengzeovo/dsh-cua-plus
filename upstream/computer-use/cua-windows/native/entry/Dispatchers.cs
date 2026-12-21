@@ -29,11 +29,34 @@ internal sealed class MtaDispatcher : IAsyncDisposable
                 foreach (var work in queue.GetConsumingEnumerable()) work();
             }
             catch (Exception error) { ready.TrySetException(error); }
-            finally { if (initialized) Win32.RoUninitialize(); stopped.TrySetResult(null); }
+            finally
+            {
+                if (initialized)
+                {
+                    ComUiaClient.DisposeSingleton();
+                    Win32.RoUninitialize();
+                }
+                stopped.TrySetResult(null);
+            }
         }) { IsBackground = true, Name = "dsh-cua-uia" };
         thread.SetApartmentState(ApartmentState.MTA);
         thread.Start();
     }
+
+    internal bool IsCurrentThread => Environment.CurrentManagedThreadId == thread.ManagedThreadId;
+
+    internal void EnqueueRelease(Action release)
+    {
+        if (IsCurrentThread)
+        {
+            release();
+            return;
+        }
+        try { queue.Add(release); }
+        catch (InvalidOperationException) { /* Dispatcher is already shutting down; owned singletons are tearing down on MTA. */ }
+    }
+
+    internal Task DrainAsync(CancellationToken cancellation) => Invoke(() => true, cancellation);
 
     internal async Task<T> Invoke<T>(Func<T> work, CancellationToken cancellation)
     {

@@ -85,7 +85,7 @@ internal sealed class WindowState(ResolvedWindow window)
         if (app.Windows.TryGetValue(Handle, out var current) && ReferenceEquals(current, this))
         {
             app.Windows.Remove(Handle);
-            app.Snapshots.Remove(Handle);
+            app.RemoveSnapshot(Handle);
         }
         return new NativeFailure("WINDOW_CHANGED", message);
     }
@@ -167,14 +167,14 @@ internal static class Windows
             context.Check();
             if (app.Windows[handle].IsCurrent) continue;
             app.Windows.Remove(handle);
-            app.Snapshots.Remove(handle);
+            app.RemoveSnapshot(handle);
         }
         var observation = DesktopWindows.Observe(context, app.Windows.Keys.ToHashSet());
         foreach (var window in observation.Windows)
         {
             context.Check();
             if (!app.Owns(window)) continue;
-            app.Snapshots.Remove(window.Handle);
+            app.RemoveSnapshot(window.Handle);
             if (app.Windows.TryGetValue(window.Handle, out var current)) current.InvalidateObservation();
             else app.Windows[window.Handle] = new WindowState(window);
         }
@@ -196,7 +196,7 @@ internal static class Windows
         if (observed is null || !app.Owns(observed))
             throw new NativeFailure("WINDOW_CHANGED", "The window does not belong to the authorized application; read fresh application state");
         // A newly appeared explicit window may join the application; no default target is inferred.
-        app.Snapshots.Remove(id);
+        app.RemoveSnapshot(id);
         var window = new WindowState(observed);
         app.Windows[id] = window;
         return window;
@@ -222,7 +222,7 @@ internal static class Windows
                 if (app.Windows.TryGetValue(window.Handle, out var current) && ReferenceEquals(current, window))
                 {
                     app.Windows.Remove(window.Handle);
-                    app.Snapshots.Remove(window.Handle);
+                    app.RemoveSnapshot(window.Handle);
                 }
             }
         }

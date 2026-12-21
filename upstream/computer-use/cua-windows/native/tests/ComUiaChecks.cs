@@ -1,0 +1,492 @@
+// Portable checks for COM UIA interop constants, error mapping, ownership tracking, pattern binding, and operation disposal.
+using System.Runtime.InteropServices;
+using System.Text.Json;
+using System.Windows.Automation;
+using DeepSeek.Cua.Protocol;
+using DeepSeek.Cua.Windows;
+
+internal static class ComUiaChecks
+{
+    internal static void Run(Action<bool, string> check, Action<Action, string> refuses)
+    {
+        CheckVariantLayoutAndScalars(check);
+        CheckControlTypesAndPatternMetadata(check);
+        CheckErrorMappingAndFallbackBoundary(check);
+        CheckComCacheHelpers(check);
+        CheckSnapshotOwnershipAndPinning(check, refuses);
+        CheckPatternComDispatch(check);
+    }
+
+    internal static async Task RunAsync(Action<bool, string> check)
+    {
+        await CheckOperationPrepareDisposal(check);
+    }
+
+    private static void CheckVariantLayoutAndScalars(Action<bool, string> check)
+    {
+        var expectedSize = IntPtr.Size == 8 ? 24 : 16;
+        check(Marshal.SizeOf<ComVariant>() == expectedSize, $"ComVariant size matches Win32 VARIANT ({expectedSize})");
+
+        var boolTrue = new ComVariant { vt = ComVariant.VT_BOOL, data1 = -1 };
+        check(boolTrue.TryGetBool() == true, "VARIANT_TRUE (-1) decodes to true");
+        var boolNonZero = new ComVariant { vt = ComVariant.VT_BOOL, data1 = 1 };
+        check(boolNonZero.TryGetBool() == true, "Nonzero VT_BOOL decodes to true");
+        var boolFalse = new ComVariant { vt = ComVariant.VT_BOOL, data1 = 0 };
+        check(boolFalse.TryGetBool() == false, "VARIANT_FALSE (0) decodes to false");
+        boolTrue.Clear();
+        check(boolTrue.vt == ComVariant.VT_EMPTY && boolTrue.data1 == 0, "Scalar Clear resets VARIANT without P/Invoke");
+
+        // Dirty upper 32 bits must not corrupt VT_I4 decoding on 64-bit.
+        var intVar = new ComVariant { vt = ComVariant.VT_I4, data1 = unchecked((nint)0x0000_0001_FFFF_FFFD) };
+        check(intVar.TryGetInt() == -3, "VT_I4 reads only the low 32-bit integer slot");
+
+        var dbl = new ComVariant { vt = ComVariant.VT_R8 };
+        unsafe
+        {
+            var value = 42.25;
+            nint* ptr = &dbl.data1;
+            *(double*)ptr = value;
+        }
+        check(dbl.TryGetDouble() == 42.25, "VT_R8 decodes IEEE double accurately");
+
+        var unknown = new ComVariant { vt = ComVariant.VT_UNKNOWN, data1 = 0x1234 };
+        check(unknown.TryGetBool() is null && unknown.TryGetInt() is null && unknown.TryGetDouble() is null
+            && unknown.TryGetString() is null && unknown.TryGetIntArray() is null && unknown.TryGetBounds() is null,
+            "VT_UNKNOWN (NotSupported) decodes to null for every typed accessor");
+
+        var empty = new ComVariant { vt = ComVariant.VT_EMPTY };
+        check(empty.TryGetBool() is null && empty.TryGetString() is null, "VT_EMPTY decodes to null");
+
+        var nullBstr = new ComVariant { vt = ComVariant.VT_BSTR, data1 = 0 };
+        check(nullBstr.TryGetString() == "", "Null VT_BSTR decodes to empty string rather than unavailable");
+    }
+
+    private static void CheckControlTypesAndPatternMetadata(Action<bool, string> check)
+    {
+        var expected = new (int Id, string Name)[]
+        {
+            (50000, "Button"), (50002, "CheckBox"), (50003, "ComboBox"), (50004, "Edit"),
+            (50005, "Hyperlink"), (50006, "Image"), (50007, "ListItem"), (50008, "List"),
+            (50009, "Menu"), (50010, "MenuBar"), (50011, "MenuItem"), (50013, "RadioButton"),
+            (50014, "ScrollBar"), (50015, "Slider"), (50016, "Spinner"), (50018, "Tab"),
+            (50019, "TabItem"), (50020, "Text"), (50023, "Tree"), (50024, "TreeItem"),
+            (50026, "Group"), (50028, "DataGrid"), (50030, "Document"), (50032, "Window"),
+            (50036, "Table"),
+        };
+        foreach (var (id, name) in expected)
+            check(UiaIds.ControlTypeName(id) == name, $"ControlType {id} maps to {name}");
+        check(UiaIds.ControlTypeName(null) == "Other", "Null ControlType maps to Other");
+        check(UiaIds.ControlTypeName(50099) == "Other", "Unknown ControlType maps to Other");
+
+        check(PatternActions.Patterns.Length == 21, "Pattern registry preserves all 21 patterns");
+        check(UiaIds.AllReadProperties.Length == 37, "COM cache request contains RuntimeId + 15 properties + 21 pattern flags");
+        foreach (var pattern in PatternActions.Patterns)
+        {
+            check(pattern.PatternId == pattern.Pattern.Id, $"PatternId matches UIA for {pattern.Name}");
+            check(pattern.AvailablePropertyId == pattern.Available.Id, $"AvailablePropertyId matches UIA for {pattern.Name}");
+            if (pattern.Actions.Length > 0 || pattern.PatternId == UiaIds.TextPattern)
+                check(pattern.ComInterfaceId != Guid.Empty, $"COM interface GUID present for {pattern.Name}");
+            else
+                check(pattern.ComInterfaceId == Guid.Empty, $"Query-only pattern omits COM action interface: {pattern.Name}");
+        }
+    }
+
+    private static void CheckErrorMappingAndFallbackBoundary(Action<bool, string> check)
+    {
+        check(UiaComErrors.FromHResult(UiaIds.UIA_E_ELEMENTNOTAVAILABLE) is ElementNotAvailableException, "ELEMENTNOTAVAILABLE maps to ElementNotAvailableException");
+        check(UiaComErrors.FromHResult(UiaIds.UIA_E_ELEMENTNOTENABLED) is ElementNotEnabledException, "ELEMENTNOTENABLED maps to ElementNotEnabledException");
+        check(UiaComErrors.FromHResult(UiaIds.E_INVALIDARG) is ArgumentException, "E_INVALIDARG maps to ArgumentException");
+        check(UiaComErrors.FromHResult(UiaIds.UIA_E_INVALIDOPERATION) is InvalidOperationException, "INVALIDOPERATION maps to InvalidOperationException");
+        check(UiaComErrors.FromHResult(UiaIds.UIA_E_NOTSUPPORTED) is InvalidOperationException, "NOTSUPPORTED maps to InvalidOperationException");
+        check(UiaComErrors.FromHResult(UiaIds.E_ACCESSDENIED) is UnauthorizedAccessException, "E_ACCESSDENIED maps to UnauthorizedAccessException");
+        check(UiaComErrors.FromHResult(UiaIds.E_OUTOFMEMORY) is OutOfMemoryException, "E_OUTOFMEMORY maps to OutOfMemoryException");
+        check(UiaComErrors.FromHResult(UiaIds.UIA_E_TIMEOUT) is TimeoutException, "TIMEOUT maps to TimeoutException");
+        var busy = UiaComErrors.FromHResult(UiaIds.RPC_E_SERVERCALL_RETRYLATER);
+        check(busy is COMException com && com.HResult == UiaIds.RPC_E_SERVERCALL_RETRYLATER, "RETRYLATER preserves COMException HRESULT");
+
+        // Fallback allowed strictly for ElementNotAvailableException and RPC_E_SERVERCALL_RETRYLATER.
+        check(AccessibilityTreeRead.IsPrefetchFallbackException(UiaComErrors.FromHResult(UiaIds.UIA_E_ELEMENTNOTAVAILABLE)), "Fallback allows ELEMENTNOTAVAILABLE");
+        check(AccessibilityTreeRead.IsPrefetchFallbackException(busy), "Fallback allows RPC_E_SERVERCALL_RETRYLATER");
+        check(!AccessibilityTreeRead.IsPrefetchFallbackException(UiaComErrors.FromHResult(UiaIds.E_ACCESSDENIED)), "Fallback refuses E_ACCESSDENIED");
+        check(!AccessibilityTreeRead.IsPrefetchFallbackException(UiaComErrors.FromHResult(UiaIds.E_OUTOFMEMORY)), "Fallback refuses E_OUTOFMEMORY");
+        check(!AccessibilityTreeRead.IsPrefetchFallbackException(UiaComErrors.FromHResult(UiaIds.UIA_E_TIMEOUT)), "Fallback refuses TIMEOUT");
+        check(!AccessibilityTreeRead.IsPrefetchFallbackException(UiaComErrors.FromHResult(UiaIds.UIA_E_ELEMENTNOTENABLED)), "Fallback refuses ELEMENTNOTENABLED");
+        check(!AccessibilityTreeRead.IsPrefetchFallbackException(new OperationCanceledException()), "Fallback refuses cancellation");
+    }
+
+    private sealed class MockUiaElement(int childrenHr, IUIAutomationElementArray? children, int propHr, ComVariant propVal) : IUIAutomationElement
+    {
+        public void SetFocus() => throw new NotImplementedException();
+        public int GetRuntimeId(out nint runtimeId) => throw new NotImplementedException();
+        public void FindFirst(int scope, IUIAutomationCondition condition, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAll(int scope, IUIAutomationCondition condition, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public void FindFirstBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? updatedElement) => throw new NotImplementedException();
+        public int GetCurrentPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) { retVal = propVal; return propHr; }
+        public int GetCachedPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) { retVal = propVal; return propHr; }
+        public int GetCurrentPatternAs(int patternId, ref Guid riid, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedPatternAs(int patternId, ref Guid riid, out object? patternObject) => throw new NotImplementedException();
+        public int GetCurrentPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedParent(out IUIAutomationElement? parent) => throw new NotImplementedException();
+        public int GetCachedChildren(out IUIAutomationElementArray? arr) { arr = children; return childrenHr; }
+    }
+
+    private static void CheckComCacheHelpers(Action<bool, string> check)
+    {
+        var leaf = new MockUiaElement(0, null, 0, default);
+        check(ComUiaCache.TryGetCachedChildrenRaw(leaf, out var leafArr) && leafArr is null,
+            "S_OK with null cached children represents an empty cached leaf");
+
+        foreach (var missingHr in new[] { UiaIds.E_INVALIDARG, UiaIds.UIA_E_INVALIDOPERATION, UiaIds.UIA_E_NOTSUPPORTED })
+        {
+            var missing = new MockUiaElement(missingHr, null, 0, default);
+            check(!ComUiaCache.TryGetCachedChildrenRaw(missing, out var missingArr) && missingArr is null,
+                $"Missing-cache HRESULT 0x{missingHr:X8} falls back to live traversal");
+        }
+
+        var gone = new MockUiaElement(UiaIds.UIA_E_ELEMENTNOTAVAILABLE, null, 0, default);
+        var threwGone = false;
+        try { ComUiaCache.TryGetCachedChildrenRaw(gone, out _); }
+        catch (ElementNotAvailableException) { threwGone = true; }
+        check(threwGone, "ELEMENTNOTAVAILABLE from GetCachedChildren throws instead of masking as missing cache");
+
+        var unsupported = new MockUiaElement(0, null, UiaIds.UIA_E_NOTSUPPORTED, new ComVariant { vt = ComVariant.VT_BOOL, data1 = -1 });
+        check(!ComUiaCache.TryReadProperty(unsupported, UiaIds.IsEnabled, cached: true, out var uVal) && uVal.vt == ComVariant.VT_EMPTY,
+            "UIA_E_NOTSUPPORTED on cached property returns false with empty variant");
+        check(!ComUiaCache.TryReadProperty(unsupported, UiaIds.BoundingRectangle, cached: false, out _),
+            "UIA_E_NOTSUPPORTED on current property returns false instead of throwing");
+
+        var present = new MockUiaElement(0, null, 0, new ComVariant { vt = ComVariant.VT_BOOL, data1 = -1 });
+        check(ComUiaCache.TryReadProperty(present, UiaIds.IsEnabled, cached: true, out var pVal) && pVal.TryGetBool() == true,
+            "S_OK cached property returns true with decoded variant");
+
+        var goneProp = new MockUiaElement(0, null, UiaIds.UIA_E_ELEMENTNOTAVAILABLE, default);
+        var threwProp = false;
+        try { ComUiaCache.TryReadProperty(goneProp, UiaIds.IsEnabled, cached: false, out _); }
+        catch (ElementNotAvailableException) { threwProp = true; }
+        check(threwProp, "ELEMENTNOTAVAILABLE on property throws ElementNotAvailableException");
+    }
+
+    private sealed class TrackedDisposable(string name, List<string> log, bool throwOnDispose = false) : IDisposable
+    {
+        public int DisposeCount { get; private set; }
+        public void Dispose()
+        {
+            DisposeCount++;
+            log.Add(name);
+            if (throwOnDispose) throw new InvalidOperationException("dispose failed: " + name);
+        }
+    }
+
+    private static void CheckSnapshotOwnershipAndPinning(Action<bool, string> check, Action<Action, string> refuses)
+    {
+        _ = refuses;
+        ComOwnershipTracker.ResetForTests();
+        var log = new List<string>();
+        var a = new TrackedDisposable("a", log);
+        var b = new TrackedDisposable("b", log, throwOnDispose: true);
+        var c = new TrackedDisposable("c", log);
+
+        var scheduled = 0;
+        var res = new SnapshotResources(action => { scheduled++; action(); }, trackCom: true);
+        res.Track(a);
+        res.Track(b);
+        res.Track(c);
+        check(ComOwnershipTracker.Snapshot().LiveSnapshots == 1, "SnapshotCreated increments LiveSnapshots");
+
+        // Fast-path sharing keeps resources alive across replacement until the last user releases.
+        check(res.TryAddRef() && res.RefCount == 2, "TryAddRef bumps shared snapshot count");
+        res.Release();
+        check(log.Count == 0 && res.RefCount == 1 && ComOwnershipTracker.Snapshot().LiveSnapshots == 1, "Old snapshot release keeps shared resources alive");
+
+        // SnapshotPin also holds a reference across replacement.
+        var pin = SnapshotPin.TryCreate(res);
+        check(pin is not null && res.RefCount == 2, "SnapshotPin retains snapshot across replacement");
+        res.Release();
+        check(log.Count == 0 && res.RefCount == 1, "Replacing snapshot while pinned does not free resources");
+        pin!.Dispose();
+        pin.Dispose(); // idempotent
+        check(log.SequenceEqual(["c", "b", "a"]), "Final pin release disposes all resources in reverse order even if one throws");
+        check(scheduled == 1 && res.RefCount == 0, "Release schedules MTA cleanup exactly once");
+        var snap = ComOwnershipTracker.Snapshot();
+        check(snap.LiveSnapshots == 0 && snap.TotalSnapshotsCreated == 1 && snap.TotalSnapshotsReleased == 1 && snap.TotalAbortedSnapshotReleases == 0,
+            "Ownership tracker balances normal snapshot lifecycle");
+
+        // Double release and post-release AddRef / Track.
+        res.Release(aborted: true);
+        check(ComOwnershipTracker.Snapshot().TotalSnapshotsReleased == 1, "Double release is idempotent");
+        check(!res.TryAddRef() && SnapshotPin.TryCreate(res) is null, "Released snapshot refuses new refs and pins");
+        var lateLog = new List<string>();
+        var late = new TrackedDisposable("late", lateLog);
+        var threw = false;
+        try { res.Track(late); } catch (ObjectDisposedException) { threw = true; }
+        check(threw && late.DisposeCount == 1, "Tracking into disposed snapshot disposes item and throws");
+
+        // TrimTo releases unretained elements synchronously while keeping retained ones until final Release.
+        var trimLog = new List<string>();
+        var keep = new TrackedDisposable("keep", trimLog);
+        var drop1 = new TrackedDisposable("drop1", trimLog);
+        var drop2 = new TrackedDisposable("drop2", trimLog);
+        var trimmed = new SnapshotResources(trackCom: true);
+        trimmed.Track(keep);
+        trimmed.Track(drop1);
+        trimmed.Track(drop2);
+        trimmed.TrimTo([keep]);
+        check(trimLog.SequenceEqual(["drop2", "drop1"]) && trimmed.TrackedCount == 1 && keep.DisposeCount == 0,
+            "TrimTo disposes unretained elements immediately while preserving retained ones");
+        trimmed.Release(aborted: true);
+        check(trimLog.SequenceEqual(["drop2", "drop1", "keep"]), "Aborted release disposes remaining retained elements");
+        check(ComOwnershipTracker.Snapshot().LiveSnapshots == 0 && ComOwnershipTracker.Snapshot().TotalAbortedSnapshotReleases == 1,
+            "Aborted release updates tracker counters");
+        ComOwnershipTracker.ResetForTests();
+    }
+
+    private sealed class MockInvoke : IUIAutomationInvokePattern
+    {
+        public string? Last;
+        public void Invoke() => Last = "Invoke";
+    }
+    private sealed class MockToggle : IUIAutomationTogglePattern
+    {
+        public string? Last;
+        public void Toggle() => Last = "Toggle";
+        public void get_CurrentToggleState(out int retVal) => retVal = 0;
+        public void get_CachedToggleState(out int retVal) => retVal = 0;
+    }
+    private sealed class MockSelectionItem : IUIAutomationSelectionItemPattern
+    {
+        public string? Last;
+        public void Select() => Last = "Select";
+        public void AddToSelection() => Last = "AddToSelection";
+        public void RemoveFromSelection() => Last = "RemoveFromSelection";
+    }
+    private sealed class MockExpandCollapse : IUIAutomationExpandCollapsePattern
+    {
+        public string? Last;
+        public void Expand() => Last = "Expand";
+        public void Collapse() => Last = "Collapse";
+    }
+    private sealed class MockScrollItem : IUIAutomationScrollItemPattern
+    {
+        public string? Last;
+        public void ScrollIntoView() => Last = "ScrollIntoView";
+    }
+    private sealed class MockValue : IUIAutomationValuePattern
+    {
+        public string? Last;
+        public void SetValue(string val) => Last = val;
+        public void get_CurrentValue(out string? retVal) => retVal = Last;
+        public void get_CurrentIsReadOnly(out int retVal) => retVal = 0;
+    }
+    private sealed class MockRangeValue : IUIAutomationRangeValuePattern
+    {
+        public double? Last;
+        public void SetValue(double val) => Last = val;
+        public void get_CurrentValue(out double retVal) => retVal = Last ?? 0;
+        public void get_CurrentIsReadOnly(out int retVal) => retVal = 0;
+        public void get_CurrentMaximum(out double retVal) => retVal = 100;
+        public void get_CurrentMinimum(out double retVal) => retVal = 0;
+    }
+    private sealed class MockScroll : IUIAutomationScrollPattern
+    {
+        public string? Last;
+        public void Scroll(int horizontalAmount, int verticalAmount) => Last = $"Scroll({horizontalAmount},{verticalAmount})";
+        public void SetScrollPercent(double horizontalPercent, double verticalPercent) => Last = $"Percent({horizontalPercent},{verticalPercent})";
+    }
+    private sealed class MockTransform : IUIAutomationTransformPattern
+    {
+        public string? Last;
+        public void Move(double x, double y) => Last = $"Move({x},{y})";
+        public void Resize(double width, double height) => Last = $"Resize({width},{height})";
+        public void Rotate(double degrees) => Last = $"Rotate({degrees})";
+    }
+    private sealed class MockWindow : IUIAutomationWindowPattern
+    {
+        public string? Last;
+        public void Close() => Last = "Close";
+        public void WaitForInputIdle(int milliseconds, out int success) => success = 1;
+        public void SetWindowVisualState(int state) => Last = $"State({state})";
+    }
+    private sealed class MockDock : IUIAutomationDockPattern
+    {
+        public int? Last;
+        public void SetDockPosition(int dockPos) => Last = dockPos;
+    }
+    private sealed class MockMultipleView : IUIAutomationMultipleViewPattern
+    {
+        public int? Last;
+        public void GetViewName(int view, out string? name) => name = null;
+        public void SetCurrentView(int view) => Last = view;
+    }
+    private sealed class MockVirtualizedItem : IUIAutomationVirtualizedItemPattern
+    {
+        public string? Last;
+        public void Realize() => Last = "Realize";
+    }
+    private sealed class MockSynchronizedInput : IUIAutomationSynchronizedInputPattern
+    {
+        public string? Last;
+        public void StartListening(int inputType) => Last = $"Start({inputType})";
+        public void Cancel() => Last = "Cancel";
+    }
+
+    private static void CheckPatternComDispatch(Action<bool, string> check)
+    {
+        void RunAction(string action, string? jsonArg, object mock)
+        {
+            var arg = jsonArg is null ? (JsonElement?)null : WireJson.Parse(jsonArg);
+            var resolved = PatternActions.ResolveOperation(action, arg);
+            resolved.Com(mock);
+        }
+
+        var invoke = new MockInvoke(); RunAction("Invoke.Invoke", null, invoke); check(invoke.Last == "Invoke", "COM Invoke.Invoke");
+        var toggle = new MockToggle(); RunAction("Toggle.Toggle", null, toggle); check(toggle.Last == "Toggle", "COM Toggle.Toggle");
+        var sel = new MockSelectionItem();
+        RunAction("SelectionItem.Select", null, sel); check(sel.Last == "Select", "COM SelectionItem.Select");
+        RunAction("SelectionItem.AddToSelection", null, sel); check(sel.Last == "AddToSelection", "COM SelectionItem.AddToSelection");
+        RunAction("SelectionItem.RemoveFromSelection", null, sel); check(sel.Last == "RemoveFromSelection", "COM SelectionItem.RemoveFromSelection");
+        var ec = new MockExpandCollapse();
+        RunAction("ExpandCollapse.Expand", null, ec); check(ec.Last == "Expand", "COM ExpandCollapse.Expand");
+        RunAction("ExpandCollapse.Collapse", null, ec); check(ec.Last == "Collapse", "COM ExpandCollapse.Collapse");
+        var si = new MockScrollItem(); RunAction("ScrollItem.ScrollIntoView", null, si); check(si.Last == "ScrollIntoView", "COM ScrollItem.ScrollIntoView");
+        var val = new MockValue(); RunAction("Value.SetValue", "\"hello\"", val); check(val.Last == "hello", "COM Value.SetValue");
+        var range = new MockRangeValue(); RunAction("RangeValue.SetValue", "42.5", range); check(range.Last == 42.5, "COM RangeValue.SetValue");
+
+        var scroll = new MockScroll();
+        RunAction("Scroll.Scroll", """{"horizontalAmount":"SmallDecrement","verticalAmount":"LargeIncrement"}""", scroll);
+        check(scroll.Last == $"Scroll({(int)ScrollAmount.SmallDecrement},{(int)ScrollAmount.LargeIncrement})", "COM Scroll.Scroll");
+        RunAction("Scroll.ScrollHorizontal", "\"SmallIncrement\"", scroll);
+        check(scroll.Last == $"Scroll({(int)ScrollAmount.SmallIncrement},{(int)ScrollAmount.NoAmount})", "COM Scroll.ScrollHorizontal routes to Scroll(amount, NoAmount)");
+        RunAction("Scroll.ScrollVertical", "\"LargeDecrement\"", scroll);
+        check(scroll.Last == $"Scroll({(int)ScrollAmount.NoAmount},{(int)ScrollAmount.LargeDecrement})", "COM Scroll.ScrollVertical routes to Scroll(NoAmount, amount)");
+        RunAction("Scroll.SetScrollPercent", """{"horizontalPercent":25,"verticalPercent":-1}""", scroll);
+        check(scroll.Last == "Percent(25,-1)", "COM Scroll.SetScrollPercent");
+
+        var transform = new MockTransform();
+        RunAction("Transform.Move", """{"x":10,"y":20.5}""", transform); check(transform.Last == "Move(10,20.5)", "COM Transform.Move");
+        RunAction("Transform.Resize", """{"width":800,"height":600}""", transform); check(transform.Last == "Resize(800,600)", "COM Transform.Resize");
+        RunAction("Transform.Rotate", "15", transform); check(transform.Last == "Rotate(15)", "COM Transform.Rotate");
+
+        var win = new MockWindow();
+        RunAction("Window.Close", null, win); check(win.Last == "Close", "COM Window.Close");
+        RunAction("Window.SetWindowVisualState", "\"Maximized\"", win); check(win.Last == $"State({(int)WindowVisualState.Maximized})", "COM Window.SetWindowVisualState");
+
+        var dock = new MockDock(); RunAction("Dock.SetDockPosition", "\"Right\"", dock); check(dock.Last == (int)DockPosition.Right, "COM Dock.SetDockPosition");
+        var mv = new MockMultipleView(); RunAction("MultipleView.SetCurrentView", "3", mv); check(mv.Last == 3, "COM MultipleView.SetCurrentView");
+        var vi = new MockVirtualizedItem(); RunAction("VirtualizedItem.Realize", null, vi); check(vi.Last == "Realize", "COM VirtualizedItem.Realize");
+        var sync = new MockSynchronizedInput();
+        RunAction("SynchronizedInput.StartListening", "\"KeyDown\"", sync); check(sync.Last == $"Start({(int)SynchronizedInputType.KeyDown})", "COM SynchronizedInput.StartListening");
+        RunAction("SynchronizedInput.Cancel", null, sync); check(sync.Last == "Cancel", "COM SynchronizedInput.Cancel");
+    }
+
+    private sealed class DisposableOp(string id, List<string> events) : IDisposable
+    {
+        public string Id { get; } = id;
+        public int DisposeCount { get; private set; }
+        public void Dispose()
+        {
+            DisposeCount++;
+            events.Add("dispose:" + Id);
+        }
+    }
+
+    private static async Task CheckOperationPrepareDisposal(Action<bool, string> check)
+    {
+        var pointer = new PointerTarget(1, 10, 10, new PointerGesture.Move());
+        OperationPrepare Answering()
+        {
+            OperationPrepare? op = null;
+            op = new(_ => { op!.Dispatch(); return Task.CompletedTask; });
+            return op;
+        }
+
+        // Normal completion disposes operation once.
+        {
+            var events = new List<string>();
+            var created = new List<DisposableOp>();
+            await OperationPrepare.Execute(null, "1", 5000, () => TimeSpan.Zero, CancellationToken.None,
+                wait => wait(),
+                () => { var op = new DisposableOp($"op{created.Count}", events); created.Add(op); return Task.FromResult(op); },
+                _ => null, _ => { }, op => { events.Add("perform:" + op.Id); return Task.FromResult("ok"); });
+            check(created.Count == 1 && created[0].DisposeCount == 1 && events.SequenceEqual(["perform:op0", "dispose:op0"]),
+                "OperationPrepare disposes operation after normal completion");
+        }
+
+        // Wait + re-resolve disposes first operation before creating second, then disposes second.
+        {
+            var events = new List<string>();
+            var created = new List<DisposableOp>();
+            await OperationPrepare.Execute(Answering(), "2", 5000, () => TimeSpan.Zero, CancellationToken.None,
+                wait => wait(),
+                () => { var op = new DisposableOp($"op{created.Count}", events); created.Add(op); events.Add("resolve:" + op.Id); return Task.FromResult(op); },
+                _ => pointer, _ => events.Add("verify"), op => { events.Add("perform:" + op.Id); return Task.FromResult("ok"); });
+            check(created.Count == 2 && created.All(o => o.DisposeCount == 1)
+                && events.SequenceEqual(["resolve:op0", "verify", "dispose:op0", "resolve:op1", "perform:op1", "dispose:op1"]),
+                "OperationPrepare disposes first operation before re-resolving and disposes second after perform");
+        }
+
+        // Failure in verify disposes first operation.
+        {
+            var events = new List<string>();
+            var created = new List<DisposableOp>();
+            try
+            {
+                await OperationPrepare.Execute(Answering(), "3", 5000, () => TimeSpan.Zero, CancellationToken.None,
+                    wait => wait(),
+                    () => { var op = new DisposableOp($"op{created.Count}", events); created.Add(op); return Task.FromResult(op); },
+                    _ => pointer, _ => throw new NativeFailure("WINDOW_CHANGED", "moved"), op => Task.FromResult("bad"));
+            }
+            catch (NativeFailure) { }
+            check(created.Count == 1 && created[0].DisposeCount == 1, "OperationPrepare disposes operation when verify fails");
+        }
+
+        // Failure in second resolve does not double-dispose first operation.
+        {
+            var events = new List<string>();
+            var created = new List<DisposableOp>();
+            try
+            {
+                await OperationPrepare.Execute(Answering(), "4", 5000, () => TimeSpan.Zero, CancellationToken.None,
+                    wait => wait(),
+                    () =>
+                    {
+                        if (created.Count == 1) throw new NativeFailure("STALE_SNAPSHOT", "gone");
+                        var op = new DisposableOp($"op{created.Count}", events); created.Add(op); return Task.FromResult(op);
+                    },
+                    _ => pointer, _ => { }, op => Task.FromResult("bad"));
+            }
+            catch (NativeFailure) { }
+            check(created.Count == 1 && created[0].DisposeCount == 1, "OperationPrepare disposes first operation once when second resolve throws");
+        }
+
+        // Cancellation during wait and exception in perform both dispose created operations.
+        {
+            var events = new List<string>();
+            var created = new List<DisposableOp>();
+            try
+            {
+                await OperationPrepare.Execute(Answering(), "5", 5000, () => TimeSpan.Zero, CancellationToken.None,
+                    _ => throw new OperationCanceledException(),
+                    () => { var op = new DisposableOp($"op{created.Count}", events); created.Add(op); return Task.FromResult(op); },
+                    _ => pointer, _ => { }, op => Task.FromResult("bad"));
+            }
+            catch (OperationCanceledException) { }
+            check(created.Count == 1 && created[0].DisposeCount == 1, "OperationPrepare disposes operation when wait is cancelled");
+
+            events.Clear(); created.Clear();
+            try
+            {
+                await OperationPrepare.Execute<DisposableOp, string>(null, "6", 5000, () => TimeSpan.Zero, CancellationToken.None,
+                    wait => wait(),
+                    () => { var op = new DisposableOp($"op{created.Count}", events); created.Add(op); return Task.FromResult(op); },
+                    _ => null, _ => { }, _ => throw new InvalidOperationException("boom"));
+            }
+            catch (InvalidOperationException) { }
+            check(created.Count == 1 && created[0].DisposeCount == 1, "OperationPrepare disposes operation when perform throws");
+        }
+    }
+}

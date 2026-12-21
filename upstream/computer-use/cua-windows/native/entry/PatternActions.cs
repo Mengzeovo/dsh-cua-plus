@@ -8,8 +8,18 @@ namespace DeepSeek.Cua.Windows;
 
 // Argument builders are used only while assembling the registered actions.
 internal sealed record Argument<TValue>(Func<JsonElement?, TValue> Parse, JsonSchemaBuilder Schema);
-internal sealed record PatternAction(string Name, Func<JsonElement?, Action<BasePattern>> Bind, JsonSchema ParameterSchema);
-internal sealed record PatternOperations(AutomationPattern Pattern, AutomationProperty Available, PatternAction[] Actions)
+internal sealed record PatternAction(
+    string Name,
+    Func<JsonElement?, Action<BasePattern>> Bind,
+    Func<JsonElement?, Action<object>> BindCom,
+    JsonSchema ParameterSchema);
+internal sealed record PatternOperations(
+    AutomationPattern Pattern,
+    AutomationProperty Available,
+    int PatternId,
+    int AvailablePropertyId,
+    Guid ComInterfaceId,
+    PatternAction[] Actions)
 {
     internal string Name => Pattern.ProgrammaticName[..^"PatternIdentifiers.Pattern".Length];
 }
@@ -56,85 +66,128 @@ internal static class PatternActions
         NumberValue("Scroll percentage from 0 to 100, or -1 (NoScroll) to leave the axis unchanged."));
 
     internal static readonly PatternOperations[] Patterns = [
-        new(InvokePattern.Pattern, AutomationElement.IsInvokePatternAvailableProperty, [
-            NoArgument<InvokePattern>(nameof(InvokePattern.Invoke), pattern => pattern.Invoke()),
+        new(InvokePattern.Pattern, AutomationElement.IsInvokePatternAvailableProperty,
+            UiaIds.InvokePattern, UiaIds.IsInvokePatternAvailable, typeof(IUIAutomationInvokePattern).GUID, [
+            NoArgument<InvokePattern, IUIAutomationInvokePattern>(nameof(InvokePattern.Invoke),
+                pattern => pattern.Invoke(), pattern => pattern.Invoke()),
         ]),
-        new(TogglePattern.Pattern, AutomationElement.IsTogglePatternAvailableProperty, [
-            NoArgument<TogglePattern>(nameof(TogglePattern.Toggle), pattern => pattern.Toggle()),
+        new(TogglePattern.Pattern, AutomationElement.IsTogglePatternAvailableProperty,
+            UiaIds.TogglePattern, UiaIds.IsTogglePatternAvailable, typeof(IUIAutomationTogglePattern).GUID, [
+            NoArgument<TogglePattern, IUIAutomationTogglePattern>(nameof(TogglePattern.Toggle),
+                pattern => pattern.Toggle(), pattern => pattern.Toggle()),
         ]),
-        new(SelectionItemPattern.Pattern, AutomationElement.IsSelectionItemPatternAvailableProperty, [
-            NoArgument<SelectionItemPattern>(nameof(SelectionItemPattern.Select), pattern => pattern.Select()),
-            NoArgument<SelectionItemPattern>(nameof(SelectionItemPattern.AddToSelection), pattern => pattern.AddToSelection()),
-            NoArgument<SelectionItemPattern>(nameof(SelectionItemPattern.RemoveFromSelection), pattern => pattern.RemoveFromSelection()),
+        new(SelectionItemPattern.Pattern, AutomationElement.IsSelectionItemPatternAvailableProperty,
+            UiaIds.SelectionItemPattern, UiaIds.IsSelectionItemPatternAvailable, typeof(IUIAutomationSelectionItemPattern).GUID, [
+            NoArgument<SelectionItemPattern, IUIAutomationSelectionItemPattern>(nameof(SelectionItemPattern.Select),
+                pattern => pattern.Select(), pattern => pattern.Select()),
+            NoArgument<SelectionItemPattern, IUIAutomationSelectionItemPattern>(nameof(SelectionItemPattern.AddToSelection),
+                pattern => pattern.AddToSelection(), pattern => pattern.AddToSelection()),
+            NoArgument<SelectionItemPattern, IUIAutomationSelectionItemPattern>(nameof(SelectionItemPattern.RemoveFromSelection),
+                pattern => pattern.RemoveFromSelection(), pattern => pattern.RemoveFromSelection()),
         ]),
-        new(ExpandCollapsePattern.Pattern, AutomationElement.IsExpandCollapsePatternAvailableProperty, [
-            NoArgument<ExpandCollapsePattern>(nameof(ExpandCollapsePattern.Expand), pattern => pattern.Expand()),
-            NoArgument<ExpandCollapsePattern>(nameof(ExpandCollapsePattern.Collapse), pattern => pattern.Collapse()),
+        new(ExpandCollapsePattern.Pattern, AutomationElement.IsExpandCollapsePatternAvailableProperty,
+            UiaIds.ExpandCollapsePattern, UiaIds.IsExpandCollapsePatternAvailable, typeof(IUIAutomationExpandCollapsePattern).GUID, [
+            NoArgument<ExpandCollapsePattern, IUIAutomationExpandCollapsePattern>(nameof(ExpandCollapsePattern.Expand),
+                pattern => pattern.Expand(), pattern => pattern.Expand()),
+            NoArgument<ExpandCollapsePattern, IUIAutomationExpandCollapsePattern>(nameof(ExpandCollapsePattern.Collapse),
+                pattern => pattern.Collapse(), pattern => pattern.Collapse()),
         ]),
-        new(ScrollItemPattern.Pattern, AutomationElement.IsScrollItemPatternAvailableProperty, [
-            NoArgument<ScrollItemPattern>(nameof(ScrollItemPattern.ScrollIntoView), pattern => pattern.ScrollIntoView()),
+        new(ScrollItemPattern.Pattern, AutomationElement.IsScrollItemPatternAvailableProperty,
+            UiaIds.ScrollItemPattern, UiaIds.IsScrollItemPatternAvailable, typeof(IUIAutomationScrollItemPattern).GUID, [
+            NoArgument<ScrollItemPattern, IUIAutomationScrollItemPattern>(nameof(ScrollItemPattern.ScrollIntoView),
+                pattern => pattern.ScrollIntoView(), pattern => pattern.ScrollIntoView()),
         ]),
-        new(ValuePattern.Pattern, AutomationElement.IsValuePatternAvailableProperty, [
-            WithArgument<ValuePattern, string>(nameof(ValuePattern.SetValue),
-                Text("Text to set as the element value."), (pattern, value) => pattern.SetValue(value)),
-        ]),
-        new(RangeValuePattern.Pattern, AutomationElement.IsRangeValuePatternAvailableProperty, [
-            WithArgument<RangeValuePattern, double>(nameof(RangeValuePattern.SetValue),
-                FiniteNumber("Value within the element's current Minimum and Maximum; must be finite."),
+        new(ValuePattern.Pattern, AutomationElement.IsValuePatternAvailableProperty,
+            UiaIds.ValuePattern, UiaIds.IsValuePatternAvailable, typeof(IUIAutomationValuePattern).GUID, [
+            WithArgument<ValuePattern, IUIAutomationValuePattern, string>(nameof(ValuePattern.SetValue),
+                Text("Text to set as the element value."),
+                (pattern, value) => pattern.SetValue(value),
                 (pattern, value) => pattern.SetValue(value)),
         ]),
-        new(ScrollPattern.Pattern, AutomationElement.IsScrollPatternAvailableProperty, [
-            WithArgument<ScrollPattern, (ScrollAmount X, ScrollAmount Y)>(nameof(ScrollPattern.Scroll),
+        new(RangeValuePattern.Pattern, AutomationElement.IsRangeValuePatternAvailableProperty,
+            UiaIds.RangeValuePattern, UiaIds.IsRangeValuePatternAvailable, typeof(IUIAutomationRangeValuePattern).GUID, [
+            WithArgument<RangeValuePattern, IUIAutomationRangeValuePattern, double>(nameof(RangeValuePattern.SetValue),
+                FiniteNumber("Value within the element's current Minimum and Maximum; must be finite."),
+                (pattern, value) => pattern.SetValue(value),
+                (pattern, value) => pattern.SetValue(value)),
+        ]),
+        new(ScrollPattern.Pattern, AutomationElement.IsScrollPatternAvailableProperty,
+            UiaIds.ScrollPattern, UiaIds.IsScrollPatternAvailable, typeof(IUIAutomationScrollPattern).GUID, [
+            WithArgument<ScrollPattern, IUIAutomationScrollPattern, (ScrollAmount X, ScrollAmount Y)>(nameof(ScrollPattern.Scroll),
                 Pair("horizontalAmount", "verticalAmount", EnumValue<ScrollAmount>()),
-                (pattern, amount) => pattern.Scroll(amount.X, amount.Y)),
-            WithArgument<ScrollPattern, ScrollAmount>(nameof(ScrollPattern.ScrollHorizontal), EnumValue<ScrollAmount>(),
-                (pattern, amount) => pattern.ScrollHorizontal(amount)),
-            WithArgument<ScrollPattern, ScrollAmount>(nameof(ScrollPattern.ScrollVertical), EnumValue<ScrollAmount>(),
-                (pattern, amount) => pattern.ScrollVertical(amount)),
-            WithArgument<ScrollPattern, (double X, double Y)>(nameof(ScrollPattern.SetScrollPercent),
+                (pattern, amount) => pattern.Scroll(amount.X, amount.Y),
+                (pattern, amount) => pattern.Scroll((int)amount.X, (int)amount.Y)),
+            WithArgument<ScrollPattern, IUIAutomationScrollPattern, ScrollAmount>(nameof(ScrollPattern.ScrollHorizontal), EnumValue<ScrollAmount>(),
+                (pattern, amount) => pattern.ScrollHorizontal(amount),
+                (pattern, amount) => pattern.Scroll((int)amount, (int)ScrollAmount.NoAmount)),
+            WithArgument<ScrollPattern, IUIAutomationScrollPattern, ScrollAmount>(nameof(ScrollPattern.ScrollVertical), EnumValue<ScrollAmount>(),
+                (pattern, amount) => pattern.ScrollVertical(amount),
+                (pattern, amount) => pattern.Scroll((int)ScrollAmount.NoAmount, (int)amount)),
+            WithArgument<ScrollPattern, IUIAutomationScrollPattern, (double X, double Y)>(nameof(ScrollPattern.SetScrollPercent),
                 Pair("horizontalPercent", "verticalPercent", Percent()),
+                (pattern, percent) => pattern.SetScrollPercent(percent.X, percent.Y),
                 (pattern, percent) => pattern.SetScrollPercent(percent.X, percent.Y)),
         ]),
-        new(TransformPattern.Pattern, AutomationElement.IsTransformPatternAvailableProperty, [
-            WithArgument<TransformPattern, (double X, double Y)>(nameof(TransformPattern.Move),
+        new(TransformPattern.Pattern, AutomationElement.IsTransformPatternAvailableProperty,
+            UiaIds.TransformPattern, UiaIds.IsTransformPatternAvailable, typeof(IUIAutomationTransformPattern).GUID, [
+            WithArgument<TransformPattern, IUIAutomationTransformPattern, (double X, double Y)>(nameof(TransformPattern.Move),
                 Pair("x", "y", FiniteNumber("Screen coordinate in pixels; must be finite.")),
+                (pattern, point) => pattern.Move(point.X, point.Y),
                 (pattern, point) => pattern.Move(point.X, point.Y)),
-            WithArgument<TransformPattern, (double Width, double Height)>(nameof(TransformPattern.Resize),
+            WithArgument<TransformPattern, IUIAutomationTransformPattern, (double Width, double Height)>(nameof(TransformPattern.Resize),
                 Pair("width", "height", PositiveNumber("Pixel dimension; must be positive.")),
+                (pattern, size) => pattern.Resize(size.Width, size.Height),
                 (pattern, size) => pattern.Resize(size.Width, size.Height)),
-            WithArgument<TransformPattern, double>(nameof(TransformPattern.Rotate),
+            WithArgument<TransformPattern, IUIAutomationTransformPattern, double>(nameof(TransformPattern.Rotate),
                 FiniteNumber("Degrees; positive rotates clockwise and negative counterclockwise; must be finite."),
+                (pattern, degrees) => pattern.Rotate(degrees),
                 (pattern, degrees) => pattern.Rotate(degrees)),
         ]),
-        new(WindowPattern.Pattern, AutomationElement.IsWindowPatternAvailableProperty, [
-            NoArgument<WindowPattern>(nameof(WindowPattern.Close), pattern => pattern.Close()),
-            WithArgument<WindowPattern, WindowVisualState>(nameof(WindowPattern.SetWindowVisualState), EnumValue<WindowVisualState>(),
-                (pattern, state) => pattern.SetWindowVisualState(state)),
+        new(WindowPattern.Pattern, AutomationElement.IsWindowPatternAvailableProperty,
+            UiaIds.WindowPattern, UiaIds.IsWindowPatternAvailable, typeof(IUIAutomationWindowPattern).GUID, [
+            NoArgument<WindowPattern, IUIAutomationWindowPattern>(nameof(WindowPattern.Close),
+                pattern => pattern.Close(), pattern => pattern.Close()),
+            WithArgument<WindowPattern, IUIAutomationWindowPattern, WindowVisualState>(nameof(WindowPattern.SetWindowVisualState), EnumValue<WindowVisualState>(),
+                (pattern, state) => pattern.SetWindowVisualState(state),
+                (pattern, state) => pattern.SetWindowVisualState((int)state)),
         ]),
-        new(DockPattern.Pattern, AutomationElement.IsDockPatternAvailableProperty, [
-            WithArgument<DockPattern, DockPosition>(nameof(DockPattern.SetDockPosition), EnumValue<DockPosition>(),
-                (pattern, position) => pattern.SetDockPosition(position)),
+        new(DockPattern.Pattern, AutomationElement.IsDockPatternAvailableProperty,
+            UiaIds.DockPattern, UiaIds.IsDockPatternAvailable, typeof(IUIAutomationDockPattern).GUID, [
+            WithArgument<DockPattern, IUIAutomationDockPattern, DockPosition>(nameof(DockPattern.SetDockPosition), EnumValue<DockPosition>(),
+                (pattern, position) => pattern.SetDockPosition(position),
+                (pattern, position) => pattern.SetDockPosition((int)position)),
         ]),
-        new(MultipleViewPattern.Pattern, AutomationElement.IsMultipleViewPatternAvailableProperty, [
-            WithArgument<MultipleViewPattern, int>(nameof(MultipleViewPattern.SetCurrentView),
-                Int32("A 32-bit integer element view ID."), (pattern, view) => pattern.SetCurrentView(view)),
+        new(MultipleViewPattern.Pattern, AutomationElement.IsMultipleViewPatternAvailableProperty,
+            UiaIds.MultipleViewPattern, UiaIds.IsMultipleViewPatternAvailable, typeof(IUIAutomationMultipleViewPattern).GUID, [
+            WithArgument<MultipleViewPattern, IUIAutomationMultipleViewPattern, int>(nameof(MultipleViewPattern.SetCurrentView),
+                Int32("A 32-bit integer element view ID."),
+                (pattern, view) => pattern.SetCurrentView(view),
+                (pattern, view) => pattern.SetCurrentView(view)),
         ]),
-        new(VirtualizedItemPattern.Pattern, AutomationElement.IsVirtualizedItemPatternAvailableProperty, [
-            NoArgument<VirtualizedItemPattern>(nameof(VirtualizedItemPattern.Realize), pattern => pattern.Realize()),
+        new(VirtualizedItemPattern.Pattern, AutomationElement.IsVirtualizedItemPatternAvailableProperty,
+            UiaIds.VirtualizedItemPattern, UiaIds.IsVirtualizedItemPatternAvailable, typeof(IUIAutomationVirtualizedItemPattern).GUID, [
+            NoArgument<VirtualizedItemPattern, IUIAutomationVirtualizedItemPattern>(nameof(VirtualizedItemPattern.Realize),
+                pattern => pattern.Realize(), pattern => pattern.Realize()),
         ]),
-        new(SynchronizedInputPattern.Pattern, AutomationElement.IsSynchronizedInputPatternAvailableProperty, [
-            WithArgument<SynchronizedInputPattern, SynchronizedInputType>(nameof(SynchronizedInputPattern.StartListening), EnumValue<SynchronizedInputType>(),
-                (pattern, inputType) => pattern.StartListening(inputType)),
-            NoArgument<SynchronizedInputPattern>(nameof(SynchronizedInputPattern.Cancel), pattern => pattern.Cancel()),
+        new(SynchronizedInputPattern.Pattern, AutomationElement.IsSynchronizedInputPatternAvailableProperty,
+            UiaIds.SynchronizedInputPattern, UiaIds.IsSynchronizedInputPatternAvailable, typeof(IUIAutomationSynchronizedInputPattern).GUID, [
+            WithArgument<SynchronizedInputPattern, IUIAutomationSynchronizedInputPattern, SynchronizedInputType>(nameof(SynchronizedInputPattern.StartListening), EnumValue<SynchronizedInputType>(),
+                (pattern, inputType) => pattern.StartListening(inputType),
+                (pattern, inputType) => pattern.StartListening((int)inputType)),
+            NoArgument<SynchronizedInputPattern, IUIAutomationSynchronizedInputPattern>(nameof(SynchronizedInputPattern.Cancel),
+                pattern => pattern.Cancel(), pattern => pattern.Cancel()),
         ]),
-        new(SelectionPattern.Pattern, AutomationElement.IsSelectionPatternAvailableProperty, []),
-        new(GridPattern.Pattern, AutomationElement.IsGridPatternAvailableProperty, []),
-        new(GridItemPattern.Pattern, AutomationElement.IsGridItemPatternAvailableProperty, []),
-        new(TablePattern.Pattern, AutomationElement.IsTablePatternAvailableProperty, []),
-        new(TableItemPattern.Pattern, AutomationElement.IsTableItemPatternAvailableProperty, []),
-        new(TextPattern.Pattern, AutomationElement.IsTextPatternAvailableProperty, []),
-        new(ItemContainerPattern.Pattern, AutomationElement.IsItemContainerPatternAvailableProperty, []),
+        new(SelectionPattern.Pattern, AutomationElement.IsSelectionPatternAvailableProperty, UiaIds.SelectionPattern, UiaIds.IsSelectionPatternAvailable, Guid.Empty, []),
+        new(GridPattern.Pattern, AutomationElement.IsGridPatternAvailableProperty, UiaIds.GridPattern, UiaIds.IsGridPatternAvailable, Guid.Empty, []),
+        new(GridItemPattern.Pattern, AutomationElement.IsGridItemPatternAvailableProperty, UiaIds.GridItemPattern, UiaIds.IsGridItemPatternAvailable, Guid.Empty, []),
+        new(TablePattern.Pattern, AutomationElement.IsTablePatternAvailableProperty, UiaIds.TablePattern, UiaIds.IsTablePatternAvailable, Guid.Empty, []),
+        new(TableItemPattern.Pattern, AutomationElement.IsTableItemPatternAvailableProperty, UiaIds.TableItemPattern, UiaIds.IsTableItemPatternAvailable, Guid.Empty, []),
+        new(TextPattern.Pattern, AutomationElement.IsTextPatternAvailableProperty, UiaIds.TextPattern, UiaIds.IsTextPatternAvailable, typeof(IUIAutomationTextPattern).GUID, []),
+        new(ItemContainerPattern.Pattern, AutomationElement.IsItemContainerPatternAvailableProperty, UiaIds.ItemContainerPattern, UiaIds.IsItemContainerPatternAvailable, Guid.Empty, []),
     ];
+
+    internal static readonly int[] ActionableAvailabilityPropertyIds =
+        Patterns.Select(pattern => pattern.Actions.Length > 0 ? pattern.AvailablePropertyId : 0).ToArray();
 
     internal static string[] Names(Func<PatternOperations, bool> supported) => Patterns
         .Where(supported).SelectMany(pattern => pattern.Actions.Select(action => action.Name)).ToArray();
@@ -147,6 +200,12 @@ internal static class PatternActions
     {
         var (pattern, action) = Find(name);
         return (pattern.Pattern, action.Bind(argument));
+    }
+
+    internal static (PatternOperations Pattern, Action<BasePattern> Legacy, Action<object> Com) ResolveOperation(string name, JsonElement? argument)
+    {
+        var (pattern, action) = Find(name);
+        return (pattern, action.Bind(argument), action.BindCom(argument));
     }
 
     private static (PatternOperations Pattern, PatternAction Action) Find(string name)
@@ -165,23 +224,34 @@ internal static class PatternActions
         .AdditionalProperties(false)
         .Build();
 
-    private static PatternAction NoArgument<T>(string method, Action<T> invoke) where T : BasePattern =>
+    private static PatternAction NoArgument<T, TCom>(string method, Action<T> invoke, Action<TCom> invokeCom)
+        where T : BasePattern where TCom : class =>
         new(Name<T>(method), value =>
         {
             if (value is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) })
                 throw Invalid("omit argument or pass null for this no-argument action");
             return pattern => invoke((T)pattern);
+        }, value =>
+        {
+            if (value is { ValueKind: not (JsonValueKind.Null or JsonValueKind.Undefined) })
+                throw Invalid("omit argument or pass null for this no-argument action");
+            return pattern => invokeCom((TCom)pattern);
         }, Parameters(null));
 
     // Single parameters are direct JSON values; multiple parameters use their native parameter names.
-    private static PatternAction WithArgument<T, TValue>(string method, Argument<TValue> argument, Action<T, TValue> invoke)
-        where T : BasePattern
+    private static PatternAction WithArgument<T, TCom, TValue>(string method, Argument<TValue> argument,
+        Action<T, TValue> invoke, Action<TCom, TValue> invokeCom)
+        where T : BasePattern where TCom : class
     {
         var parse = argument.Parse;
         return new(Name<T>(method), value =>
         {
             var parsed = parse(value);
             return pattern => invoke((T)pattern, parsed);
+        }, value =>
+        {
+            var parsed = parse(value);
+            return pattern => invokeCom((TCom)pattern, parsed);
         }, Parameters(argument.Schema));
     }
 

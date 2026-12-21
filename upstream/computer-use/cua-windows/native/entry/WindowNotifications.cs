@@ -14,7 +14,7 @@ internal sealed class WindowNotifications(int maxDiffNotifications)
     internal string? LastSnapshot { get; set; }
 
     // Only the MTA dispatcher changes registrations. A late callback owns only its original buffer.
-    internal NotificationBatch? Begin(AutomationElement root, ObservationScope next, string? previousSnapshot,
+    internal NotificationBatch? Begin(Func<AutomationElement> getRoot, ObservationScope next, string? previousSnapshot,
         AutomationProperty[] properties)
     {
         var comparable = scope == next && LastSnapshot != null && LastSnapshot == previousSnapshot;
@@ -22,6 +22,7 @@ internal sealed class WindowNotifications(int maxDiffNotifications)
         if (scope != next)
         {
             Stop();
+            var root = getRoot();
             var pending = new NotificationBuffer(maxDiffNotifications);
             using var cache = new CacheRequest { TreeScope = TreeScope.Element, AutomationElementMode = AutomationElementMode.None }.Activate();
             StructureChangedEventHandler structure = (sender, e) =>

@@ -33,11 +33,34 @@ internal sealed class AppState(string handle, string appId, string name, Applica
     internal bool Owns(ResolvedWindow window) => string.Equals(window.AppId, AppId, StringComparison.Ordinal)
         || launchedProcesses.Any(process => process.Matches(window.AppId, window.ProcessId));
 
+    internal void SetSnapshot(nint handle, Snapshot snapshot)
+    {
+        Snapshots.TryGetValue(handle, out var previous);
+        Snapshots[handle] = snapshot;
+        if (previous is not null && !ReferenceEquals(previous, snapshot))
+            previous.Resources.Release();
+    }
+
+    internal void RemoveSnapshot(nint handle)
+    {
+        if (Snapshots.Remove(handle, out var previous))
+            previous.Resources.Release();
+    }
+
+    internal void ClearSnapshots()
+    {
+        if (Snapshots.Count == 0) return;
+        var existing = Snapshots.Values.ToArray();
+        Snapshots.Clear();
+        foreach (var snapshot in existing)
+            snapshot.Resources.Release();
+    }
+
     public void Dispose()
     {
         foreach (var process in launchedProcesses) process.Dispose();
         launchedProcesses.Clear();
-        Snapshots.Clear();
+        ClearSnapshots();
         Windows.Clear();
     }
 }

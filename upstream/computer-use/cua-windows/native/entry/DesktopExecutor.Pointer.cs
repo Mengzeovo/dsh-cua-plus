@@ -17,25 +17,28 @@ internal sealed partial class DesktopExecutor
         }
         return await context.Mta.Invoke(() =>
         {
-            var element = Accessibility.Element(app, window, String(parameters, "snapshotId"), elementId.GetString()!, context);
-            PointerBoundsSample<WindowGeometry> ReadSample()
+            var (element, pin) = Accessibility.PinElement(app, window, String(parameters, "snapshotId"), elementId.GetString()!, context);
+            using (pin)
             {
-                var bounds = ElementBounds.FromRect(context.Ax(() => element.Element.Current.BoundingRectangle));
-                var geometry = element.Window.RequireObservation(app, context);
-                return new(bounds, geometry.Pixels, geometry);
+                PointerBoundsSample<WindowGeometry> ReadSample()
+                {
+                    var bounds = element.Element.GetCurrentBoundingRectangle(context);
+                    var geometry = element.Window.RequireObservation(app, context);
+                    return new(bounds, geometry.Pixels, geometry);
+                }
+                var first = ReadSample();
+                var settled = ScrollSettling.WaitForStablePointerBounds(
+                    first,
+                    element.Window.WasScrolledWithin(),
+                    ReadSample,
+                    () => Environment.TickCount64,
+                    delay => ScrollSettling.Wait(context.Cancellation, delay),
+                    context.Check);
+                if (settled.Bounds is not { } finalBounds)
+                    throw new NativeFailure("UNSUPPORTED", "The element has no pointer bounds");
+                return (element.Window, settled.Geometry, finalBounds.CenterX - settled.Geometry.Pixels.Left,
+                    finalBounds.CenterY - settled.Geometry.Pixels.Top);
             }
-            var first = ReadSample();
-            var settled = ScrollSettling.WaitForStablePointerBounds(
-                first,
-                element.Window.WasScrolledWithin(),
-                ReadSample,
-                () => Environment.TickCount64,
-                delay => ScrollSettling.Wait(context.Cancellation, delay),
-                context.Check);
-            if (settled.Bounds is not { } finalBounds)
-                throw new NativeFailure("UNSUPPORTED", "The element has no pointer bounds");
-            return (element.Window, settled.Geometry, finalBounds.CenterX - settled.Geometry.Pixels.Left,
-                finalBounds.CenterY - settled.Geometry.Pixels.Top);
         }, context.Cancellation);
     }
 
