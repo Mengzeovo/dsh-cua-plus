@@ -1,5 +1,6 @@
 // Guest-only observation stage. NOT a command, deployment tool or full acceptance verdict.
 import assert from 'node:assert/strict'
+import { setTimeout as delay } from 'node:timers/promises'
 import { checkGuest, checkObservation, checkInterval, checkSource } from './guard.mjs'
 
 // target is supplied by a future, separately approved package adapter, never by CLI arguments.
@@ -28,6 +29,10 @@ export async function observe({ cua, id, receipt, recheck, target }) {
     form.windows = first(await call('inspect(JSON.stringify(await fx.app.getWindows()))', 'List control windows'))
     form.selected = window.windowId
     form.tree = (await call('inspect(await fx.win.getAccessibilityTree())', 'Read the control form')).text
+    // Windows UIA/TSF emits a one-time synthetic WM_KEYUP (VK=0xB9) on the first WinForms tree read
+    // in a fresh helper process (observed identically on built-in 0.3.0-rc.4). Wait >2000 ms for the
+    // desktop idle clock to settle without weakening checkDesktop or retrying.
+    await delay(2500)
 
     // Only the exact, already running per-run package. Never try another selector.
     p.appId = first(await call([
