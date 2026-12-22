@@ -28,7 +28,7 @@ function assertAction(result) {
 
 export async function run({ cua, id, receipt, recheck }) {
   assert.equal(receipt.machine, 'DSH-CUA-WIN11')
-  assert.equal(receipt.feature, 'plus-dpi')
+  assert.ok(['plus-dpi', 'v022-dpi'].includes(receipt.feature))
   assert.equal(receipt.id, id)
   // The shared guest verified scratch against LOCALAPPDATA before isolating the offline link environment.
   assert.equal(root, join(receipt.scratch, 'bench'))

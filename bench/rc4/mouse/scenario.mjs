@@ -10,10 +10,10 @@ export async function run({ cua, receipt, recheck, withPeer }) {
   assert.equal(process.env.COMPUTERNAME, 'DSH-CUA-WIN11')
   mkdirSync(join(root, 'fixtures/win'), { recursive: true })
   copyFileSync(join(import.meta.dirname, 'Fixture.cs'), join(root, 'fixtures/win/Fixture.cs'), constants.COPYFILE_EXCL)
-  const matrix = ['partial-fixed', 'partial-candidate', 'partial-normal'].includes(receipt.feature)
+  const matrix = ['partial-fixed', 'partial-candidate', 'partial-normal', 'v022-dispatch-probe', 'v022-normal'].includes(receipt.feature)
   const partial = receipt.feature === 'partial-key'
   const dispatch = partial || ['dispatch-fixed', 'dispatch-candidate', 'dispatch-business', 'partial-single'].includes(receipt.feature)
-  const mixed = ['mouse-mixed', 'dispatch-mixed', 'partial-mixed'].includes(receipt.feature)
+  const mixed = ['mouse-mixed', 'dispatch-mixed', 'partial-mixed', 'v022-mixed'].includes(receipt.feature)
   const fixture = await startNativeFixture({ mode: matrix ? 'gesture' : dispatch ? 'dispatch' : mixed ? 'mixed' : 'mouse' })
   const { pid, title, events } = fixture
   const p = receipt.mouse = { pid, title, events, steps: [] }

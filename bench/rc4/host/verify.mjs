@@ -2,11 +2,11 @@
 // Dedicated lab only. No runtime installation, profile edits, share changes, or desktop fallback.
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
 import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
-import { requireKeyboardCandidate, scenario } from './scenarios.mjs'
+import { requireKeyboardCandidate, requireV022Candidate, scenario } from './scenarios.mjs'
 
 assert.equal(process.platform, 'win32')
 const feature = process.argv[2]
@@ -14,12 +14,13 @@ assert.equal(process.argv.length, 3, 'expected one lab scenario')
 const mode = scenario(feature)
 const { keyboard, partition } = mode
 const plus = mode.plus ? await import('./plus.mjs') : null
-const dpi = feature === 'plus-dpi'
+const dpi = Boolean(mode.dpi || feature === 'plus-dpi')
+const uwp = Boolean(mode.uwp)
 const adapter = mode.probe ? await import('../dispatch/probe.mjs') : null
 const probe = mode.matrix ? adapter?.matrix : adapter
 const checks = mode.matrix ? await import('../dispatch/matrix.mjs')
   : mode.partial ? await import('../dispatch/partial.mjs')
-  : mode.probe || mode.business ? await import('../dispatch/scene.mjs') : mode.mouse ? await import('../mouse/guard.mjs') : mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : dpi ? await import('../dpi/guard.mjs') : null
+  : mode.probe || mode.business ? await import('../dispatch/scene.mjs') : mode.mouse ? await import('../mouse/guard.mjs') : mode.recipient ? await import('../keyboard/recipient-guard.mjs') : keyboard ? await import('../keyboard/guard.mjs') : dpi ? await import('../dpi/guard.mjs') : uwp ? await import('../uwp/guard.mjs') : null
 const mixed = mode.mixed ? await import('../mouse/mixed.mjs') : null
 const imageNames = mode.matrix ? checks.framesFor(feature)
   : mode.business ? ['before', 'after'] : mode.mouse || mode.recipient ? checks.imageNames : ['text1', 'text2', 'explicit', 'after']
@@ -36,6 +37,8 @@ const id = 'rc4-' + randomUUID().slice(0, 13)
 const evidence = join(main, '.scratch/rc4-sync/evidence', partition, id)
 const buildDir = join(repo, 'bench/tmp', id)
 let ownsBuild = false
+let uwpFixtureDir = null
+let uwpProbeDir = null
 const temp = join(evidence, 'transfer')
 const archive = join(temp, 'bundle.tar')
 const report = { id, feature, started: new Date().toISOString(), ok: false, repo, main, share }
@@ -48,7 +51,13 @@ console.log('Evidence:', evidence)
 function pack() {
   assert.equal(git('status', '--porcelain'), '', 'run from a clean worktree')
   report.revision = git('rev-parse', 'HEAD')
-  if (mode.backendRevision === 'clean-head' || mode.probe) {
+  if (mode.v022) {
+    report.integration = git('rev-parse', 'refs/heads/integration/rc4-sync')
+    git('merge-base', '--is-ancestor', report.integration, report.revision)
+    git('merge-base', '--is-ancestor', plus.backendRevision, report.integration)
+    report.branch = git('branch', '--show-current')
+    requireV022Candidate(report.branch)
+  } else if (mode.backendRevision === 'clean-head' || mode.probe) {
     report.integration = git('rev-parse', 'refs/heads/integration/rc4-sync')
     git('merge-base', '--is-ancestor', report.integration, report.revision)
     git('merge-base', '--is-ancestor', plus.backendRevision, report.integration)
@@ -83,7 +92,8 @@ function pack() {
   const testFiles = mode.recipient ? ['RecipientFixture.cs', 'recipient.mjs', 'recipient-guard.mjs', 'guard.mjs']
     : ['Fixture.cs', 'scenario.mjs', 'guard.mjs']
   if (pairs) testFiles.push('pairs.mjs')
-  const scene = mode.mouse ? ['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/mouse/' + n)
+  const scene = uwp ? ['bench/fixtures/win/Fixture.cs', 'bench/rc4/uwp/scene.mjs', 'bench/rc4/uwp/guard.mjs', 'bench/rc4/uwp/adapter.mjs']
+    : mode.mouse ? ['Fixture.cs', 'scenario.mjs', 'guard.mjs'].map(n => 'bench/rc4/mouse/' + n)
     : keyboard ? testFiles.map(n => 'bench/rc4/keyboard/' + n)
     : dpi ? ['Fixture.cs', 'scenario.mjs', 'guard.mjs', 'png.mjs'].map(n => 'bench/rc4/dpi/' + n)
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
@@ -108,6 +118,42 @@ function pack() {
       probe, source: mode.backendRevision, log: join(evidence, 'build.log') })
     manifest.build = report.build
     extra.push(...plus.payload.map(n => 'plus/' + n))
+  }
+  if (uwp) {
+    const uwpNativeRoot = join(repo, 'bench/rc4/uwp/.native')
+    const beforeDirs = existsSync(uwpNativeRoot) ? new Set(readdirSync(uwpNativeRoot)) : new Set()
+    uwpFixtureDir = join(uwpNativeRoot, id)
+    run('pwsh.exe', ['-NoProfile', '-File', 'bench/rc4/uwp/build-fixture.ps1', '-RunId', id], { cwd: repo, timeout: 180000 })
+    const afterFixtureDirs = new Set(readdirSync(uwpNativeRoot))
+    run('pwsh.exe', ['-NoProfile', '-File', 'bench/rc4/uwp/build-probe.ps1', '-BackendRevision', report.revision], { cwd: repo, timeout: 180000 })
+    const newProbeDirs = readdirSync(uwpNativeRoot).filter(n => !afterFixtureDirs.has(n) && !beforeDirs.has(n))
+    assert.equal(newProbeDirs.length, 1, 'expected one new probe build directory')
+    uwpProbeDir = join(uwpNativeRoot, newProbeDirs[0])
+    const { directory: probeDir, ...resolveBuild } = JSON.parse(readFileSync(join(uwpProbeDir, 'probe.json'), 'utf8'))
+    assert.equal(resolve(probeDir), resolve(uwpProbeDir))
+    report.resolveBuild = manifest.resolveBuild = resolveBuild
+    const uwpPayload = ['AppxManifest.xml', 'Icon.png', 'Splash.png', 'StoreLogo.png', 'Tile.png', 'UwpFixture.exe']
+    const dstUwp = join(buildDir, 'uwp')
+    mkdirSync(dstUwp, { recursive: true })
+    for (const file of uwpPayload) {
+      copyFileSync(join(uwpFixtureDir, 'uwp', file), join(dstUwp, file))
+      extra.push('uwp/' + file)
+    }
+    const probeBin = join(uwpProbeDir, '.build/CuaWindows/bin/Release/net48')
+    const obsFiles = [
+      'Witness.exe', 'UwpResolve.exe', 'UwpResolve.exe.config',
+      'CuaProtocol.dll', 'Humanizer.dll', 'Json.More.dll', 'JsonPointer.Net.dll', 'JsonSchema.Net.dll',
+      'Microsoft.Bcl.AsyncInterfaces.dll', 'Microsoft.WindowsAPICodePack.Core.dll', 'Microsoft.WindowsAPICodePack.Shell.dll',
+      'System.Buffers.dll', 'System.Collections.Immutable.dll', 'System.IO.Pipelines.dll', 'System.Memory.dll',
+      'System.Numerics.Vectors.dll', 'System.Runtime.CompilerServices.Unsafe.dll', 'System.Text.Encodings.Web.dll',
+      'System.Text.Json.dll', 'System.Threading.Tasks.Extensions.dll',
+    ]
+    const dstObs = join(buildDir, 'bench/rc4/uwp')
+    mkdirSync(dstObs, { recursive: true })
+    for (const file of obsFiles) {
+      copyFileSync(join(probeBin, file), join(dstObs, file))
+      extra.push('bench/rc4/uwp/' + file)
+    }
   }
   writeFileSync(join(temp, 'measurement.json'), json(manifest))
   run('tar.exe', ['-cf', archive, '-C', root, ...files, '-C', repo, ...sources,
@@ -157,7 +203,7 @@ function runGuest() {
     `  & 'C:\\tools\\nodejs\\node.exe' (Join-Path $root 'bench/rc4/host/guest.mjs') '${id}' '${report.archive}'`,
     `  if ($LASTEXITCODE) { throw 'Missing guest receipt' }`,
     `} finally {`,
-    `  function Remaining { Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.ExecutablePath -like "$root\\*" -or $_.CommandLine -like "*$root*" -or $_.Name -in 'dsh-cua-windows.exe','dsh-cua-fixture.exe','DeepSeek Harness.exe') } | Select-Object -ExpandProperty ProcessId }`,
+    `  function Remaining { Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and ($_.ExecutablePath -like "$root\\*" -or $_.CommandLine -like "*$root*" -or $_.Name -in 'dsh-cua-windows.exe','dsh-cua-fixture.exe','DeepSeek Harness.exe','UwpFixture.exe','Witness.exe','UwpResolve.exe') } | Select-Object -ExpandProperty ProcessId }`,
     `  $running=@(Remaining)`,
     `  if (!$running.Count -and (Resolve-Path -LiteralPath $root).Path -eq (Join-Path $env:LOCALAPPDATA '${id}')) { Remove-Item -LiteralPath $root -Recurse -Force }`,
     `  $end=@{id='${id}';remaining=@(Remaining);cleaned=!(Test-Path -LiteralPath $root);before=$before;after=@(Original)}`,
@@ -212,11 +258,28 @@ function runGuest() {
   }
   assert.equal(g.ok, true)
   if (dpi) {
-    report.verdict = checks.checkDpi(g)
-    assert.deepEqual(report.verdict, g.dpi.summary)
+    if (feature === 'plus-dpi') {
+      report.verdict = checks.checkDpi(g)
+      assert.deepEqual(report.verdict, g.dpi.summary)
+    } else {
+      const parts = checks.analyzeDpi(g)
+      assert.ok(parts.screens.length === 3 && parts.drag.length === 3 && parts.resize.during > 0 && parts.resize.recovered)
+      report.verdict = { ...parts, waivedStableMismatch: !parts.covered }
+      assert.deepEqual(report.verdict, g.dpi.summary)
+    }
     g.dpi.windows.forEach((w, i) => w.shots.forEach((s, j) => {
       assert.equal(readFileSync(join(evidence, `dpi-${i}-${j}.png`)).toString('base64'), s.png)
     }))
+    return
+  }
+  if (uwp) {
+    assert.deepEqual(g.resolveBuild, report.resolveBuild)
+    assert.equal(g.uwpCleanup.packagesRemaining, 0)
+    assert.equal(g.uwpCleanup.processesRemaining, 0)
+    assert.equal(g.uwpCleanup.looseDataRemaining, 0)
+    report.verdict = checks.checkObservation(g.uwp, g.uwp.subject, { build: report.build, probe: report.resolveBuild })
+    assert.deepEqual(report.verdict, { enumeration: true, retained: true, explicit: 'not-triggered', nativeExplicit: 'uncached-class-rejection' })
+    assert.deepEqual(report.verdict, g.uwp.layers)
     return
   }
   checkNative(g.native, id)
@@ -239,7 +302,20 @@ try {
       assert.equal(buildDir, resolve(repo, 'bench/tmp', id))
       rmSync(buildDir, { recursive: true, maxRetries: 5 })
     }
-    report.hostCleaned = !existsSync(temp) && (!ownsBuild || !existsSync(buildDir))
+    if (uwpFixtureDir && existsSync(uwpFixtureDir)) {
+      assert.equal(uwpFixtureDir, resolve(repo, 'bench/rc4/uwp/.native', id))
+      rmSync(uwpFixtureDir, { recursive: true, maxRetries: 5 })
+    }
+    if (uwpProbeDir && existsSync(uwpProbeDir)) {
+      assert.equal(dirname(uwpProbeDir), resolve(repo, 'bench/rc4/uwp/.native'))
+      rmSync(uwpProbeDir, { recursive: true, maxRetries: 5 })
+    }
+    const uwpNativeRoot = resolve(repo, 'bench/rc4/uwp/.native')
+    if (uwp && existsSync(uwpNativeRoot) && readdirSync(uwpNativeRoot).length === 0) {
+      rmSync(uwpNativeRoot, { recursive: true, maxRetries: 3 })
+    }
+    report.hostCleaned = !existsSync(temp) && (!ownsBuild || !existsSync(buildDir)) &&
+      (!uwpFixtureDir || !existsSync(uwpFixtureDir)) && (!uwpProbeDir || !existsSync(uwpProbeDir))
     assert.ok(report.hostCleaned)
   } catch (e) { report.cleanupError = e.message; report.ok = false }
   report.finished = new Date().toISOString()

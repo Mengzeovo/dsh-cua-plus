@@ -1,14 +1,25 @@
 #requires -Version 7.4
 # Offline only. Compile a test copy; never run a witness, provider or application.
 [CmdletBinding()]
-param()
+param([ValidatePattern('^[a-f0-9]{40}$')] [string]$BackendRevision = '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9')
 $ErrorActionPreference = 'Stop'
 $PSNativeCommandUseErrorActionPreference = $true
 $repo = (Resolve-Path (Join-Path $PSScriptRoot '../../..')).Path
-$backend = '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9'
+$backend = $BackendRevision
 $native = 'upstream/computer-use/cua-windows/native'
 $tree = git -C $repo rev-parse "${backend}:$native"
-if ($tree -cne 'c977f18200e6b9d22db5dee908d6b96e694e3f06') { throw 'Wrong backend tree' }
+$pins = @{
+    'c977f18200e6b9d22db5dee908d6b96e694e3f06' = @{
+        backend = '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9'
+        windows = 'c5ea16fe35897725cd20072088bd069180a15fdf03a037582b53bff6f771d2fe'
+    }
+    '16f5be8a10cfad47087fb2852165b6180fa70421' = @{
+        backend = $null
+        windows = '8442e43f5ec9fa64675141e44f791f0dcedbc5130f60c8b89b7c6d30a91cd99d'
+    }
+}
+$pin = $pins[$tree]
+if (-not $pin -or ($pin.backend -and $backend -cne $pin.backend)) { throw 'Wrong backend tree' }
 $driver = git -C $repo rev-parse HEAD
 if (git -C $repo status --porcelain -uall) { $driver = 'uncommitted' }
 $dir = Join-Path $PSScriptRoot ('.native/' + [Guid]::NewGuid().ToString('N'))
@@ -26,7 +37,7 @@ $file = Join-Path $entry 'DesktopWindows.cs'
 $original = Digest $file
 $resolve = Digest "$entry/Windows.cs"
 if ($original -cne '99016ce32194d816f21fdd8f5934ff0f3a87395d8e99b3929fca4a15d03e8ecc' -or
-    $resolve -cne 'c5ea16fe35897725cd20072088bd069180a15fdf03a037582b53bff6f771d2fe') { throw 'Unexpected policy or resolver' }
+    $resolve -cne $pin.windows) { throw 'Unexpected policy or resolver' }
 $text = [IO.File]::ReadAllText($file)
 $anchor = '        return length > 0 && !IsExcludedWindowClass(className.ToString(0, length));'
 $count = [regex]::Matches($text, [regex]::Escape($anchor)).Count
@@ -49,7 +60,8 @@ internal static class Source {
 $dotnet = (Get-Command dotnet -ErrorAction SilentlyContinue).Source
 if (-not $dotnet) { $dotnet = Join-Path $env:LOCALAPPDATA 'Microsoft/dotnet/dotnet.exe' }
 $project = Join-Path $entry 'CuaWindows.csproj'
-& $dotnet restore $project --locked-mode --source $dir
+$nuget = if ($env:NUGET_PACKAGES) { $env:NUGET_PACKAGES } else { Join-Path $env:USERPROFILE '.nuget/packages' }
+& $dotnet restore $project --locked-mode --source $nuget
 & $dotnet build $project -c Release --no-restore -p:PlatformTarget=x64
 $bin = Join-Path $dir '.build/CuaWindows/bin/Release/net48'
 $exe = Join-Path $bin 'UwpResolve.exe'

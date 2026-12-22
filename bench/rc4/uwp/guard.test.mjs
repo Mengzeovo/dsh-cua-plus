@@ -184,6 +184,31 @@ test('separate native class rejection from untriggered public explicit resolutio
   assert.throws(() => checkObservation(p, subject, measured))
 })
 
+test('accept v0.2.2 merged native tree pin and reject mismatched tree, Windows.cs, or backend', () => {
+  const { p, measured } = layered()
+  const source = 'upstream/computer-use/cua-windows/native/entry/'
+  const rev = '74540a34aeda356a28bcb969485e98c933713013'
+  const winHash = '8442e43f5ec9fa64675141e44f791f0dcedbc5130f60c8b89b7c6d30a91cd99d'
+  const tree = '16f5be8a10cfad47087fb2852165b6180fa70421'
+  measured.build.backendRevision = measured.build.driverRevision = rev
+  measured.build.inputs[source + 'Windows.cs'] = measured.probe.windows = winHash
+  measured.probe.backendRevision = measured.probe.driverRevision = rev
+  measured.probe.nativeTree = p.native.armed.nativeTree = tree
+  p.native.armed.backendRevision = p.native.armed.driverRevision = rev
+  assert.deepEqual(checkObservation(p, subject, measured), { enumeration: true, retained: true,
+    explicit: 'not-triggered', nativeExplicit: 'uncached-class-rejection' })
+  for (const mutate of [
+    m => { m.build.inputs[source + 'Windows.cs'] = m.probe.windows = '0'.repeat(64) },
+    m => { m.probe.nativeTree = '0'.repeat(40) },
+    m => { m.build.backendRevision = m.probe.backendRevision = '1'.repeat(40) },
+  ]) {
+    const copy = structuredClone(measured)
+    const pCopy = structuredClone(p)
+    mutate(copy)
+    assert.throws(() => checkObservation(pCopy, subject, copy))
+  }
+})
+
 for (const [name, corrupt] of Object.entries({
   'different backend': ({ build }) => { build.backendRevision = build.driverRevision },
   'instrumented public provider': ({ build }) => { build.probe = {} },

@@ -56,7 +56,7 @@ const normal = [
   ['submit', `invoke(fx.findControl(await fx.win.getAccessibilityTree(), { automationId: 'submit' }))`, '1', 'submit'],
   ['submitted', 'getAccessibilityTree()', ''],
 ]
-const plain = feature => feature === 'partial-normal'
+const plain = feature => ['partial-normal', 'v022-normal'].includes(feature)
 export const framesFor = feature => ['before', 'after', ...(plain(feature) ? [] : matrix.map(([name]) => name))]
 export const normalSamples = 7 + normal.length
 export const samplesFor = () => [false, false, false, false, false, true, true, ...Array(matrix.length * 2).fill(true), true, false, false, false, false]

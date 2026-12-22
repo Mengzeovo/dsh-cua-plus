@@ -30,7 +30,24 @@ test('实验室仅允许已审查模式，后端、场景和证据分区彼此�
   }
 })
 
-import { requireKeyboardCandidate } from './scenarios.mjs'
+import { requireKeyboardCandidate, requireV022Candidate } from './scenarios.mjs'
+test('v0.2.2 候选场景仅限 fix/v022-rc4-com 分支，不放宽旧任务分支守卫', () => {
+  assert.deepEqual(scenario('plus-uwp'), { partition: '09', keyboard: false, plus: true, uwp: true, v022: true, backendRevision: 'clean-head' })
+  assert.deepEqual(scenario('v022-dpi'), { partition: '10', keyboard: false, plus: true, dpi: true, v022: true, backendRevision: 'clean-head' })
+  assert.deepEqual(scenario('v022-native'), { partition: '12', keyboard: false, plus: true, v022: true, backendRevision: 'clean-head' })
+  for (const name of ['v022-normal', 'v022-dispatch-probe', 'v022-buttons', 'v022-mixed', 'v022-pairs', 'v022-recipient']) {
+    const mode = scenario(name)
+    assert.equal(mode.partition, '13')
+    assert.equal(mode.v022, true)
+    assert.equal(mode.plus, true)
+    assert.equal(mode.backendRevision, 'clean-head')
+  }
+  requireV022Candidate('fix/v022-rc4-com')
+  for (const branch of ['main', 'rc4/t04', 'rc4/t08', 'integration/rc4-sync']) {
+    assert.throws(() => requireV022Candidate(branch))
+  }
+})
+
 test('05 仅限独立任务分支，不与 03 固定样本或 04 候选交叉使用', () => {
   const mode = { partition: '05', keyboard: true, plus: true, backendRevision: 'clean-head' }
   assert.deepEqual(scenario('enter-keyboard'), mode)

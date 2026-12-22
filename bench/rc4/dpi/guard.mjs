@@ -123,7 +123,7 @@ export function checkScreens(windows) {
 
 // Only validates this scene. The shared runner separately verifies the host, build, grants and cleanup.
 export function analyzeDpi(receipt) {
-  assert.equal(receipt.feature, 'plus-dpi', 'feature mismatch')
+  assert.ok(['plus-dpi', 'v022-dpi'].includes(receipt.feature), 'feature mismatch')
   const { id, windows } = receipt.dpi
   assert.match(id, /^rc4-[0-9a-f]{8}-[0-9a-f]{4}$/)
   assert.equal(id, receipt.id, 'run id mismatch')

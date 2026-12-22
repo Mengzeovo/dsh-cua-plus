@@ -111,13 +111,27 @@ function selection({ windows, selected, tree }, title) {
 }
 
 // Compare the clean helper inputs with the two untouched blobs from the pinned Git export.
+const auditedTrees = {
+  c977f18200e6b9d22db5dee908d6b96e694e3f06: {
+    backendRevision: '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9',
+    windows: 'c5ea16fe35897725cd20072088bd069180a15fdf03a037582b53bff6f771d2fe',
+  },
+  '16f5be8a10cfad47087fb2852165b6180fa70421': {
+    backendRevision: null,
+    windows: '8442e43f5ec9fa64675141e44f791f0dcedbc5130f60c8b89b7c6d30a91cd99d',
+  },
+}
+
 export function checkSource({ build, probe }) {
   const source = 'upstream/computer-use/cua-windows/native/entry/'
-  assert.equal(build.backendRevision, '7cc40ad1df02a3c6305cb5eb20ca5eb8759b9fb9')
-  assert.equal(build.probe, undefined, 'the public provider must be uninstrumented')
-  assert.equal(build.inputs[source + 'Windows.cs'], 'c5ea16fe35897725cd20072088bd069180a15fdf03a037582b53bff6f771d2fe')
-  assert.equal(build.inputs[source + 'DesktopWindows.cs'], '99016ce32194d816f21fdd8f5934ff0f3a87395d8e99b3929fca4a15d03e8ecc')
+  const pin = auditedTrees[probe.nativeTree]
+  assert.ok(pin, 'unrecognized native tree')
   assert.match(build.driverRevision, /^[0-9a-f]{40}$/)
+  if (pin.backendRevision) assert.equal(build.backendRevision, pin.backendRevision)
+  else assert.equal(build.backendRevision, build.driverRevision)
+  assert.equal(build.probe, undefined, 'the public provider must be uninstrumented')
+  assert.equal(build.inputs[source + 'Windows.cs'], pin.windows)
+  assert.equal(build.inputs[source + 'DesktopWindows.cs'], '99016ce32194d816f21fdd8f5934ff0f3a87395d8e99b3929fca4a15d03e8ecc')
   assert.match(probe.exe, /^[0-9a-f]{64}$/)
   assert.match(probe.witness, /^[0-9a-f]{64}$/)
   assert.notEqual(probe.witness, probe.exe)
@@ -126,7 +140,6 @@ export function checkSource({ build, probe }) {
   assert.equal(probe.instrumented, '23db39abb31e12bedd890a9fcca38fcecd50473caa6bd542ae6290c74063b820')
   assert.equal(probe.backendRevision, build.backendRevision)
   assert.equal(probe.driverRevision, build.driverRevision)
-  assert.equal(probe.nativeTree, 'c977f18200e6b9d22db5dee908d6b96e694e3f06')
   assert.equal(probe.insertions, 1)
 }
 

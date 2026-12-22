@@ -52,7 +52,7 @@ internal static class UwpResolve
         var policy = new InputGapPolicy(1000, 4000, InputEvents.All);
         var config = new NativeConfig(4096, 4096, 2000, 0, 2000, 5000, 1000, 10, 5000, 50, new(null, policy, policy));
         var context = new RequestContext(config, token, mta, sta, error => throw error,
-            new HeldInputs(_ => throw new InvalidOperationException("Read-only test")));
+            new HeldInputs(_ => throw new InvalidOperationException("Read-only test")), sta);
 
         // Out-of-context notifications are queued on this STA, independent of blocking controller I/O.
         // Keep create/destroy, show/hide, parent and cloak changes even before we have the HWND.

@@ -65,10 +65,13 @@ async function verify() {
   receipt.feature = manifest.feature
   const mode = scenario(receipt.feature)
   const { keyboard, plus } = mode
+  const dpi = Boolean(mode.dpi || receipt.feature === 'plus-dpi')
+  const uwp = Boolean(mode.uwp)
   if (mode.partition === '11') {
     assert.deepEqual(manifest.calibration, mode)
     receipt.calibration = mode
   }
+  if (uwp) receipt.resolveBuild = manifest.resolveBuild
   let expectedPath = join(root, helper), expectedPatch = null
   const home = join(root, 'home')
   assert.ok(!existsSync(home))
@@ -119,12 +122,16 @@ async function verify() {
     assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
   }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
-  const scene = mode.mouse ? (await import('../mouse/scenario.mjs')).run
+  const scene = uwp ? (await import('../uwp/adapter.mjs')).run
+    : mode.mouse ? (await import('../mouse/scenario.mjs')).run
     : mode.recipient ? (await import('../keyboard/recipient.mjs')).runRecipient
     : keyboard ? (await import('../keyboard/scenario.mjs')).run
-    : receipt.feature === 'plus-dpi' ? (await import('../dpi/scenario.mjs')).run
+    : dpi ? (await import('../dpi/scenario.mjs')).run
     : (await import('./native.mjs')).smoke
-  const cua = await connectCua({ allowApps: [/dsh-cua-fixture/i] })
+  const allowApps = uwp
+    ? [/dsh-cua-fixture/i, new RegExp('^Dsh\\.Cua\\.Uwp\\.' + id + '_[a-z0-9]{13}!App$')]
+    : [/dsh-cua-fixture/i]
+  const cua = await connectCua({ allowApps })
   try {
     const result = await cua.run('inspect(JSON.stringify(await cua.getCapabilities()))', 'Verify isolated Windows capabilities')
     const caps = JSON.parse(result.text.split('\n')[0])
@@ -185,7 +192,8 @@ async function verify() {
     await scene({ cua, id, receipt, recheck, withPeer })
     await recheck()
     receipt.grants = cua.elicitations.map(e => e.result.action)
-    if (receipt.feature !== 'plus-dpi') assert.deepEqual(receipt.grants, ['accept'])
+    if (uwp) assert.deepEqual(receipt.grants, ['accept', 'accept'])
+    else if (!dpi) assert.deepEqual(receipt.grants, ['accept'])
   } finally { await cua.close() }
   receipt.end = await desktop()
   receipt.finalSession = session()
@@ -199,6 +207,12 @@ try {
     assert.deepEqual(receipt.grants, ['accept'])
     const { checkDpi } = await import('../dpi/guard.mjs')
     receipt.dpi.summary = checkDpi(receipt)
+  } else if (receipt.feature === 'v022-dpi') {
+    assert.deepEqual(receipt.grants, ['accept'])
+    const { analyzeDpi } = await import('../dpi/guard.mjs')
+    const parts = analyzeDpi(receipt)
+    assert.ok(parts.screens.length === 3 && parts.drag.length === 3 && parts.resize.during > 0 && parts.resize.recovered)
+    receipt.dpi.summary = { ...parts, waivedStableMismatch: !parts.covered }
   }
   const mode = scenario(receipt.feature)
   receipt.ok = !mode.keyboard || Object.values((mode.mouse ? receipt.mouse : mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean)

@@ -40,8 +40,22 @@ export function scenario(feature) {
   if (feature === 'partial-mixed') return { ...mouse, partition: '08', mouse: true, mixed: true }
   if (feature === 'partial-pairs') return { ...mouse, partition: '08', pairs: true }
   if (feature === 'partial-recipient') return { ...mouse, partition: '08', recipient: true }
+  const v022 = { partition: '13', keyboard: true, plus: true, v022: true, backendRevision: 'clean-head' }
+  if (feature === 'plus-uwp') return { partition: '09', keyboard: false, plus: true, uwp: true, v022: true, backendRevision: 'clean-head' }
+  if (feature === 'v022-dpi') return { partition: '10', keyboard: false, plus: true, dpi: true, v022: true, backendRevision: 'clean-head' }
+  if (feature === 'v022-native') return { partition: '12', keyboard: false, plus: true, v022: true, backendRevision: 'clean-head' }
+  if (feature === 'v022-normal') return { ...v022, mouse: true, matrix: true }
+  if (feature === 'v022-dispatch-probe') return { ...v022, mouse: true, partial: true, probe: true, matrix: true }
+  if (feature === 'v022-buttons') return { ...v022, mouse: true, buttons: true }
+  if (feature === 'v022-mixed') return { ...v022, mouse: true, mixed: true }
+  if (feature === 'v022-pairs') return { ...v022, pairs: true }
+  if (feature === 'v022-recipient') return { ...v022, recipient: true }
   const { plus, backendRevision } = nativeSource(feature)
   return { partition: '11', keyboard: false, plus, backendRevision }
+}
+
+export function requireV022Candidate(branch) {
+  assert.equal(branch, 'fix/v022-rc4-com')
 }
 
 // New tasks must explicitly register their own branch and evidence partition after review.
