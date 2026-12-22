@@ -148,4 +148,6 @@ npm run build
 
 ## 许可
 
-本项目增量代码采用 MIT 协议（见 `LICENSE`）。`upstream/computer-use/` 下来自 DeepSeek Harness 原版的代码版权归 DeepSeek（MIT），详见 `upstream/LICENSE`。
+本项目增量代码采用 [MITNC-1.0（MIT + No Claude）](LICENSE) 许可证（见 `LICENSE`）：除 Anthropic, PBC 及其关联方等排除对象外，授予与 MIT 相同的权利；排除对象不获得任何授权。该许可证属于源码可用（source-available），并非 OSI 认可的开源许可证。
+
+`upstream/computer-use/` 下来自 DeepSeek Harness 原版的代码版权归 DeepSeek，继续适用 MIT 许可证，详见 `upstream/LICENSE`；这些上游代码不属于本次许可变更的范围。其他第三方组件同样保留各自原有许可证。

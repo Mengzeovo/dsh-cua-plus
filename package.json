@@ -3,7 +3,7 @@
   "version": "0.2.2",
   "private": true,
   "description": "Replaces the built-in Windows computer use provider of DeepSeek Harness with a tuned fork.",
-  "license": "MIT",
+  "license": "SEE LICENSE IN LICENSE",
   "repository": {
     "type": "git",
     "url": "git+https://github.com/Mengzeovo/dsh-cua-plus.git"
