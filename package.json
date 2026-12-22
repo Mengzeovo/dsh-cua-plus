@@ -1,6 +1,6 @@
 {
   "name": "dsh-cua-plus",
-  "version": "0.2.0",
+  "version": "0.2.1",
   "private": true,
   "description": "Replaces the built-in Windows computer use provider of DeepSeek Harness with a tuned fork.",
   "license": "MIT",

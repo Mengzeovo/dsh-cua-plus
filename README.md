@@ -18,6 +18,12 @@
    - 剖析实测原版 3000 行列表读树中 98.7% 耗时来自 `TreeScope.Element` 逐节点 `TreeWalker` 跨进程 COM RPC；改为三档路由（`maxElements <= 32 || maxDepth <= 1` 保持逐节点遍历、`maxDepth == 2` 预取 `Element | Children`、其余一次性预取 `Element | Subtree` 并缓存 `RuntimeIdProperty`），同时配备预取瞬态异常回退、单节点 `CachedChildren` 局部回退与 `showDiff` 先订阅后预取顺序保护。测试机 100 / 1000 / 3000 行列表读树提速 **5.9× / 12.6× / 14.0×**，Chromium / WPF / WinForms 四框架全线提速且逐行输出与原版 100% 一致。
 5. **`showDiff` 空通知 O(1) 快路径与滚动安全保护（`6e668bf`，v0.2.0）**
    - 原版在 `showDiff: true` 且没有任何 UIA 变化通知时仍先完整遍历整棵控件树再丢弃；新增 `DiffFastPath` 六门禁（完整基线、可比且空批次非溢出、窗口存活、尺寸/DPI 一致、轻量 UIA 根探活校验真实 depth-0 `RootRuntimeId`）叠加单调递增 `ScrollGeneration` 与 500 ms 平滑滚动稳态保护，命中时跳过整树遍历、签发新 `snapshotId`、只读复用元素映射并照常执行锁屏与窗口描述校验。测试机小页与 100 / 1000 / 3000 行大页空 `showDiff` 均压平至 **9–11 ms**（3000 行较原版快约 **800×**），用例 3 动态按钮反应延迟降低 **59%–60%**。
+6. **有界预算读树、操作后差分直读与文本选区复核（`2ef5e3a` / `c8030fa`，v0.2.1）**
+   - 修复 v0.2.0 在长列表窄预算（`maxElements=33` 或 `maxDepth=3`）下先预取全子树再截断引起的耗时突增；在预取前按双预算分流（窄档走逐节点遍历、`BulkMinimum=256` 配合绑定窗口代次的有界规模提示），同时保持 `N≤33` / `D≤3` 绝不全子树预取。3000 行 Edge 列表 `N33` 由 v0.2.0 约 502 ms 降至 **`111.5 ms`**、`D3` 由约 482 ms 降至 **`22.7 ms`**（分别提速约 **4.5× / 21×**），且消除小树退化。
+   - 新增操作后 `ActionGeneration` 首个空 `showDiff` 实时直读保护（避免 WinForms UIA 延迟通知漏变化，空闲空差分快路径不受影响）与有界只读 `TextSelectionVerify`（消除 Edge 文本选区瞬态误报，不重放 `Select()`）。
+7. **全链路纯原生 COM UIA 读树、原始指针虚表派发与确定性内存治理（`125e9c9`–`4971c7c`，v0.2.1）**
+   - 根治托管 `System.Windows.Automation` 批量预取与逐节点遍历在反复读取大窗口时的原生堆持续增长问题（v0.2.0 三窗 150 次 `N33` 私有内存曾增 `+312.6 MiB`、反复整读默认原生堆增约 `0.875 MiB/读`、旧式 `ElementWalker` 存在约 `~52 KiB/s` 漂移）。全链路切换至 Windows 原生 COM UIA（`IUIAutomation` / `BuildUpdatedCache`）并改用原始 COM 指针虚表派发（零每节点 RCW，在 MTA 执行器内以 `IUnknown::Release` 确定性归还全部元素与临时数组，初始化默认 Win32/WinForms 客户端代理并跳过空 `RuntimeId` 幽灵节点）。
+   - 隔离测试机实测（`Edge 159.0.4402.72`，43 份封存回执 + `2474` 项原生单测）：`g7-census` 深度堆普查五类预算最大净增 **`0.0006 MiB`**、多窗交叉最大 **`0.0110 MiB`**、80B 特征泄漏块归零（`max80B=0`）、COM 所有权计数 100% 归还；60s 连续 `D3` 默认堆漂移从 `+52.233 KiB/s` 降至 **`+0.552 KiB/s`**（降幅 **98.9%**）；300 次 6025 节点整读探针三段默认堆斜率全为负（`-0.000631 / -0.000184 / -0.000408 MiB/读`），默认堆基线水位从 `9.52 MiB` 降至 `4.56 MiB`；完整保留整树读取（`full p50=551.0 ms`、`default p50=474.2 ms`）与空 `showDiff`（`p50=10.2 ms`）加速及四框架语义等价。
 
 ## 基准对照数据与优化来源
 
@@ -56,7 +62,20 @@
 | **双连接并行**（`07-parallel` shared / separate） | 572/585、577/999 ms | **470/540、489/951 ms** | **-5% ~ -18%** | 读树与窗口枚举固定开销下降 |
 | **截图 / 坐标拖拽**（`06-screenshot` / `08-drag`） | 111/108/125 ms；651 ms（偏差 7 px） | **104/111/120 ms；640 ms（偏差 7 px）** | **基本持平** | 尚未动及（截图复用 D3D11 与多窗口并发排在后续 P1） |
 
-> 已知权衡：大树读取（`maxElements > 32 && maxDepth >= 3`）下，单窗快照会连带保活该窗最近一次 `Subtree` 预取子树直至下次 `getState` 覆盖或断开释放（每窗至多 1 份，有界无泄漏）。
+> 已知权衡：v0.2.0 在托管 `System.Windows.Automation` `Subtree` 预取下的原生堆持续积累问题已在 v0.2.1 中通过全链路切换至原始指针派发原生 COM UIA 与确定性 `IUnknown::Release` 归还解决。
+
+### 3. v0.2.1 窄预算读树与纯原生 COM 内存治理实测（`4971c7c`，43 份封存回执）
+
+测试环境：VMware Win11 企业评估版 26300，8 核 16 GB，`Edge 159.0.4402.72`，`UIA 7.2.26100.9949`，`CLR 4.8.9345.0`，`DSH 0.3.0-rc.2`；`Protocol.Tests.csproj` Release 通过 **`2474`** 项检查：
+
+| 维度 / 场景 | 对照基线 | `v0.2.1`（`4971c7c`） | 说明 |
+| --- | --- | --- | --- |
+| **`edge3000` 窄读 `N33` / `D3`** | v0.2.0 约 `502 / 482 ms` | **`111.5 / 22.7 ms`**（`N33/N32=0.994`，`D3/D2=1.090`） | 提速约 **4.5× / 21×**，严守不预取全子树规则 |
+| **整树 / 默认 / 万行截断 / 空 `showDiff`** | — | `full p50=551.0 ms`（`g4-speed` `540.4 ms`）、`default p50=474.2 ms`、`truncated (10k) p50=1588.2 ms`、`diff p50=10.2 ms` | 100/100 空帧，`item-2991` 独立确认 1 次 |
+| **三窗窄读长稳**（300 次无插桩 / 3 分钟探针） | v0.2.0 三窗 150 次 `N33` 私有内存 `+312.6 MiB` | `n33-300`: `+0.89 / +1.21 / +0.32 MiB`；`d3-300`: `+0.71 / +0.76 / +0.05 MiB`；`d3-3m`（3180 读）斜率 `-2.56e-8 MiB/读`；`n33-3m`（1206 读）默认堆 `-0.111 MiB` | 探针 `n33-3m` `privateMiB +0.59 MiB` 来自探针日志 `CLR committed +0.62 MiB`，非原生泄漏 |
+| **60s 连续 `D3` 默认堆漂移**（`drift-diag`） | 旧式 Walker `+52.233 KiB/s`（`80B +4064`） | 纯 COM **`+0.552 KiB/s`**（`80B 0`） | 降幅 **98.9%** |
+| **宽读深度堆普查与 300 次整读**（`g7-census` / `g7-soak`） | 旧版整读后半段约 `+0.875 MiB/读` | `maxBlock=0.0006 MiB`、`maxCrossover=0.0110 MiB`、`max80B=0`、`acquired/released=600910/600907`；探针 300 次整读三段斜率全负（`-0.000631 / -0.000184 / -0.000408 MiB/读`） | 无插桩 300 次整读静置后回落至 `119.4 MiB`（较起点 `-3.24 MiB`） |
+| **四框架等价与生命周期**（`parity` / `diff-multi`） | 旧链基线 `p0diag-c1e8661c-e22e` | Chromium / WinForms / WPF 零语义差异（`comReads=15 / legacyReads=0 / fallbacks=0`）；三窗关闭后 `liveElements=0 / liveSnapshots=0 / acquired=released=36499` | `survivedDeltaMiB=0.18 MiB`（≤5 MiB） |
 
 ## 工作方式
 
@@ -90,7 +109,7 @@ npm run build
   在 DSH 的 **插件 > 添加插件** 中使用 Release 中的 `.tgz` 链接，或命令行执行：
 
   ```powershell
-  dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.2.0/dsh-cua-plus-0.2.0.tgz
+  dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.2.1/dsh-cua-plus-0.2.1.tgz
   ```
 
 - **从本地源码目录安装**：

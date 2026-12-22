@@ -269,3 +269,46 @@
   - `list-100 / 1000 / 3000` 连续 20 次空读中位数分别为 **`11 / 10 / 9 ms`**（p95 `13 / 13 / 12 ms`，3000 行较原版 7175 ms 约 **797×**），跨快路径 `invoke` 全部生效；
   - 截断基线、选项变更、`ChildRemoved (previous ID ...)` 保留均 100% 通过；
   - 3 秒零休眠紧循环：`318` 次读（`316` 次空读，`p50=9 ms`），`reactionMs = 57 ms` 零事件饥饿，`dsh-cua-windows` CPU 占 `703 ms`（单核 22.8% / 8 核整机 ~2.9%）。
+
+## 第三轮优化与验收：v0.2.1 窄预算读树与纯原生 COM 内存治理（2026-12-22，`4971c7c`）
+
+### 背景与双 P0 根因
+
+- **P0-A（窄预算过量预取）**：v0.2.0 在 `maxElements=33` 或 `maxDepth=3` 等窄预算下先预取完整 `Subtree`（6025 节点）再截断输出，3000 行 Edge 列表 `N33`、`D3` 分别退化至约 `501.7 ms`、`482.0 ms`；同时存在 WinForms 延时通知漏变化与 Edge 文本选区瞬态误报问题。
+- **P0-B（托管 UIA 原生堆持续增长）**：三窗连续 150 次 `N33` 私有内存曾增 `+312.6 MiB`，反复整读大窗默认原生堆后半段约增 `+0.875 MiB/读`；阶段 B 诊断进一步锁定旧式 `ElementWalker` 在 60s `D3`（1015 读）下存在 `+52.233 KiB/s` 默认堆漂移（伴随 `uia 80B: +4064`、`all 48B: +4060`、`combase 24B: +4089`），而 60s 纯空闲为 `-3.417 KiB/s`。
+
+### 提交链（`064a2dc..4971c7c`，共 8 笔提交）
+
+1. `2ef5e3a`：在预取前实施有界预算读树分流与受限瞬态回退白名单（`RPC_E_SERVERCALL_RETRYLATER` / `UIA_E_ELEMENTNOTAVAILABLE` + 窗口/取消守卫）。
+2. `c8030fa`：新增 `ActionGeneration`（仅操作后首个空 `showDiff` 实时直读树）、`TextSelectionVerify`（有界只读复核与非密码精确偏移回退，不重放 `Select()`）及 `BulkMinimum=256` 配合绑定窗口代次的 `ObservedTreeHint`。
+3. `125e9c9`：在保留旧路径默认的前提下新增原生 COM UIA 适配器与引用计数 `SnapshotResources` 所有权模型。
+4. `bfc412c`：跳过 `RuntimeId` 为空的幽灵子节点，避免破坏树遍历。
+5. `5fa1c34`：在 `ComUiaClient.Create()` 中先初始化 `AutomationElement.RootElement` 以注册默认 Win32/WinForms 客户端代理。
+6. `99ddb91`：全链路读树与实时操作切换至纯原生 COM UIA，移除旧托管读树链。
+7. `14663fe`：优化 COM 互操作、`SAFEARRAY` 解析与树格式化热路径。
+8. `4971c7c`：树遍历热路径改为原始 COM 指针虚表派发（`ComRawUia`，零每节点 RCW，在 MTA 执行器内以 `IUnknown::Release` 确定性归还全部元素与临时数组）。
+
+### 隔离测试机统一 Gate-B（G1–G8）实测（`4971c7c`，43 份封存回执）
+
+环境：VMware Win11 企业评估版 `10.0.26300`，8 核 16 GB，`Edge 159.0.4402.72`，`UIA 7.2.26100.9949`，`CLR 4.8.9345.0`，`DSH 0.3.0-rc.2`；`Protocol.Tests.csproj` Release 通过 **`2474`** 项检查（含真实 Win32 `SafeArrayCreateVector` 与 CCW 虚表派发检查）；`CuaWindows.csproj` Release `win-x64` 发布零 CS 警告（仅既有 `System.Text.Json 11.0.0` `NU1903` 提示）；离线诊断测试 `77/77` 通过。封存目录：`bench/results/runs/phase-b-20261222-4971c7c/`。
+
+| 门槛 | 自动化状态 | 关键回执与实测指标 |
+| --- | --- | --- |
+| **G1** 预算与语义 | `pass` | `2474` 项检查，`excessive: []`；`mini`: `p0diag-d5a5c126-e23e`（`N33=0.951`、`D3=0.975`、`delta3=0.0625 MiB`），`probe`: `p0diag-61c89b05-d482` |
+| **G2** 窄读速度 | `pass` | 12/12 独立候选服务通过：`edge3000/n33` `111.53 / 124.04 ms`（`N33/N32=0.994`），`d3` `22.68 / 25.72 ms`（`D3/D2=1.090`），`edge100/1000/3000` `n256/n512` 为 `1.008 / 0.952 / 0.987` |
+| **G3** 窄读长稳 | `review` *(已接受)* | `n33-300`（`p0diag-0fa80256-9f27`）`+0.89 / +1.21 / +0.32 MiB`、`d3-300`（`p0diag-bb3fe30c-94eb`）`+0.71 / +0.76 / +0.05 MiB`、`d3-3m`（`p0diag-456a1c65-dadd`，3180 读）斜率 `-2.56e-8 MiB/读`；探针轮 `n33-3m`（`p0diag-271e3496-5c42`，1206 读）默认堆降 `-0.111 MiB` |
+| **G4** 整树与默认 | `pass` | 正式双服务：`full p50=550.96 / p95=623.46 ms`、`default p50=474.21 / p95=529.12 ms`、`truncated (10k) p50=1588.21 / p95=1681.57 ms`（另 `g4-speed` `p0diag-ea648e57-693e`：`full 540.41 / 554.64 ms`） |
+| **G5** 空差分 | `pass` | `p50=10.21 ms / p95=12.15 ms`（`probe`: `p0diag-4d61b3cd-5747`），100/100 空帧，零重跑，`item-2991` 确认 1 次 |
+| **G6** 变化与操作 | `invalid` *(已接受)* | `safety` 2/2、`g6-negatives` 3/3（溢出 `p0diag-f2208de6-f7e4`、撤权 `p0diag-3d9f2360-0d76`、取消 `p0diag-f24fc3a4-2a34`）、`extra-form/main`（`p0diag-85efd0b7-e39d`）、`extra-connections` 2/2（`p0diag-7b8555b7-ee8d`、`p0diag-344c9d87-8cbd`）全过，`failures: []` |
+| **G7** 宽读与原生增长 | `review` *(已接受)* | `g7-census --deep`（`p0diag-881a69c5-fff3`）`maxBlock=0.0006 MiB`、`maxCrossover=0.0110 MiB`、`maxOtherHeaps=0`、`max80B=0`、`acquired/released=600910/600907`；`g7-soak --probe`（`p0diag-7efc3287-824b`）三段斜率全负（`-0.000631 / -0.000184 / -0.000408 MiB/读`）、`privLast150=-23.109 MiB`、`idle=93.0 MiB` |
+| **G8** 生命周期 | `pass` | `parity`（`p0diag-d4f63268-2259`）四框架零语义差异（`comReads=15 / legacyReads=0 / fallbacks=0`）；`diff-multi`（`p0diag-32e7b630-5fc9`）`emptyCount=100`（`13.90 / 17.24 ms`），`survivedDeltaMiB=0.1818 MiB`，关窗后 `liveElements=0 / liveSnapshots=0 / acquired=released=36499` |
+
+### 60s 漂移对照（里程碑 B2 `5fa1c34`）
+
+- 60s 连续 `D3`：旧式 `ElementWalker`（`p0diag-78e31337-2d7a`，1015 读）为 **`+52.233 KiB/s`**（`delta80B=+4064`），纯 COM（`p0diag-bc508094-6f82`，1059 读）降至 **`+0.552 KiB/s`**（`delta80B=0`，降幅 **98.9%**）；60s 纯空闲基线分别为 `-3.417 / -3.168 KiB/s`。
+
+### 正式接受的 3 项非硬失败项（2026-12-22 确认，不放宽自动化阈值）
+
+1. **G3 探针轮 `n33-3m`（`p0diag-271e3496-5c42`）**：`privateMiB +0.59 MiB`（`51.20 → 51.80 MiB`）与探针日志引发的 `CLR committed +0.62 MiB`（`10.84 → 11.46 MiB`）一致，默认原生堆反降 `-0.111 MiB`、其他堆降 `-0.006 MiB`。
+2. **G7 无插桩 `g7-soak`（`p0diag-85313866-5c95`）**：300 次整读在 `83.3–183.6 MiB` 间呈 CLR GC 锯齿波动，`privLast150=+10.234 MiB` 落入 `>8, ≤16` 评审区间；`replace-d1` 回落至 `121.2 MiB`，`idle` 回落至 `119.4 MiB`（较起点 `122.64 MiB` 低 `3.24 MiB`）。
+3. **G6 既有 `extra-window` 3 个回执（`p0diag-e9977517-9249`、`p0diag-9f1b57be-63da`、`p0diag-aea7e4d6-4368`）**：因 `c8030fa` `ActionGeneration` 在 WinForms 延时通知到达前直接重读出最新 `Done` 截断树（无漏变化、无空轮询），触及旧脚本预期 `'notification overflow not observed'`；真实通知溢出已由 `g6-negatives/overflow`（`p0diag-f2208de6-f7e4`）独立验证通过。
