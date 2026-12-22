@@ -30,7 +30,7 @@
 
 ## 基准对照数据与优化来源
 
-所有数据均对照 **DeepSeek Harness 原版 `0.3.0-rc.2`** 实测获得（完整用例、靶子与原始基线在 `bench/` 目录，详细记录见 `bench/docs/findings.md`）。
+第 1–3 节数据对照 **DeepSeek Harness 原版 `0.3.0-rc.2`** 实测获得，第 4 节对照 **原版 `0.3.0-rc.4`** 实测获得（完整用例、靶子与原始基线在 `bench/` 目录，详细记录见 `bench/docs/findings.md`）。
 
 ### 1. 日常多窗口宿主机（只读直测真实 `dsh-cua-windows.exe`）
 
@@ -95,7 +95,7 @@
 | **6 项键鼠永久回归** | — | `pairs` 17/17、`recipient` 9/9、`buttons` 6/6、`mixed` 10/10、`normal` 9/9、`dispatch-probe` 35/35 | **6/6 全通过**（`dispatch-probe` 使用隔离插桩构建） |
 | **`v0.2.1` COM / 有界树 / G6 复核** | — | `N33` 127.1 ms、`D3` 29.0 ms、`default` 530.8 ms、`full` 609.4 ms（3000 项）、`showDiff` 11.3 ms（5/5 空）；30 次连读 `deltaWsMB=+0.25 MB`、`deltaHandles=+3`、`deltaPrivMB=+39.4 MB` | G6 `main`/`fresh`/`geometry` 全 `pass`（`postActionFreshRead=true`） |
 
-> 验收边界与豁免说明（详见 `.scratch/rc4-sync/evidence/15/review-summary.json`）：
+> 验收边界与豁免说明（详见 `bench/docs/findings.md` 第四轮记录）：
 > - `09` UWP：原生过滤 4/4、真机 UWP 登记/激活/授权/`forms` 读取/零残留清理均已验证；Win11 `10.0.26300` 上次级 `CoreWindow` 在 `request-host` 前始终处于 `DWM_CLOAKED_SHELL (cloaked=2)` 且无 `visible` 事件，挂接前未遮罩瞬态捕捉标记为系统边界（证据不足）。
 > - `10` 高 DPI：3 尺寸×5 图（24 PNG）、3 次拖拽最大偏差 7 px、真实变尺拒拍（`during=4`）与恢复 `[1080,501]` 全通过；单屏 150% Win11 `26300` 11 形态均等尺寸，仅豁免稳态尺寸不一致子项。
 > - 精简验收范围：未启用系统输入运行 `05-user-active-100/300/800`，也未执行对 `v0.2.0` 的三轮 ABBA（不宣称 `69/69`）。
