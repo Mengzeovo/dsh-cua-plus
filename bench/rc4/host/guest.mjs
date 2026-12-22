@@ -129,7 +129,7 @@ async function verify() {
     : dpi ? (await import('../dpi/scenario.mjs')).run
     : (await import('./native.mjs')).smoke
   const allowApps = uwp
-    ? [/dsh-cua-fixture/i, new RegExp(`Dsh\\.Cua\\.Uwp\\.${id}_[a-z0-9]{13}!App`)]
+    ? [/dsh-cua-fixture/i, new RegExp(`\\bUWP ${id}\\?`)]
     : [/dsh-cua-fixture/i]
   const cua = await connectCua({ allowApps })
   try {
