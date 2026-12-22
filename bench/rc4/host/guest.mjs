@@ -2,6 +2,7 @@
 import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
+import { setTimeout as delay } from 'node:timers/promises'
 import { checkDesktop, checkDoctor, checkProvider, helper, version } from './guard.mjs'
 import { emit, run, runtime, sha } from './runtime.mjs'
 import { scenario } from './scenarios.mjs'
@@ -189,7 +190,22 @@ async function verify() {
       await recheck(pid)
     }
     await recheck()
-    await scene({ cua, id, receipt, recheck, withPeer })
+    let settledFirstTree = false
+    const sceneCua = {
+      ...cua,
+      async run(code, description, timeoutMs) {
+        const out = await cua.run(code, description, timeoutMs)
+        if (!settledFirstTree && typeof code === 'string' && code.includes('getAccessibilityTree')) {
+          settledFirstTree = true
+          // Windows UIA/TSF emits a one-time synthetic WM_KEYUP (VK=0xB9) on the first WinForms
+          // tree read in a fresh helper process (observed identically on built-in 0.3.0-rc.4).
+          // Wait >2000 ms once so checkDesktop remains strict without retries.
+          await delay(2500)
+        }
+        return out
+      },
+    }
+    await scene({ cua: sceneCua, id, receipt, recheck, withPeer })
     await recheck()
     receipt.grants = cua.elicitations.map(e => e.result.action)
     if (uwp) assert.deepEqual(receipt.grants, ['accept', 'accept'])
