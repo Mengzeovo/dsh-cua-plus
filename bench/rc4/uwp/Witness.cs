@@ -3,6 +3,7 @@ using System;
 using System.Diagnostics;
 using System.IO;
 using System.Runtime.InteropServices;
+using System.Security.Principal;
 using System.Text;
 using System.Text.RegularExpressions;
 #if !RESOLVE_PROBE
@@ -26,6 +27,23 @@ static class Witness
     [DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern IntPtr FindWindow(string name, string title);
     [DllImport("kernel32.dll", CharSet=CharSet.Unicode, ExactSpelling=true)]
     static extern int GetApplicationUserModelId(IntPtr process, ref uint size, StringBuilder value);
+    [DllImport("userenv.dll", CharSet=CharSet.Unicode, SetLastError=true)]
+    static extern bool GetUserProfileDirectory(IntPtr token, StringBuilder profileDir, ref uint size);
+
+    static string RealLocalAppData()
+    {
+        using (var id = WindowsIdentity.GetCurrent())
+        {
+            uint size = 260;
+            var sb = new StringBuilder((int)size);
+            if (!GetUserProfileDirectory(id.Token, sb, ref size))
+            {
+                sb = new StringBuilder((int)size);
+                Require(GetUserProfileDirectory(id.Token, sb, ref size), "user-profile");
+            }
+            return Path.Combine(sb.ToString(), "AppData", "Local");
+        }
+    }
 
     static string ClassName(IntPtr h)
     {
@@ -34,9 +52,11 @@ static class Witness
         return name.ToString();
     }
 
-    static void Require(bool valid)
+    static void Require(bool valid, string detail = null)
     {
-        if (!valid) throw new InvalidOperationException("UWP witness missing or identity changed");
+        if (!valid) throw new InvalidOperationException(detail == null
+            ? "UWP witness missing or identity changed"
+            : "UWP witness missing or identity changed (" + detail + ")");
     }
 
     static string Started(Process p) { return p.StartTime.ToUniversalTime().Ticks.ToString(); }
@@ -119,27 +139,29 @@ static class Witness
     {
         try
         {
-            Require(Environment.MachineName == "DSH-CUA-WIN11" && args.Length == 4);
+            Require(Environment.MachineName == "DSH-CUA-WIN11" && args.Length == 4, "args");
             string id = args[0];
-            Require(Regex.IsMatch(id, @"^rc4-[0-9a-f]{8}-[0-9a-f]{4}\z"));
-            Require(Environment.GetEnvironmentVariable("DSH_CUA_ENV") == "vm" && Environment.GetEnvironmentVariable("DSH_CUA_VARIANT") == id);
-            Require(Environment.GetEnvironmentVariable("DSH_CUA_ALLOW_INPUT") == null && Environment.GetEnvironmentVariable("DSH_CUA_ALLOW_LOCKED") == null);
-            string home = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), id);
-            Require(String.Equals(Environment.GetEnvironmentVariable("DSH_INSTALL_ROOT"), home, StringComparison.OrdinalIgnoreCase));
-            // A remapped Known Folder is not evidence of the original run root. Fail closed.
+            Require(Regex.IsMatch(id, @"^rc4-[0-9a-f]{8}-[0-9a-f]{4}\z"), "id");
+            Require(Environment.GetEnvironmentVariable("DSH_CUA_ENV") == "vm" && Environment.GetEnvironmentVariable("DSH_CUA_VARIANT") == id, "env");
+            Require(Environment.GetEnvironmentVariable("DSH_CUA_ALLOW_INPUT") == null && Environment.GetEnvironmentVariable("DSH_CUA_ALLOW_LOCKED") == null, "overrides");
+            string home = Path.Combine(RealLocalAppData(), id);
+            Require(String.Equals(Environment.GetEnvironmentVariable("DSH_INSTALL_ROOT"), home, StringComparison.OrdinalIgnoreCase), "install-root");
+            // Read the real OS profile from the process token, and verify both env overrides stay isolated under this run.
             Require(String.Equals(Environment.GetEnvironmentVariable("LOCALAPPDATA"),
-                Path.Combine(home, "home", "local"), StringComparison.OrdinalIgnoreCase));
+                Path.Combine(home, "home", "local"), StringComparison.OrdinalIgnoreCase), "localappdata");
+            Require(String.Equals(Environment.GetEnvironmentVariable("USERPROFILE"),
+                Path.Combine(home, "home"), StringComparison.OrdinalIgnoreCase), "userprofile");
             Require(String.Equals(AppDomain.CurrentDomain.BaseDirectory.TrimEnd('\\'),
-                Path.Combine(home, "bench", "rc4", "uwp"), StringComparison.OrdinalIgnoreCase));
+                Path.Combine(home, "bench", "rc4", "uwp"), StringComparison.OrdinalIgnoreCase), "base-dir");
             using (var app = Process.GetProcessById(Int32.Parse(args[1])))
             {
-                Require(app.SessionId == Process.GetCurrentProcess().SessionId && Started(app) == args[2]);
-                Require(String.Equals(app.MainModule.FileName, Path.Combine(home, "uwp", "UwpFixture.exe"), StringComparison.OrdinalIgnoreCase));
+                Require(app.SessionId == Process.GetCurrentProcess().SessionId && Started(app) == args[2], "proc-identity");
+                Require(String.Equals(app.MainModule.FileName, Path.Combine(home, "uwp", "UwpFixture.exe"), StringComparison.OrdinalIgnoreCase), "proc-path");
                 uint size = 256;
                 var value = new StringBuilder((int)size);
-                Require(GetApplicationUserModelId(app.Handle, ref size, value) == 0);
+                Require(GetApplicationUserModelId(app.Handle, ref size, value) == 0, "aumid-query");
                 string aumid = value.ToString();
-                Require(aumid == args[3] && Regex.IsMatch(aumid, @"^Dsh\.Cua\.Uwp\." + id + @"_[a-z0-9]{13}!App\z"));
+                Require(aumid == args[3] && Regex.IsMatch(aumid, @"^Dsh\.Cua\.Uwp\." + id + @"_[a-z0-9]{13}!App\z"), "aumid-match");
 #if RESOLVE_PROBE
                 UwpResolve.Run(app, id, aumid).GetAwaiter().GetResult();
 #else
