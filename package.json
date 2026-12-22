@@ -1,6 +1,6 @@
 {
   "name": "dsh-cua-plus",
-  "version": "0.2.1",
+  "version": "0.2.2",
   "private": true,
   "description": "Replaces the built-in Windows computer use provider of DeepSeek Harness with a tuned fork.",
   "license": "MIT",
@@ -29,13 +29,13 @@
   },
   "engines": {
     "node": ">=22.12",
-    "dsh": ">=0.3.0-rc.2 <0.3.1"
+    "dsh": ">=0.3.0-rc.4 <0.3.1"
   },
   "peerDependencies": {
-    "@deepseek-ai/dsh-cua": ">=0.3.0-rc.2 <0.3.1",
-    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.2 <0.3.1",
-    "@deepseek-ai/dsh-native-command": ">=0.3.0-rc.2 <0.3.1",
-    "@deepseek-ai/dsh-atomic-write": ">=0.3.0-rc.2 <0.3.1",
+    "@deepseek-ai/dsh-cua": ">=0.3.0-rc.4 <0.3.1",
+    "@deepseek-ai/dsh-llm": ">=0.3.0-rc.4 <0.3.1",
+    "@deepseek-ai/dsh-native-command": ">=0.3.0-rc.4 <0.3.1",
+    "@deepseek-ai/dsh-atomic-write": ">=0.3.0-rc.4 <0.3.1",
     "@deepseek-ai/schemastery": "^3.20.0",
     "zod": "^4.6.6"
   },

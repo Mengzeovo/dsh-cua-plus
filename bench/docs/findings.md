@@ -312,3 +312,27 @@
 1. **G3 探针轮 `n33-3m`（`p0diag-271e3496-5c42`）**：`privateMiB +0.59 MiB`（`51.20 → 51.80 MiB`）与探针日志引发的 `CLR committed +0.62 MiB`（`10.84 → 11.46 MiB`）一致，默认原生堆反降 `-0.111 MiB`、其他堆降 `-0.006 MiB`。
 2. **G7 无插桩 `g7-soak`（`p0diag-85313866-5c95`）**：300 次整读在 `83.3–183.6 MiB` 间呈 CLR GC 锯齿波动，`privLast150=+10.234 MiB` 落入 `>8, ≤16` 评审区间；`replace-d1` 回落至 `121.2 MiB`，`idle` 回落至 `119.4 MiB`（较起点 `122.64 MiB` 低 `3.24 MiB`）。
 3. **G6 既有 `extra-window` 3 个回执（`p0diag-e9977517-9249`、`p0diag-9f1b57be-63da`、`p0diag-aea7e4d6-4368`）**：因 `c8030fa` `ActionGeneration` 在 WinForms 延时通知到达前直接重读出最新 `Done` 截断树（无漏变化、无空轮询），触及旧脚本预期 `'notification overflow not observed'`；真实通知溢出已由 `g6-negatives/overflow`（`p0diag-f2208de6-f7e4`）独立验证通过。
+
+## 第四轮同步与验收：v0.2.2 同步 DSH 0.3.0-rc.4 与 Windows 键鼠投递修复（2026-12-22，`9c25d104`）
+
+### 整合与构建边界
+
+- **合并血缘**：在 `v0.2.1`（`27155d26`）上合并 `integration/rc4-sync`（`9e3fe2cc`，纯导入官方 `dsh-v0.3.0-rc.4` / `22a53e17f6` 子树 `8b4cecfc...`），补充 `ComUiaElement.ReadNode` 离线单测（合并提交 `74540a3`，`nativeTree` = `16f5be8a10cfad47087fb2852165b6180fa70421`），随后修复 `bench/rc4/host/guest.mjs:198`（排除 `selectWindow()` 中未执行的 `found.waitControl` 字符串以免误触发首次读树等待），冻结为 `9c25d104c18855180a3e7978c7d77ba052aa9eaa`。
+- **修复范围**：跨控件显式松键绑定原接收者并保护焦点；`enter`/`return` 与 `kp_enter` 按虚拟键码 + 扩展位区分；左/中/右键独立持有与逆序异常/取消/断连清理；以实际入队结果区分零入队与部分派发，杜绝误报 `dispatched: true`；接入官方临时顶层 UWP `CoreWindow` 过滤与高 DPI 截图修正。
+- **隔离构建与原生单测**：`Protocol.Tests` Release **2579** 项全通过（零 CS 警告；既有 `System.Text.Json 11.0.0` `NU1903` 基线未新增）；生产未插桩 `dsh-cua-windows.exe`（`b43c2a5b...`）与 `v022-dispatch-probe` 隔离插桩构建（`4407ed0c...`）共享完全一致的 78 项源码输入，`upstream/` 不含任何故障注入开关。
+
+### 独占 Win11 26300 / DSH `0.3.0-rc.4` 精简实机验收回执
+
+| 类别 | 回执 | 关键结果 |
+| --- | --- | --- |
+| 原生冒烟 & 授权拒绝 | `12/rc4-448b7e69-5d7e`、`02/rc4-ad7946f1-1227`、`12/auth-decline-rc4-86fd96d5-6cd7` | Plus/内置均通过（内置 `patch=null`）；授权拒绝抛 `APP_ACCESS_DENIED`、弹窗 `decline`、仅 `ready` 事件 |
+| 高 DPI（`10`） | `10/rc4-6b025e29-7c57` | 3 尺寸×5 图（24 PNG）、3 次拖拽最大偏差 7 px、真实变尺拒拍（`during=4`）与恢复 `[1080,501]` 通过；单屏 150% Win11 `26300` 11 形态均等尺寸，**稳态错位子项按负责人决定豁免** |
+| 6 项键鼠永久回归 | `13/rc4-{70e1fc81,8b0d07f0,2d2f12e4,6f1ff8dc,5bbecf20,fcb3f893}` | `pairs` 17/17、`recipient` 9/9（首跑偶发空闲重置 `rc4-062c523e-6886` 已保留）、`buttons` 6/6、`mixed` 10/10、`normal` 9/9、`dispatch-probe` 35/35 全通过 |
+| 精简功能矩阵 & 配对 `B`/`A` | `14/slim-ba-comparison.json`（`B`: `rc4-a7926d0b-46c9`, `A`: `rc4-8e193d7d-ee8f`） | `B` **20/20**（`169.7 s`）vs 内置 `A` **19/20**（`237.9 s`，`01-form-50-typeText` **44/50** 漏填 `22/24/26/39` 并合并 `25` 与 `28`，因 `A` 缺 `ScrollSettling`）；`showDiffEmpty` **838.20×**（`8.7` vs `7292.3 ms`）、`02-list-3000.read` **13.66×**（`537.5` vs `7341.3 ms`）、`probe.first3000` **12.13×**、`02-list-1000` **11.44×**、`02-list-100` **5.72×**、`listApps` **4.05×**（`1.9` vs `7.7 ms`）、`getState` **3.89×**（`1.9` vs `7.4 ms`）、`03-dynamic-500-diff` **1.77×**、`04-matrix-chromium` **1.74×**、`06`/`07`/`08` **1.02×–1.16×**；`01-form-50-setValue.total` `0.90×`（`1402.9` vs `1268.1 ms`，均 50/50）；`01-form-50-typeText.total` `0.54×`（`4144.8` 50/50 vs `2252.5 ms` 44/50） |
+| `v0.2.1` COM / 有界树 / G6 | `13/v021-com-sanity-rc4-96998cab-e6d6` | `N33` `127.1 ms`、`D3` `29.0 ms`、`default` `530.8 ms`、`full` `609.4 ms`（3000 项）、`showDiff` `11.3 ms`（5/5 空）；30 次连读 `deltaWsMB=+0.25 MB`、`deltaHandles=+3`（716→719）、`deltaPrivMB=+39.4 MB`（106.98→148.30 MB）；G6 `main`/`fresh`/`geometry` 全 `pass`（`postActionFreshRead=true`） |
+| UWP 临时窗口（`09`） | `09/approved/dev-mode/probe.json`、`09/rc4-3a8b7e60-463d`、`09/win11-corewindow-probe/probe.json` | 原生过滤 4/4 与真实 UWP 登记/激活/两次 `accept`/`forms` 读取/零残留清理均已验证；Win11 `10.0.26300` 上次级 `CoreWindow` 在 `request-host` 前保持 `DWM_CLOAKED_SHELL (cloaked=2, elig=false)` 且无 `visible` 事件，挂接前未遮罩瞬态捕捉记为系统边界（证据不足） |
+
+### 显式范围说明与双轴审查
+
+- 未启用系统输入执行 `05-user-active-100/300/800`，未执行对 `v0.2.0` 的三轮 ABBA（不宣称 `69/69`）。
+- 双轴独立只读审查（`.scratch/rc4-sync/evidence/15/review-summary.json`）：规范轴 `pass-with-notes`、需求轴 `pass-with-waivers-and-exclusions`，**零阻断项**。

@@ -1,6 +1,6 @@
 # dsh-cua-plus
 
-基于 **DeepSeek Harness（DSH）原版**（`deepseek-harness` 标签 `dsh-v0.3.0-rc.2`，提交 `3c8592f541`）的 `packages/computer-use` 做的 Windows 自动电脑操作后端优化插件。
+基于 **DeepSeek Harness（DSH）原版**（`deepseek-harness` 标签 `dsh-v0.3.0-rc.4`，提交 `22a53e17f6`；v0.2.0–v0.2.1 基于 `dsh-v0.3.0-rc.2` / `3c8592f541`）的 `packages/computer-use` 做的 Windows 自动电脑操作后端优化插件。
 
 本项目并非独立重写的新框架：核心接口、授权机制、通信协议与界面体验全部沿用 DSH 原版，仅在原版 Windows 后端代码之上做可对照验证的增量修复与性能优化。目标是像普通插件一样安装即可替换自带 Windows 后端，卸载后自动恢复原版。
 
@@ -24,6 +24,9 @@
 7. **全链路纯原生 COM UIA 读树、原始指针虚表派发与确定性内存治理（`125e9c9`–`4971c7c`，v0.2.1）**
    - 根治托管 `System.Windows.Automation` 批量预取与逐节点遍历在反复读取大窗口时的原生堆持续增长问题（v0.2.0 三窗 150 次 `N33` 私有内存曾增 `+312.6 MiB`、反复整读默认原生堆增约 `0.875 MiB/读`、旧式 `ElementWalker` 存在约 `~52 KiB/s` 漂移）。全链路切换至 Windows 原生 COM UIA（`IUIAutomation` / `BuildUpdatedCache`）并改用原始 COM 指针虚表派发（零每节点 RCW，在 MTA 执行器内以 `IUnknown::Release` 确定性归还全部元素与临时数组，初始化默认 Win32/WinForms 客户端代理并跳过空 `RuntimeId` 幽灵节点）。
    - 隔离测试机实测（`Edge 159.0.4402.72`，43 份封存回执 + `2474` 项原生单测）：`g7-census` 深度堆普查五类预算最大净增 **`0.0006 MiB`**、多窗交叉最大 **`0.0110 MiB`**、80B 特征泄漏块归零（`max80B=0`）、COM 所有权计数 100% 归还；60s 连续 `D3` 默认堆漂移从 `+52.233 KiB/s` 降至 **`+0.552 KiB/s`**（降幅 **98.9%**）；300 次 6025 节点整读探针三段默认堆斜率全为负（`-0.000631 / -0.000184 / -0.000408 MiB/读`），默认堆基线水位从 `9.52 MiB` 降至 `4.56 MiB`；完整保留整树读取（`full p50=551.0 ms`、`default p50=474.2 ms`）与空 `showDiff`（`p50=10.2 ms`）加速及四框架语义等价。
+8. **同步 DSH `0.3.0-rc.4` 与修复 Windows 键鼠投递（`74540a3` / `9c25d10`，v0.2.2）**
+   - 合并官方 `dsh-v0.3.0-rc.4`（`22a53e17f6`）与 v0.2.1 纯原生 COM 读树实现，保留全部五项既有优化并补充 `ComUiaElement.ReadNode` 离线单测（`Protocol.Tests` Release **2579** 项全通过）。
+   - 修复后台键鼠持有与投递边界：显式松键绑定按下时的原接收控件（移焦后不错投、不抢焦点、销毁/重建/移窗即失效停投）；以虚拟键码 + 扩展位区分 `enter`/`return` 与 `kp_enter`；鼠标左/中/右键独立持有与逆序异常/取消/断连清理；以窗口消息实际入队结果为准，消除零入队或部分入队误报 `dispatched: true`；合入官方临时顶层 UWP `CoreWindow` 过滤与高 DPI 截图修正。
 
 ## 基准对照数据与优化来源
 
@@ -77,6 +80,26 @@
 | **宽读深度堆普查与 300 次整读**（`g7-census` / `g7-soak`） | 旧版整读后半段约 `+0.875 MiB/读` | `maxBlock=0.0006 MiB`、`maxCrossover=0.0110 MiB`、`max80B=0`、`acquired/released=600910/600907`；探针 300 次整读三段斜率全负（`-0.000631 / -0.000184 / -0.000408 MiB/读`） | 无插桩 300 次整读静置后回落至 `119.4 MiB`（较起点 `-3.24 MiB`） |
 | **四框架等价与生命周期**（`parity` / `diff-multi`） | 旧链基线 `p0diag-c1e8661c-e22e` | Chromium / WinForms / WPF 零语义差异（`comReads=15 / legacyReads=0 / fallbacks=0`）；三窗关闭后 `liveElements=0 / liveSnapshots=0 / acquired=released=36499` | `survivedDeltaMiB=0.18 MiB`（≤5 MiB） |
 
+### 4. v0.2.2 同步 DSH `0.3.0-rc.4` 与精简实机验收（`9c25d104`）
+
+测试环境：VMware Win11 企业评估版 `10.0.26300`（单屏 2560×1440 / 150%），隔离 `DSH 0.3.0-rc.4` 宿主（`Electron 44.11.5`）；`Protocol.Tests` Release 通过 **`2579`** 项检查：
+
+| 指标 / 维度 | 官方内置 `0.3.0-rc.4`（`A`） | `v0.2.2`（`B` = `9c25d104`） | 加速比 / 结果 |
+| --- | --- | --- | --- |
+| **常规功能矩阵（`01`–`08` 不含 `05`）** | 19/20（`01-form-50-typeText` **44/50** 漏填/串字段） | **20/20**（零能力丢失） | `B` 保留 `ScrollSettling`（`click` p50 `43.7` vs `8.2 ms`），消除滚动动画竞态 |
+| **纯空 `showDiff`**（3000 行，34 帧） | 7292.3 ms | **8.7 ms** | **838.2×** |
+| **长列表整读**（100 / 1000 / 3000 行） | 324.9 / 2410.0 / 7341.3 ms | **56.8 / 210.7 / 537.5 ms** | **5.7× / 11.4× / 13.7×**（`probe.first3000` **12.1×**） |
+| **窗口发现**（`listApps` / `getState`，30 次热样本） | 7.7 / 7.4 ms | **1.9 / 1.9 ms** | **4.1× / 3.9×** |
+| **动态按钮 / 四框架 / 截图 / 并行 / 拖拽** | `03-500-diff` 129 ms；`chromium` 80 ms | **72.7 ms；46 ms** | **1.77× / 1.74×**；`06`/`07`/`08` **1.02×–1.16×** |
+| **50 字段 `setValue` / `typeText`** | 1268.1 ms (50/50)；2252.5 ms (**44/50**) | **1402.9 ms (50/50)；4144.8 ms (50/50)** | `0.90×` / `0.54×`（`B` 完整正确） |
+| **6 项键鼠永久回归** | — | `pairs` 17/17、`recipient` 9/9、`buttons` 6/6、`mixed` 10/10、`normal` 9/9、`dispatch-probe` 35/35 | **6/6 全通过**（`dispatch-probe` 使用隔离插桩构建） |
+| **`v0.2.1` COM / 有界树 / G6 复核** | — | `N33` 127.1 ms、`D3` 29.0 ms、`default` 530.8 ms、`full` 609.4 ms（3000 项）、`showDiff` 11.3 ms（5/5 空）；30 次连读 `deltaWsMB=+0.25 MB`、`deltaHandles=+3`、`deltaPrivMB=+39.4 MB` | G6 `main`/`fresh`/`geometry` 全 `pass`（`postActionFreshRead=true`） |
+
+> 验收边界与豁免说明（详见 `.scratch/rc4-sync/evidence/15/review-summary.json`）：
+> - `09` UWP：原生过滤 4/4、真机 UWP 登记/激活/授权/`forms` 读取/零残留清理均已验证；Win11 `10.0.26300` 上次级 `CoreWindow` 在 `request-host` 前始终处于 `DWM_CLOAKED_SHELL (cloaked=2)` 且无 `visible` 事件，挂接前未遮罩瞬态捕捉标记为系统边界（证据不足）。
+> - `10` 高 DPI：3 尺寸×5 图（24 PNG）、3 次拖拽最大偏差 7 px、真实变尺拒拍（`during=4`）与恢复 `[1080,501]` 全通过；单屏 150% Win11 `26300` 11 形态均等尺寸，仅豁免稳态尺寸不一致子项。
+> - 精简验收范围：未启用系统输入运行 `05-user-active-100/300/800`，也未执行对 `v0.2.0` 的三轮 ABBA（不宣称 `69/69`）。
+
 ## 工作方式
 
 - `cordis.patch.yml` 停用自带的 `cua-windows` 行，把本插件插入同一个 `cua-runtime` 组，继续受“自动电脑操作”开关控制。同一时间只能有一个桌面后端。
@@ -109,7 +132,7 @@ npm run build
   在 DSH 的 **插件 > 添加插件** 中使用 Release 中的 `.tgz` 链接，或命令行执行：
 
   ```powershell
-  dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.2.1/dsh-cua-plus-0.2.1.tgz
+  dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.2.2/dsh-cua-plus-0.2.2.tgz
   ```
 
 - **从本地源码目录安装**：
@@ -121,7 +144,7 @@ npm run build
 
 ## 版本与兼容
 
-`engines.dsh` 限定支持的 DSH 版本（目前 `>=0.3.0-rc.2 <0.3.1`），版本不符时 DSH 会拒绝加载，自带后端照常工作。
+`engines.dsh` 限定支持的 DSH 版本（目前 `>=0.3.0-rc.4 <0.3.1`），版本不符时 DSH 会拒绝加载，自带后端照常工作。
 
 ## 许可
 
