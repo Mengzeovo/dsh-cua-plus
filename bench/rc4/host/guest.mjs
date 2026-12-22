@@ -195,7 +195,7 @@ async function verify() {
       ...cua,
       async run(code, description, timeoutMs) {
         const out = await cua.run(code, description, timeoutMs)
-        if (!settledFirstTree && typeof code === 'string' && code.includes('getAccessibilityTree')) {
+        if (!settledFirstTree && typeof code === 'string' && code.includes('getAccessibilityTree') && !code.includes('found.waitControl')) {
           settledFirstTree = true
           // Windows UIA/TSF emits a one-time synthetic WM_KEYUP (VK=0xB9) on the first WinForms
           // tree read in a fresh helper process (observed identically on built-in 0.3.0-rc.4).
