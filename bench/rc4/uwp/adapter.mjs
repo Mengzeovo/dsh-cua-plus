@@ -73,7 +73,7 @@ export async function run({ cua, id, receipt, recheck }) {
   const psReal = lines => exec('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
     `$ErrorActionPreference='Stop'; ${lines.join('; ')}`],
   { env: { ...process.env, LOCALAPPDATA: realLocalAppData }, timeout: 60000 })
-  const psRealJson = lines => JSON.parse(psReal([...lines.slice(0, -1), `(${lines.at(-1)}) | ConvertTo-Json -Compress -Depth 5`]))
+  const psRealJson = lines => JSON.parse(psReal([...lines.slice(0, -1), `$(${lines.at(-1)}) | ConvertTo-Json -Compress -Depth 5`]))
 
   const pre = psRealJson([
     `$pkgs=@(Get-AppxPackage -Name 'Dsh.Cua.Uwp.${id}').Count`,
