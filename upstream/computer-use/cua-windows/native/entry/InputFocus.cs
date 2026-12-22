@@ -3,6 +3,53 @@ using DeepSeek.Cua.Protocol;
 
 namespace DeepSeek.Cua.Windows;
 
+// A window ID can be reused in the same process and even by the same UI thread.
+internal sealed class RecipientLifetime(nint window, nint recipient, uint process, uint windowThread, uint recipientThread)
+{
+    internal const uint Destroy = 0x8001, ParentChanged = 0x800F;
+    private volatile bool expired;
+
+    internal void Observe(uint kind, nint handle, int objectId, int childId)
+    {
+        if ((kind == Destroy || kind == ParentChanged) && objectId == 0 && childId == 0
+            && (handle == window || handle == recipient)) expired = true;
+    }
+
+    internal bool Matches(uint owner, uint thread, uint childOwner, uint childThread, bool belongs) =>
+        !expired && belongs && process != 0 && owner == process && childOwner == process
+        && thread != 0 && childThread != 0 && thread == windowThread && childThread == recipientThread;
+
+    internal bool Current()
+    {
+        var rootThread = Win32.GetWindowThreadProcessId(window, out var rootPid);
+        var editThread = Win32.GetWindowThreadProcessId(recipient, out var editPid);
+        return Matches(rootPid, rootThread, editPid, editThread, InputFocus.BelongsToWindow(window, recipient, Win32.IsChild));
+    }
+}
+
+// Per operation, including the cancellation check made by the STA after its work returns.
+internal sealed class WindowDispatch
+{
+    internal bool Posted { get; set; }
+    internal bool PointerDown { get; set; }
+    internal bool CleanupFailed { get; set; }
+
+    internal async Task Run(Func<Task> perform)
+    {
+        try { await perform(); }
+        catch (NativeFailure error) when (!Posted && error.Code == "INPUT_BLOCKED")
+        {
+            throw new NativeFailure(error.Code, "No window messages were queued. " + error.Message);
+        }
+        catch (NativeFailure error) when (Posted) { throw Partial(error.Code, error.Message); }
+        catch (OperationCanceledException) when (Posted) { throw Partial("NATIVE_CANCELLED", "Native operation cancelled."); }
+    }
+
+    private NativeFailure Partial(string code, string reason) => new(code,
+        "Input may have partially taken effect; observe before further input. " +
+        (CleanupFailed ? "A required release failed. " : "") + reason);
+}
+
 internal static class InputFocus
 {
     internal static bool BelongsToWindow(nint window, nint focused, Func<nint, nint, bool> isChild) =>

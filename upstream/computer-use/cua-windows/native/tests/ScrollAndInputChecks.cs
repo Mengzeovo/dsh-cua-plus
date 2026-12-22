@@ -299,6 +299,33 @@ internal static class ScrollAndInputChecks
                 "When SetFocus fails to move focus into selected window, recipient falls back to selected window handle");
         }
 
+        // The original native failure remains distinguishable, including after the STA completed its work.
+        foreach (var posted in new[] { false, true })
+        {
+            foreach (var code in new[] { "INPUT_BLOCKED", "WINDOW_CHANGED", "AX_TIMEOUT", "NATIVE_CANCELLED" })
+            {
+                var operation = new WindowDispatch { Posted = posted };
+                try
+                {
+                    operation.Run(() => code == "NATIVE_CANCELLED" ? Task.FromCanceled(new CancellationToken(true))
+                        : Task.FromException(new NativeFailure(code, "original"))).GetAwaiter().GetResult();
+                    throw new Exception("Expected a dispatch failure");
+                }
+                catch (OperationCanceledException cancelled) when (!posted && code == "NATIVE_CANCELLED")
+                {
+                    check(cancelled.CancellationToken.IsCancellationRequested, "Pre-dispatch cancellation still signals cancellation");
+                }
+                catch (NativeFailure error)
+                {
+                    check(error.Code == code && error.Message.Contains("partial") == posted,
+                        "Preserve the cause and flag only actual partial delivery: " + code);
+                    if (code == "INPUT_BLOCKED") check(error.Message.Contains("No window messages") == !posted,
+                        "A refused first post explicitly reports zero delivery, never after a partial dispatch");
+                    if (code != "NATIVE_CANCELLED") check(error.Message.Contains("original"), "Preserve diagnostics");
+                }
+            }
+        }
+
         // InputFocus.RequirePosted: surfaces WINDOW_CHANGED or INPUT_BLOCKED instead of silent character loss.
         {
             var validityChecks = 0;

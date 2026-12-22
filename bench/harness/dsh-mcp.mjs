@@ -78,7 +78,7 @@ export async function connectCua({ allowApps = [], consent = 'elicit', startupTi
     const id = ++seq
     return new Promise((resolve, reject) => {
       const timer = setTimeout(() => { pending.delete(id); reject(new Error(`${method} 超时（${timeoutMs} ms）\n${stderr.slice(-2000)}`)) }, timeoutMs)
-      pending.set(id, { resolve: v => { clearTimeout(timer); resolve(v) }, reject: e => { clearTimeout(timer); reject(e) } })
+      pending.set(id, { retire: () => clearTimeout(timer), resolve: v => { clearTimeout(timer); resolve(v) }, reject: e => { clearTimeout(timer); reject(e) } })
       send({ id, method, params })
     })
   }
@@ -106,10 +106,36 @@ export async function connectCua({ allowApps = [], consent = 'elicit', startupTi
       if (result?.isError) throw new Error(`cua_run_code 失败：${text}`)
       return { text, content: result?.content ?? [], ms }
     },
+    async reset() {
+      const result = await request('tools/call', { name: 'cua_reset', arguments: {} }, 90_000)
+      const text = result.content.map(c => c.text).join('\n')
+      if (result.isError) throw new Error(text)
+      return text
+    },
+    // The MCP server need not reply to a cancelled request. The caller must independently
+    // observe a release and a subsequent successful serialized program on this connection.
+    async cancelDuringRun(code, description, observed) {
+      const started = Date.now()
+      const call = request('tools/call', { name: 'cua_run_code', arguments: { code, description, timeoutMs: 60_000 } }, 90_000)
+      const requestId = seq
+      // Do not interpret an early program failure as cancellation.
+      const early = call.then(() => { throw new Error('Program finished before cancellation') })
+      await Promise.race([early, observed()])
+      const waiter = pending.get(requestId)
+      if (!waiter) throw new Error('No in-flight program to cancel')
+      const sent = Date.now()
+      send({ method: 'notifications/cancelled', params: { requestId, reason: 'rc4_mixed_cancel' } })
+      pending.delete(requestId)
+      waiter.retire() // retire the local timer only; no server receipt is inferred
+      return { requestId, started, sent }
+    },
     async close() {
+      const started = Date.now()
       child.stdin.end()
       await Promise.race([exited, delay(3_000)])
-      if (child.exitCode === null) { child.kill(); await Promise.race([exited, delay(3_000)]) }
+      const forced = child.exitCode === null
+      if (forced) { child.kill(); await Promise.race([exited, delay(3_000)]) }
+      return { pid: child.pid, started, finished: Date.now(), forced, code: child.exitCode }
     },
   }
 }

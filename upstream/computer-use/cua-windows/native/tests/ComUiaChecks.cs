@@ -2,6 +2,7 @@
 using System.Runtime.InteropServices;
 using System.Text.Json;
 using System.Windows.Automation;
+using System.Windows.Automation.Text;
 using DeepSeek.Cua.Protocol;
 using DeepSeek.Cua.Windows;
 
@@ -23,6 +24,7 @@ internal static class ComUiaChecks
         CheckErrorMappingAndFallbackBoundary(check);
         CheckComCacheHelpers(check);
         CheckComRawUiaVtableDispatch(check);
+        CheckComUiaElementReadNode(check);
         CheckSnapshotOwnershipAndPinning(check, refuses);
         CheckPatternComDispatch(check);
     }
@@ -499,6 +501,331 @@ internal static class ComUiaChecks
                 "ComVariant.Clear releases real CCW VT_UNKNOWN via ComRawUia.Release");
         }
         finally { ComRawUia.Release(elemPtr); }
+        ComOwnershipTracker.ResetForTests();
+    }
+
+    private sealed class MockTextRange(string documentText, int start, int end) : IUIAutomationTextRange
+    {
+        public string DocumentText { get; } = documentText;
+        public int Start { get; private set; } = start;
+        public int End { get; private set; } = end;
+
+        public void Clone(out IUIAutomationTextRange? clonedRange) =>
+            clonedRange = new MockTextRange(DocumentText, Start, End);
+        public void Compare(IUIAutomationTextRange range, out int areSame) => throw new NotImplementedException();
+        public void CompareEndpoints(int srcEndPoint, IUIAutomationTextRange range, int targetEndPoint, out int compValue) => throw new NotImplementedException();
+        public void ExpandToEnclosingUnit(int textUnit) => throw new NotImplementedException();
+        public void FindAttribute(int attr, ComVariant val, int backward, out IUIAutomationTextRange? found) => throw new NotImplementedException();
+        public void FindText(string text, int backward, int ignoreCase, out IUIAutomationTextRange? found) => throw new NotImplementedException();
+        public void GetAttributeValue(int attr, out ComVariant value) => throw new NotImplementedException();
+        public void GetBoundingRectangles(out nint boundingRects) => throw new NotImplementedException();
+        public void GetEnclosingElement(out IUIAutomationElement? enclosingElement) => throw new NotImplementedException();
+        public void GetText(int maxLength, out string? text)
+        {
+            var slice = DocumentText.Substring(Start, Math.Max(0, End - Start));
+            text = maxLength >= 0 && slice.Length > maxLength ? slice[..maxLength] : slice;
+        }
+        public void Move(int unit, int count, out int moved) => throw new NotImplementedException();
+        public void MoveEndpointByUnit(int endpoint, int unit, int count, out int moved) => throw new NotImplementedException();
+        public void MoveEndpointByRange(int srcEndPoint, IUIAutomationTextRange range, int targetEndPoint)
+        {
+            var other = (MockTextRange)range;
+            var pos = targetEndPoint == (int)TextPatternRangeEndpoint.Start ? other.Start : other.End;
+            if (srcEndPoint == (int)TextPatternRangeEndpoint.Start) Start = pos;
+            else End = pos;
+        }
+        public void Select() => throw new NotImplementedException();
+        public void AddToSelection() => throw new NotImplementedException();
+        public void RemoveFromSelection() => throw new NotImplementedException();
+        public void ScrollIntoView(int alignToTop) => throw new NotImplementedException();
+        public void GetChildren(out IUIAutomationElementArray? children) => throw new NotImplementedException();
+    }
+
+    private sealed class MockTextRangeArray(IUIAutomationTextRange[] items) : IUIAutomationTextRangeArray
+    {
+        public void get_Length(out int length) => length = items.Length;
+        public void GetElement(int index, out IUIAutomationTextRange? element) => element = items[index];
+    }
+
+    private sealed class MockTextPattern(string documentText, int selStart, int selEnd,
+        SupportedTextSelection supported = SupportedTextSelection.Single) : IUIAutomationTextPattern
+    {
+        public void RangeFromPoint(ComPoint pt, out IUIAutomationTextRange? range) => throw new NotImplementedException();
+        public void RangeFromChild(IUIAutomationElement child, out IUIAutomationTextRange? range) => throw new NotImplementedException();
+        public void GetSelection(out IUIAutomationTextRangeArray? ranges) =>
+            ranges = new MockTextRangeArray([new MockTextRange(documentText, selStart, selEnd)]);
+        public void GetVisibleRanges(out IUIAutomationTextRangeArray? ranges) => throw new NotImplementedException();
+        public void get_DocumentRange(out IUIAutomationTextRange? range) =>
+            range = new MockTextRange(documentText, 0, documentText.Length);
+        public void get_SupportedTextSelection(out int supportedTextSelection) =>
+            supportedTextSelection = (int)supported;
+    }
+
+    private sealed class ReadNodeMockElement : IUIAutomationElement
+    {
+        private static readonly HashSet<int> PatternAvailabilityIds =
+            PatternActions.Patterns.Select(p => p.AvailablePropertyId).ToHashSet();
+
+        private readonly Dictionary<int, Func<ComVariant>> props = new();
+        private readonly Dictionary<int, object> patterns = new();
+
+        public List<(int PropId, int IgnoreDefault)> QueriedProps { get; } = [];
+        public int PatternCalls { get; private set; }
+
+        public ReadNodeMockElement SetInt(int propId, int value)
+        {
+            props[propId] = () => new ComVariant { vt = ComVariant.VT_I4, data1 = value };
+            return this;
+        }
+
+        public ReadNodeMockElement SetBool(int propId, bool value)
+        {
+            props[propId] = () => new ComVariant { vt = ComVariant.VT_BOOL, data1 = value ? -1 : 0 };
+            return this;
+        }
+
+        public ReadNodeMockElement SetDouble(int propId, double value)
+        {
+            props[propId] = () =>
+            {
+                var v = new ComVariant { vt = ComVariant.VT_R8 };
+                unsafe
+                {
+                    nint* ptr = &v.data1;
+                    *(double*)ptr = value;
+                }
+                return v;
+            };
+            return this;
+        }
+
+        public ReadNodeMockElement SetString(int propId, string value)
+        {
+            props[propId] = () => new ComVariant { vt = ComVariant.VT_BSTR, data1 = Marshal.StringToBSTR(value) };
+            return this;
+        }
+
+        public ReadNodeMockElement SetBounds(double x, double y, double width, double height)
+        {
+            props[UiaIds.BoundingRectangle] = () =>
+            {
+                var psa = SafeArrayCreateVector(ComVariant.VT_R8, 0, 4);
+                if (psa == 0) throw new OutOfMemoryException("SafeArrayCreateVector(VT_R8) failed");
+                if (SafeArrayAccessData(psa, out var ptr) >= 0)
+                {
+                    try { Marshal.Copy([x, y, width, height], 0, ptr, 4); }
+                    finally { _ = SafeArrayUnaccessData(psa); }
+                }
+                return new ComVariant { vt = ComVariant.VT_ARRAY | ComVariant.VT_R8, data1 = psa };
+            };
+            return this;
+        }
+
+        public ReadNodeMockElement SetPattern(int patternId, object patternObject)
+        {
+            patterns[patternId] = patternObject;
+            return this;
+        }
+
+        public void SetFocus() => throw new NotImplementedException();
+        public int GetRuntimeId(out nint runtimeId) => throw new NotImplementedException();
+        public void FindFirst(int scope, IUIAutomationCondition condition, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAll(int scope, IUIAutomationCondition condition, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public void FindFirstBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? found) => throw new NotImplementedException();
+        public void FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElementArray? found) => throw new NotImplementedException();
+        public int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? updatedElement) => throw new NotImplementedException();
+        public int GetCurrentPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCachedPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal)
+        {
+            QueriedProps.Add((propertyId, ignoreDefaultValue));
+            if (props.TryGetValue(propertyId, out var factory))
+            {
+                retVal = factory();
+                return 0;
+            }
+            if (ignoreDefaultValue == 0 && (propertyId == UiaIds.IsPassword || PatternAvailabilityIds.Contains(propertyId)))
+            {
+                retVal = new ComVariant { vt = ComVariant.VT_BOOL, data1 = 0 };
+                return 0;
+            }
+            retVal = default;
+            return UiaIds.UIA_E_NOTSUPPORTED;
+        }
+        public int GetCurrentPatternAs(int patternId, ref Guid riid, out object? patternObject)
+        {
+            PatternCalls++;
+            if (patterns.TryGetValue(patternId, out var obj))
+            {
+                patternObject = obj;
+                return 0;
+            }
+            patternObject = null;
+            return UiaIds.E_NOINTERFACE;
+        }
+        public int GetCachedPatternAs(int patternId, ref Guid riid, out object? patternObject) => throw new NotImplementedException();
+        public int GetCurrentPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedPattern(int patternId, out object? patternObject) => throw new NotImplementedException();
+        public int GetCachedParent(out IUIAutomationElement? parent) => throw new NotImplementedException();
+        public int GetCachedChildren(out IUIAutomationElementArray? arr) => throw new NotImplementedException();
+    }
+
+    private static void CheckComUiaElementReadNode(Action<bool, string> check)
+    {
+        ComOwnershipTracker.ResetForTests();
+        var ctx = new RequestContext();
+        static ComUiaElement Wrap(ReadNodeMockElement mock) =>
+            new(Marshal.GetComInterfaceForObject(mock, typeof(IUIAutomationElement)));
+
+        // Case 1: Button + pattern-guarded skip + bounds cache reuse.
+        {
+            var mock = new ReadNodeMockElement()
+                .SetInt(UiaIds.ControlType, UiaIds.ButtonControlType)
+                .SetString(UiaIds.Name, "Save")
+                .SetString(UiaIds.HelpText, "Save file")
+                .SetString(UiaIds.AutomationId, "btnSave")
+                .SetBool(UiaIds.IsEnabled, true)
+                .SetBool(UiaIds.HasKeyboardFocus, false)
+                .SetBounds(10, 20, 100, 30)
+                .SetBool(UiaIds.IsInvokePatternAvailable, true);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.ControlType == "Button" && node.Name == "Save" && node.HelpText == "Save file"
+                && node.AutomationId == "btnSave" && node.Enabled == true && node.Focused == false
+                && !node.HasValue && node.Value is null && node.ValueWritable is null
+                && node.Selected is null && node.Expanded is null && !node.HasSelection
+                && node.Patterns.SequenceEqual(["Invoke"])
+                && node.Bounds == (10, 20, 100, 30),
+                "ReadNode reads Button cached properties and bounds accurately");
+
+            int[] skippedProps =
+            [
+                UiaIds.ValueValue, UiaIds.ValueIsReadOnly,
+                UiaIds.RangeValueValue, UiaIds.RangeValueIsReadOnly,
+                UiaIds.ToggleState, UiaIds.ExpandCollapseState, UiaIds.SelectionItemIsSelected,
+            ];
+            check(skippedProps.All(id => mock.QueriedProps.All(q => q.PropId != id)),
+                "ReadNode skips pattern-guarded properties when patterns are absent");
+
+            var requiredZeroDefault = PatternActions.Patterns.Select(p => p.AvailablePropertyId)
+                .Concat([UiaIds.IsPassword, UiaIds.IsEnabled, UiaIds.HasKeyboardFocus]);
+            check(requiredZeroDefault.All(id => mock.QueriedProps.Any(q => q.PropId == id && q.IgnoreDefault == 0)),
+                "ReadNode queries IsPassword, IsEnabled, HasKeyboardFocus, and pattern flags with ignoreDefaultValue=0");
+
+            var boundsQueriesBefore = mock.QueriedProps.Count(c => c.PropId == UiaIds.BoundingRectangle);
+            var cached = elem.TryGetCachedBounds();
+            var boundsQueriesAfter = mock.QueriedProps.Count(c => c.PropId == UiaIds.BoundingRectangle);
+            check(boundsQueriesBefore == 1 && boundsQueriesAfter == 1 && cached == (10, 20, 100, 30),
+                "TryGetCachedBounds reuses bounds cached by ReadNode without querying again");
+        }
+
+        // Case 2: ValuePattern writable / read-only / unknown.
+        foreach (var (readOnly, expectedWritable) in new (bool?, string)[] { (false, "true"), (true, "false"), (null, "unknown") })
+        {
+            var mock = new ReadNodeMockElement()
+                .SetBool(UiaIds.IsValuePatternAvailable, true)
+                .SetString(UiaIds.ValueValue, "hello");
+            if (readOnly is bool ro) mock.SetBool(UiaIds.ValueIsReadOnly, ro);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.HasValue && node.Value == "hello" && node.ValueWritable == expectedWritable,
+                $"ReadNode maps ValuePattern IsReadOnly={readOnly?.ToString() ?? "absent"} to ValueWritable={expectedWritable}");
+        }
+
+        // Case 3: IsPassword=true suppresses ValueValue & TextPattern.
+        {
+            var mock = new ReadNodeMockElement()
+                .SetInt(UiaIds.ControlType, UiaIds.EditControlType)
+                .SetBool(UiaIds.IsPassword, true)
+                .SetBool(UiaIds.IsValuePatternAvailable, true)
+                .SetBool(UiaIds.IsTextPatternAvailable, true)
+                .SetString(UiaIds.ValueValue, "secret")
+                .SetBool(UiaIds.ValueIsReadOnly, false)
+                .SetPattern(UiaIds.TextPattern, new MockTextPattern("secret", 0, 6));
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.HasValue && node.Value is null && node.ValueWritable == "true"
+                && !node.HasSelection && node.SelectedText is null && node.Selection is null && node.SelectionWritable is null
+                && mock.QueriedProps.All(q => q.PropId != UiaIds.ValueValue)
+                && mock.PatternCalls == 0,
+                "ReadNode suppresses ValueValue and TextPattern access when IsPassword=true");
+        }
+
+        // Case 4: Non-password TextPattern + single selection + Document fallback.
+        {
+            var mock = new ReadNodeMockElement()
+                .SetInt(UiaIds.ControlType, UiaIds.DocumentControlType)
+                .SetBool(UiaIds.IsPassword, false)
+                .SetBool(UiaIds.IsTextPatternAvailable, true)
+                .SetPattern(UiaIds.TextPattern, new MockTextPattern("Hello world!", 6, 11));
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.HasValue && node.Value == "Hello world!" && node.ValueWritable == "unknown"
+                && node.HasSelection && node.SelectionWritable == true
+                && node.SelectedText == "world" && node.Selection == new TextMatch(6, 5)
+                && mock.PatternCalls == 1 && ComOwnershipTracker.Snapshot().LiveTransient == 0,
+                "ReadNode reads TextPattern document, selection, and Document fallback with zero transient leaks");
+        }
+
+        // Case 5: RangeValuePattern.
+        foreach (var (readOnly, expectedWritable) in new[] { (false, "true"), (true, "false") })
+        {
+            var mock = new ReadNodeMockElement()
+                .SetInt(UiaIds.ControlType, UiaIds.SliderControlType)
+                .SetBool(UiaIds.IsRangeValuePatternAvailable, true)
+                .SetDouble(UiaIds.RangeValueValue, 42.5)
+                .SetBool(UiaIds.RangeValueIsReadOnly, readOnly);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.HasValue && node.Value == "42.5" && node.ValueWritable == expectedWritable,
+                $"ReadNode reads RangeValuePattern with IsReadOnly={readOnly}");
+        }
+
+        // Case 6: Toggle / ExpandCollapse / SelectionItem / Edit fallback.
+        foreach (var (toggleState, expectedValue) in new[] { (0, "false"), (1, "true"), (2, "mixed") })
+        {
+            var mock = new ReadNodeMockElement()
+                .SetBool(UiaIds.IsTogglePatternAvailable, true)
+                .SetInt(UiaIds.ToggleState, toggleState);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.HasValue && node.Value == expectedValue,
+                $"ReadNode maps ToggleState={toggleState} to {expectedValue}");
+        }
+        foreach (var (ecState, expectedExpanded) in new (int, bool?)[] { (0, false), (1, true), (2, null) })
+        {
+            var mock = new ReadNodeMockElement()
+                .SetBool(UiaIds.IsExpandCollapsePatternAvailable, true)
+                .SetInt(UiaIds.ExpandCollapseState, ecState);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.Expanded == expectedExpanded,
+                $"ReadNode maps ExpandCollapseState={ecState} to {expectedExpanded?.ToString() ?? "null"}");
+        }
+        foreach (var selected in new[] { true, false })
+        {
+            var mock = new ReadNodeMockElement()
+                .SetBool(UiaIds.IsSelectionItemPatternAvailable, true)
+                .SetBool(UiaIds.SelectionItemIsSelected, selected);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.Selected == selected,
+                $"ReadNode maps SelectionItemIsSelected={selected}");
+        }
+        {
+            var mock = new ReadNodeMockElement().SetInt(UiaIds.ControlType, UiaIds.EditControlType);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(!node.HasValue && node.Value is null && node.ValueWritable == "unknown",
+                "ReadNode sets ValueWritable=unknown for Edit without Value/RangeValue/Text patterns");
+        }
+
+        // Case 7: Ownership tracker balance.
+        var snap = ComOwnershipTracker.Snapshot();
+        check(snap.LiveElements == 0 && snap.LiveTransient == 0
+            && snap.TotalElementsAcquired > 0 && snap.TotalElementsAcquired == snap.TotalElementsReleased,
+            "ReadNode checks leave ComOwnershipTracker balanced with zero live elements or transients");
         ComOwnershipTracker.ResetForTests();
     }
 

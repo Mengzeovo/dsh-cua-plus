@@ -41,7 +41,7 @@ internal sealed class ClipboardPaste
 
     internal async Task Paste(WindowState window, string text, string format, int maximumBytes, RequestContext context)
     {
-        await context.Sta.Invoke(control =>
+        var post = await context.Sta.Invoke(control =>
         {
             SetClipboard(control, text, format, maximumBytes);
 
@@ -49,8 +49,8 @@ internal sealed class ClipboardPaste
             // WM_COMMAND is application-specific and almost deprecated in modern applications.
             // Only Ctrl+V is the convention, which is also used by Win+V clipboard.
             // VK_V works for all keyboard layouts.
-            Input.PressWindowVk(window, Forms.Keys.V, false, [Forms.Keys.ControlKey], context);
-            return true;
+            return Input.ResolvePasteChord(window, Forms.Keys.V, false, [Forms.Keys.ControlKey], context);
         }, context.Cancellation);
+        await post();
     }
 }

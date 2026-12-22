@@ -13,7 +13,7 @@ internal readonly record struct WindowGeometry(Win32.Rect Pixels, uint Dpi)
     internal Bounds Bounds => new(Pixels.Left, Pixels.Top, Pixels.Width, Pixels.Height);
 }
 
-internal readonly record struct WindowMouseCapture(nint Recipient, uint Buttons);
+internal readonly record struct WindowMouseCapture(nint Recipient, uint Buttons, RecipientWatch Watch);
 internal readonly record struct WindowMouseDown(nint Recipient, string Button, Win32.Point Position, long Time);
 
 internal sealed class WindowState(ResolvedWindow window)
@@ -34,7 +34,7 @@ internal sealed class WindowState(ResolvedWindow window)
             throw new NativeFailure("PERMISSION_DENIED", "The window belongs to a process with higher privileges than the CUA helper; only screenshots are allowed");
     }
 
-    internal HashSet<Forms.Keys> PressedKeys { get; } = [];
+    internal HashSet<(Forms.Keys Key, bool Extended)> PressedKeys { get; } = [];
     internal Win32.Point? MousePosition { get; set; }
     internal WindowMouseCapture? MouseCapture { get; set; }
     internal WindowMouseDown? LastMouseDown { get; set; }

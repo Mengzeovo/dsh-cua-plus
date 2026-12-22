@@ -4,7 +4,28 @@ using DeepSeek.Cua.Protocol;
 namespace DeepSeek.Cua.Windows;
 
 internal sealed class ClientState { }
-internal sealed class RequestContext { }
+
+internal sealed class MtaDispatcher
+{
+    internal void EnqueueRelease(Action release) => release();
+}
+
+internal sealed class WindowState
+{
+    internal bool IsCurrent => true;
+}
+
+internal sealed class RequestContext
+{
+    internal NativeConfig Config { get; init; } = new(
+        8192, 8192, 5000, 0, 5000, 5000, 1000, 50, 5000, 50,
+        new InputGapConfig(null, new InputGapPolicy(1000, 4000, InputEvents.Keyboard), new InputGapPolicy(500, 1000, InputEvents.All)));
+    internal TimeSpan Elapsed => TimeSpan.Zero;
+    internal CancellationToken Cancellation => CancellationToken.None;
+    internal MtaDispatcher Mta { get; } = new();
+    internal T Ax<T>(Func<T> call) => call();
+    internal void Check() => Cancellation.ThrowIfCancellationRequested();
+}
 
 internal sealed partial class DesktopExecutor(SemaphoreSlim queue, Func<long> clock, Func<InputEvents, long?> sample,
     Func<int, CancellationToken, Task> wait, Func<Func<Func<Task>, Task>, Task<object>> action)

@@ -160,7 +160,7 @@ internal sealed class StaDispatcher : IAsyncDisposable
 }
 
 internal sealed class RequestContext(NativeConfig config, CancellationToken cancellation, MtaDispatcher mta, StaDispatcher sta,
-    Action<NativeFailure> reportFailure, HeldInputs heldInputs)
+    Action<NativeFailure> reportFailure, HeldInputs heldInputs, StaDispatcher inputThread)
 {
     private readonly Stopwatch clock = Stopwatch.StartNew();
     /// <summary>Time since the helper began to execute the request.</summary>
@@ -170,7 +170,18 @@ internal sealed class RequestContext(NativeConfig config, CancellationToken canc
     internal MtaDispatcher Mta { get; } = mta;
     internal StaDispatcher Sta { get; } = sta;
     internal HeldInputs HeldInputs { get; } = heldInputs;
+    private WindowDispatch? dispatch;
+    internal WindowDispatch Dispatch => dispatch ??= new();
     internal void Check() => Cancellation.ThrowIfCancellationRequested();
+
+    // Short gestures own a temporary watch. Keep ownership visible even if cancellation
+    // wins the observation STA post-work check after the hooks were registered.
+    internal async Task<RecipientWatch> Watch(WindowState window, nint recipient)
+    {
+        RecipientWatch? watch = null;
+        try { return await inputThread.Invoke(_ => watch = new RecipientWatch(inputThread, window, recipient), Cancellation); }
+        catch { watch?.Dispose(); throw; }
+    }
 
     internal T Ax<T>(Func<T> call)
     {

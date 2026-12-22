@@ -94,7 +94,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             return activity.Take(state.Connection, key is null ? null : Guid.ParseExact(key, "D"))
                 .Select(row => new { appHandle = row.AppHandle, windowId = row.WindowId, source = row.Source }).ToArray();
         }
-        var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs);
+        var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs, inputThread);
         // A screenshot holds the queue only while it resolves its window; the capture runs beside other operations.
         // It has no position, so it never waits for the client and has no turn to give up.
         if (request.Method == "screenshot")
@@ -200,7 +200,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             case "requestPermission" or "openPermissionSettings":
                 throw new NativeFailure("UNSUPPORTED", "Windows desktop access has no macOS permission switches; inspect the Windows session status");
             case "getHeldInputs": return Acting(() => inputs.Get(state.Connection));
-            case "releaseHeldInputs": return Acting(() => inputs.Release(state.Connection, cancellation));
+            case "releaseHeldInputs":
+                return new(async () => await sta.Invoke(_ => inputs.Release(state.Connection, cancellation), cancellation));
             case "sendKeyEvent":
             {
                 var handle = String(parameters, "appHandle");
@@ -208,8 +209,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 if (!Flag(parameters, "useSystemInput"))
                 {
                     var target = Selected(state.App(handle), parameters, context);
-                    var post = await sta.Invoke(_ => Input.ResolveWindowKeyEvent(target, String(parameters, "key"), down, context), cancellation);
-                    return new(async () => { await sta.Invoke(post, cancellation); return Completed(target); });
+                    var post = await sta.Invoke(_ => Input.ResolveWindowKeyEvent(state.Connection, handle, target, String(parameters, "key"), down, context, inputThread), cancellation);
+                    return new(async () => Completed(target, dispatched: await post()));
                 }
                 var name = Input.HoldKeyName(String(parameters, "key"));
                 // A release must reach its key, so nothing here refuses it.
@@ -235,7 +236,12 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     });
                 }
                 var post = await sta.Invoke(_ => Input.ResolvePressWindowKey(target, String(parameters, "key"), Modifiers(parameters), context), cancellation);
-                return new(async () => { await sta.Invoke(post, cancellation); return Completed(target); });
+                return new(async () =>
+                {
+                    try { await context.Dispatch.Run(post); }
+                    finally { if (context.Dispatch.Posted) Record(target); }
+                    return SampleActionResult();
+                });
             }
             case "toggleMouse":
             {
@@ -250,8 +256,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 {
                     var app = state.App(handle);
                     var window = Selected(app, parameters, context);
-                    var post = await sta.Invoke(_ => Input.ResolveToggleWindowMouse(app, window, name, down, context), cancellation);
-                    return new(async () => { await sta.Invoke(post, cancellation); return Completed(window); });
+                    var post = await sta.Invoke(_ => Input.ResolveToggleWindowMouse(state.Connection, app, window, name, down, context, inputThread), cancellation);
+                    return new(async () => Completed(window, dispatched: await post()));
                 }
                 var recipient = state.App(handle);
                 var before = Win32.GetForegroundWindow();
@@ -370,7 +376,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     target.MarkAction();
                     activity.Dispatch(state.Connection, app.Handle, target.Id, target.ProcessId, typing);
                 });
-                return new(async () => { await type(); return SampleActionResult(foreground); });
+                return new(async () => { await context.Dispatch.Run(type); return SampleActionResult(foreground); });
             }
             case "paste":
             {
@@ -380,8 +386,9 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var maximumBytes = parameters.GetProperty("maxClipboardBytes").GetInt32();
                 return new(async () =>
                 {
-                    await clipboard.Paste(target, text, format, maximumBytes, context);
-                    return completed(target, foreground, true);
+                    try { await context.Dispatch.Run(() => clipboard.Paste(target, text, format, maximumBytes, context)); }
+                    finally { if (context.Dispatch.Posted) record(target); }
+                    return SampleActionResult(foreground);
                 });
             }
             case "scroll":
@@ -474,13 +481,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     internal async Task ReleaseConnection(ClientState state, int graceMs)
     {
         activity.Disconnect(state.Connection);
-        await inputs.ReleaseOnDisconnect(state.Connection, queue, graceMs);
-        var windows = state.Apps.Values.SelectMany(app => app.Windows.Values).ToArray();
-        if (windows.Length != 0)
-        {
-            try { await sta.Invoke(() => Input.ReleaseWindowInputs(windows), CancellationToken.None); }
-            catch (Exception error) { _ = error; /* The disconnected owner cannot retry a background release. */ }
-        }
+        await inputs.ReleaseOnDisconnect(state.Connection, queue, graceMs, sta.Invoke);
         try
         {
             await mta.Invoke(() => { state.ClearSnapshots(); return true; }, CancellationToken.None)

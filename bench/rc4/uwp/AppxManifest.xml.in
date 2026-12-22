@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<Package xmlns="http://schemas.microsoft.com/appx/manifest/foundation/windows10"
+         xmlns:uap="http://schemas.microsoft.com/appx/manifest/uap/windows10" IgnorableNamespaces="uap">
+  <Identity Name="Dsh.Cua.Uwp.RUNID" Publisher="CN=DshCuaIsolatedFixture" Version="1.0.0.0" ProcessorArchitecture="x64" />
+  <Properties>
+    <DisplayName>UWP RUNID</DisplayName>
+    <PublisherDisplayName>DSH CUA isolated fixture</PublisherDisplayName>
+    <Logo>StoreLogo.png</Logo>
+  </Properties>
+  <Dependencies>
+    <TargetDeviceFamily Name="Windows.Desktop" MinVersion="10.0.19041.0" MaxVersionTested="10.0.22621.0" />
+    <PackageDependency Name="Microsoft.VCLibs.140.00" MinVersion="14.0.0.0" Publisher="CN=Microsoft Corporation, O=Microsoft Corporation, L=Redmond, S=Washington, C=US" />
+  </Dependencies>
+  <Resources><Resource Language="en-US" /></Resources>
+  <Applications>
+    <Application Id="App" Executable="UwpFixture.exe" EntryPoint="UwpFixture.App">
+      <uap:VisualElements DisplayName="UWP RUNID" Description="Isolated UWP window fixture" BackgroundColor="#005556"
+                          Square150x150Logo="Tile.png" Square44x44Logo="Icon.png">
+        <uap:SplashScreen Image="Splash.png" />
+      </uap:VisualElements>
+    </Application>
+  </Applications>
+</Package>
