@@ -72,7 +72,8 @@ export function createWebTarget({ runTag = 'run' } = {}) {
                 via: String(body.via ?? ''), field: String(body.field ?? ''),
                 ...(typeof body.valueHash === 'string' && /^[0-9a-f]{16}$/.test(body.valueHash) ? { valueHash: body.valueHash } : {}),
                 ...(Number.isInteger(body.valueLen) ? { valueLen: body.valueLen } : {}),
-                pageWall: body.pageWall, pagePerf: body.pagePerf,
+                ...(Number.isFinite(body.pageWall) ? { eventAt: body.pageWall } : {}),
+                pagePerf: body.pagePerf,
               }
               receipts.push(clean)
               res.writeHead(200, { 'content-type': 'application/json' }); res.end('{"ok":true}')

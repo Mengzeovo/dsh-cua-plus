@@ -31,11 +31,24 @@ function redactText(text) {
     .replace(/[A-Za-z]:\\[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
     .replace(/[A-Za-z]:\/[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
     .replace(/\\\\[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
-    .replace(/\/(?:Users|home|tmp|var|etc)\/[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
+    .replace(/["']\/(?!\/)[^"'\r\n]*["']/g, '[已脱敏路径]')
+    .replace(/(?:https?|file):\/\/[^\s"'<>|，。；]+/gi, '[已脱敏链接]')
+    .replace(/(?<![A-Za-z0-9:])\/(?![\s/])[^\s"'<>|，。；、\\/]*(?:\/[^\s"'<>|，。；、\\/]+)*/g, '[已脱敏路径]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[已脱敏邮箱]')
     .replace(/\b(?:sk|pk|rk|ghp|gho|xox[baprs])[-_][A-Za-z0-9_-]{8,}\b/g, '[已脱敏凭据]')
-    .replace(/https?:\/\/[^\s]+/g, '[已脱敏链接]')
     .replace(/\d{12,}/g, '[已脱敏号码]')
+}
+
+const SAFE_LABEL_RE = /^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$/
+const SAFE_ERROR_CODE_RE = /^[A-Z][A-Z0-9_]{0,63}$/
+function safeLabel(value) {
+  return typeof value === 'string' && SAFE_LABEL_RE.test(value) ? value : null
+}
+function safeRouteText(value) {
+  return typeof value === 'string' ? redactText(value).slice(0, 64) : null
+}
+function safeErrorCode(value, fallback) {
+  return typeof value === 'string' && SAFE_ERROR_CODE_RE.test(value) ? value : fallback
 }
 
 const CANDIDATE_KEYS = new Set(['role', 'label', 'state'])
@@ -124,7 +137,7 @@ function checkGrant(grant) {
   if (grant.enabled !== true) return 'FAST_ROUTE_DISABLED'
   if (!grant.route || typeof grant.route.provider !== 'string' || !grant.route.provider || typeof grant.route.model !== 'string' || !grant.route.model) return 'INVALID_GRANT'
   if (grant.dataDestination !== grant.route.provider) return 'DESTINATION_NOT_ALLOWED'
-  if (typeof grant.permissionSource !== 'string' || grant.permissionSource.trim().length === 0) return 'INVALID_GRANT'
+  if (safeLabel(grant.permissionSource) === null) return 'INVALID_GRANT'
   if (typeof grant.reasoningEffort !== 'string' || !grant.reasoningEffort || !Array.isArray(grant.reasoningEfforts) || !grant.reasoningEfforts.includes(grant.reasoningEffort)) return 'EFFORT_NOT_ALLOWED'
   if (!Number.isInteger(grant.maxInputBytes) || grant.maxInputBytes <= 0 || grant.maxInputBytes > HARD_LIMITS.maxInputBytes) return 'INVALID_GRANT'
   if (!Number.isInteger(grant.maxOutputTokens) || grant.maxOutputTokens <= 0 || grant.maxOutputTokens > HARD_LIMITS.maxOutputTokens) return 'INVALID_GRANT'
@@ -198,10 +211,28 @@ export function createModelRouteManager(host, options = {}) {
   const sessions = new Set()
   const resolvePolicy = options.policyResolver ?? defaultHostPolicyResolver(host)
   const unredactablePatterns = Array.isArray(options.unredactablePatterns) ? options.unredactablePatterns : []
+  // 仅使用宿主/测试提供的底层适配器接收请求计数器；未注入时专用请求数不可观察，恒记 null，绝不拿 stream 入口次数冒充。
+  const dedicatedRequestCounter = typeof options.dedicatedRequestCounter === 'function' ? options.dedicatedRequestCounter : null
+  const readDedicatedCounter = () => {
+    if (!dedicatedRequestCounter) return null
+    try {
+      const v = dedicatedRequestCounter()
+      return Number.isSafeInteger(v) && v >= 0 ? v : null
+    } catch { return null }
+  }
+  const dedicatedDeltaSince = (since) => {
+    const now = readDedicatedCounter()
+    return now !== null && since !== null && now >= since ? now - since : null
+  }
   let taskCounter = 0
   let managerClosed = false
   const manager = {
-    startTask({ taskId, mainRoute, grant: rawGrant }) {
+    startTask({ taskId, mainRoute, grant: rawGrant } = {}) {
+      // 冻结主模型基准路线快照：调用方后续改写原对象不会改变“非主模型”核对基准。
+      const mainRouteSnapshot = mainRoute && typeof mainRoute === 'object'
+        ? Object.freeze({ provider: typeof mainRoute.provider === 'string' ? mainRoute.provider.trim() : '', model: typeof mainRoute.model === 'string' ? mainRoute.model.trim() : '' })
+        : null
+      const sessionStartDedicated = readDedicatedCounter()
       taskCounter += 1
       const sessionToken = taskCounter
       const grant = snapshotGrant(rawGrant)
@@ -224,14 +255,16 @@ export function createModelRouteManager(host, options = {}) {
         async judge(input, opts = {}) {
           const startedAt = Date.now()
           const startEpoch = epoch
+          const judgeStartDedicated = readDedicatedCounter()
           const entry = {
-            seq: auditLog.length + 1, taskId: typeof taskId === 'string' ? taskId.slice(0, 64) : '',
+            seq: auditLog.length + 1, taskId: safeLabel(taskId),
             outcome: 'refused', code: 'UNKNOWN',
-            permissionSource: typeof grant?.permissionSource === 'string' && grant.permissionSource ? grant.permissionSource.slice(0, 64) : null,
-            requestedRoute: grant?.route ? { provider: grant.route.provider ?? null, model: grant.route.model ?? null, reasoningEffort: grant.reasoningEffort ?? null } : null,
-            resolvedRoute: null, dataDestination: typeof grant?.dataDestination === 'string' ? grant.dataDestination : null,
+            permissionSource: safeLabel(grant?.permissionSource),
+            requestedRoute: grant?.route ? { provider: safeRouteText(grant.route.provider), model: safeRouteText(grant.route.model), reasoningEffort: safeLabel(grant.reasoningEffort) } : null,
+            resolvedRoute: null, dataDestination: safeRouteText(grant?.dataDestination),
             inputBytes: 0, candidateCount: Array.isArray(input?.candidates) ? input.candidates.length : 0,
             durationMs: 0, usage: null, cost: null, timeoutMs: grant?.timeoutMs ?? null,
+            dedicatedRequests: null, streamAttempts: 0,
             cleanup: 'not-started', inFlightAfter: 0, lateResultDiscarded: false,
           }
           const token = {}
@@ -249,8 +282,9 @@ export function createModelRouteManager(host, options = {}) {
             entry.code = code
             entry.inFlightAfter = activeTokens.size
             entry.durationMs = Math.max(0, Date.now() - startedAt)
+            entry.dedicatedRequests = dedicatedDeltaSince(judgeStartDedicated)
             auditLog.push(Object.freeze({ ...entry }))
-            return { outcome, code, auditSeq: entry.seq, ...extra }
+            return { outcome, code, auditSeq: entry.seq, dedicatedRequests: entry.dedicatedRequests, ...extra }
           }
           let timeoutTriggered = false
           const abortOutcome = () => {
@@ -267,6 +301,8 @@ export function createModelRouteManager(host, options = {}) {
           if (opts.signal?.aborted) return finish('cancelled', 'TASK_CANCELLED')
           const grantCode = checkGrant(grant)
           if (grantCode) return finish('refused', grantCode)
+          if (!mainRouteSnapshot || !mainRouteSnapshot.provider || !mainRouteSnapshot.model) return finish('refused', 'MAIN_ROUTE_UNKNOWN')
+          if (grant.route.provider === mainRouteSnapshot.provider && grant.route.model === mainRouteSnapshot.model) return finish('refused', 'NON_MAIN_ROUTE_REQUIRED')
           if (activeTokens.size > 0) return finish('refused', 'JUDGMENT_IN_FLIGHT')
 
           activeTokens.add(token)
@@ -320,7 +356,7 @@ export function createModelRouteManager(host, options = {}) {
               entry.lateResultDiscarded = true
               const a = abortOutcome(); return finish(a.outcome, a.code)
             }
-            entry.resolvedRoute = { provider: call.config.provider, model: call.config.model, reasoningEffort: call.config.reasoningEffort ?? null }
+            entry.resolvedRoute = { provider: safeRouteText(call.config.provider), model: safeRouteText(call.config.model), reasoningEffort: safeLabel(call.config.reasoningEffort) }
             // prepare 完成后必须重查过期与宿主策略，并核对实际生效档位与输出额度。
             const expiredOrInvalid = checkGrant(grant)
             if (expiredOrInvalid) return finish('refused', expiredOrInvalid)
@@ -343,6 +379,7 @@ export function createModelRouteManager(host, options = {}) {
               return finish('refused', 'CALL_QUOTA_EXCEEDED')
             }
             callsDispatched += 1
+            entry.streamAttempts += 1
             const texts = new Map()
             let finishReason
             let toolSeen = false
@@ -378,7 +415,7 @@ export function createModelRouteManager(host, options = {}) {
                 entry.lateResultDiscarded = true
                 const a = abortOutcome(); return finish(a.outcome, a.code)
               }
-              return finish('failed', typeof err?.code === 'string' && err.code ? err.code.slice(0, 64) : 'MODEL_STREAM_REJECTED')
+              return finish('failed', safeErrorCode(err?.code, 'MODEL_STREAM_REJECTED'))
             }
             entry.cleanup = 'completed'
             if (signal.aborted || state !== 'active' || epoch !== startEpoch) {
@@ -397,7 +434,7 @@ export function createModelRouteManager(host, options = {}) {
             if (toolSeen || finishReason?.kind === 'tool-calls') return finish('invalid-output', 'TOOL_USE_FORBIDDEN')
             if (!finishReason || !iteratorCompleted) return finish('invalid-output', 'STREAM_INCOMPLETE')
             if (finishReason.kind === 'max-tokens') return finish('invalid-output', 'OUTPUT_TRUNCATED')
-            if (finishReason.kind === 'error') return finish('failed', finishReason.failure?.code || 'MODEL_PROVIDER_ERROR')
+            if (finishReason.kind === 'error') return finish('failed', safeErrorCode(finishReason.failure?.code, 'MODEL_PROVIDER_ERROR'))
             if (finishReason.kind === 'aborted') {
               if (timeoutTriggered) return finish('timeout', 'MODEL_ROUTE_TIMEOUT')
               return finish('cancelled', state === 'revoked' ? 'GRANT_REVOKED' : 'MODEL_CALL_ABORTED')
@@ -415,7 +452,7 @@ export function createModelRouteManager(host, options = {}) {
           }
         },
         audit: () => auditLog.map((e) => ({ ...e, requestedRoute: e.requestedRoute && { ...e.requestedRoute }, resolvedRoute: e.resolvedRoute && { ...e.resolvedRoute }, usage: e.usage && { ...e.usage } })),
-        status: () => ({ taskId, state, inFlight: activeTokens.size }),
+        status: () => ({ taskId: safeLabel(taskId), state, inFlight: activeTokens.size, dedicatedRequests: dedicatedDeltaSince(sessionStartDedicated), dedicatedRequestsObserved: dedicatedRequestCounter !== null }),
         cancel: () => abortSession('cancelled'),
         revoke: () => abortSession('revoked'),
         close: () => { abortSession('closed'); sessions.delete(session) },

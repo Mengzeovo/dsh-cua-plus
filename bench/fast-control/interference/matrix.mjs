@@ -27,7 +27,7 @@ const s = (id, variant, extra) => ({
 export const SCENARIOS = [
   s('T1', 'unattended', { mode: 'unattended', description: 'T1 无人操作：只任务自己操作 B，核对虚假提醒/停顿/自行切前台' }),
   s('T1', 'browser-windows', { topologyKind: 'browser-two-windows', interference: 'none', description: 'T1 浏览器两个独立顶层窗口对照（--app= 独立 HWND/windowId）' }),
-  s('T1', 'other-mode-control', { mode: 'any', interference: 'none', description: 'T1 在其他模式下作为无外部活动对照轮' }),
+  s('T1', 'other-mode-control', { topologyKind: 'same-app-sibling', mode: 'any', interference: 'none', description: 'T1 同应用两个独立顶层窗口（同可执行文件、不同 HWND/windowId）无外部活动对照轮' }),
   s('T2', 'a-click', { interference: 'a-click', description: 'T2 只在 A 点击（A 为真实输入者；人机模式须另获人机许可）' }),
   s('T3', 'a-type', { interference: 'a-type', description: 'T3 只在 A 键入（后台窗口消息打字与全局输入静默交叉核对）' }),
   s('T4', 'a-scroll', { interference: 'a-scroll', description: 'T4 只在 A 滚动' }),

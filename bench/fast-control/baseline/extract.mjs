@@ -227,12 +227,15 @@ function analyzeSession(parsed, options) {
   const notes = []
   const turnStarts = ev.filter(e => e.type === 'turn/start')
   const turnEnds = ev.filter(e => e.type === 'turn/end')
-  const lastTurnEnd = turnEnds.at(-1) ?? null
-  const startMs = turnStarts[0]?.time ?? (Number.isFinite(options.roundStartedAtMs) ? options.roundStartedAtMs : null)
-  const endMs = lastTurnEnd?.time ?? (Number.isFinite(options.roundEndedAtMs) ? options.roundEndedAtMs : null)
+  const firstTurn = turnStarts[0] ?? null
+  const taskTurnId = firstTurn?.data?.turn ?? null
+  // 端到端只认对应的 turn/start 与同一 turn 的 turn/end，绝不拿外部 roundEndedAtMs 兜底补齐。
+  const correspondingEnd = taskTurnId !== null ? (turnEnds.find(x => x.data?.turn === taskTurnId) ?? null) : null
+  const startMs = Number.isFinite(firstTurn?.time) ? firstTurn.time : null
+  const endMs = Number.isFinite(correspondingEnd?.time) ? correspondingEnd.time : null
   const externalWallMs = Number.isFinite(options.roundStartedAtMs) && Number.isFinite(options.roundEndedAtMs)
     ? Math.max(0, options.roundEndedAtMs - options.roundStartedAtMs) : null
-  const turnReason = lastTurnEnd?.data?.reason ?? null
+  const turnReason = correspondingEnd?.data?.reason ?? null
   const completedTurn = turnReason?.kind === 'completed'
   const timedOut = options.timedOut === true || turnReason?.kind === 'timeout' || turnReason?.kind === 'timed_out'
   const timingsAvailable = Number.isFinite(startMs) && ev.some(e => Number.isFinite(e.time))
@@ -264,8 +267,13 @@ function analyzeSession(parsed, options) {
   const modelKeys = new Map()
   const observedModels = []
   let headerConfig = null
+  const observedEfforts = new Set()
   for (const e of ev) {
-    if (e.type === 'request/header' && e.data?.header?.config) headerConfig = e.data.header.config
+    if (e.type === 'request/header' && e.data?.header?.config) {
+      headerConfig = e.data.header.config
+      const eff = headerConfig.reasoningEffort ?? headerConfig.effort
+      if (typeof eff === 'string' && eff) observedEfforts.add(eff)
+    }
     if (e.type === 'llm/retry') retries++
     if (e.type === 'session/title-llm-request') titleRequests++
     if (e.type === 'compaction/start') compactionStarts++
@@ -372,8 +380,16 @@ function analyzeSession(parsed, options) {
     const firstCommitted = committedTimes.length ? Math.min(...committedTimes) : null
     const finishT = s.committed ? streamFinishTime(s.committed.data?.stream) : null
     const blockEnds = s.committed ? (s.committed.data?.stream ?? []).filter(x => x?.type === 'chunk' && x.chunk?.type === 'block-end' && Number.isFinite(x.time)).map(x => x.time) : []
-    const completeAt = finishT ?? (blockEnds.length ? Math.max(...blockEnds) : (s.committed?.time ?? null))
-    const basis = finishT !== null ? 'finish-chunk' : blockEnds.length ? 'block-end' : s.committed ? 'message-commit' : null
+    const completeAt = s.committed ? (finishT ?? (blockEnds.length ? Math.max(...blockEnds) : (Number.isFinite(s.committed.time) ? s.committed.time : null))) : null
+    const basis = s.committed ? (finishT !== null ? 'finish-chunk' : blockEnds.length ? 'block-end' : Number.isFinite(s.committed.time) ? 'message-commit' : null) : null
+    // 未完成/失败步骤：取已知失败尝试的 finish、最后流块或 attempt 事件时刻，纳入模型耗时与区间，但不伪造完整指令时延。
+    const attemptEnds = s.attempts.flatMap(a => {
+      const ft = streamFinishTime(a.data?.stream)
+      const times = streamTimes(a.data?.stream).filter(Number.isFinite)
+      const t = Number.isFinite(ft) ? ft : times.length ? Math.max(...times) : (Number.isFinite(a.time) ? a.time : null)
+      return Number.isFinite(t) ? [t] : []
+    })
+    const knownModelEnd = Number.isFinite(completeAt) ? completeAt : (attemptEnds.length ? Math.max(...attemptEnds) : null)
     const start = s.startMs
     const diff = v => (Number.isFinite(start) && Number.isFinite(v) ? Math.max(0, v - start) : null)
     return {
@@ -381,13 +397,14 @@ function analyzeSession(parsed, options) {
       firstResponseMs: diff(firstAll),
       firstCommittedResponseMs: diff(firstCommitted),
       completeInstructionMs: diff(completeAt),
+      knownModelMs: diff(knownModelEnd),
       completeAtMs: Number.isFinite(completeAt) ? completeAt : null,
       completeBasis: basis,
       incomplete: !s.committed || !Number.isFinite(completeAt),
       toolCalls: s.toolCallsList.length,
       toolNames: s.toolCallsList.map(c => c.name),
       attemptsCount: s.attempts.length + (s.committed ? 1 : 0),
-      modelSpan: Number.isFinite(start) && Number.isFinite(completeAt) ? [start, completeAt] : null,
+      modelSpan: Number.isFinite(start) && Number.isFinite(knownModelEnd) ? [start, knownModelEnd] : null,
     }
   })
 
@@ -449,7 +466,8 @@ function analyzeSession(parsed, options) {
       totalRequests: dedicated !== null ? mainAuxRequests + dedicated : null,
       totalKnownRequests: mainAuxRequests + (dedicated ?? 0),
       totalRequestsComplete: dedicated !== null,
-      observed: observedModels.length ? observedModels : (headerConfig ? [{ provider: headerConfig.provider, model: headerConfig.model }] : []),
+      observed: observedModels,
+      observedEfforts: [...observedEfforts],
       byModel: Object.fromEntries(modelKeys),
     },
     cua,
@@ -539,8 +557,8 @@ export function extractTiming(source, options = {}) {
 
   if (headlessInput !== null && sessionInput !== null && base.format === 'session-v4') {
     const hj = analyzeHeadlessJson(parseSessionLog(headlessInput))
-    const sessionIdMatch = base.sessionId === hj.sessionId
-    const reasonMatch = (base.turnReason?.kind ?? null) === (hj.turnReason?.kind ?? null)
+    const sessionIdMatch = typeof base.sessionId === 'string' && base.sessionId.length > 0 && base.sessionId === hj.sessionId
+    const reasonMatch = (base.turnReason?.kind ?? null) !== null && (base.turnReason?.kind ?? null) === (hj.turnReason?.kind ?? null)
     base.crossCheck = { sessionIdMatch, reasonMatch, ok: sessionIdMatch && reasonMatch, sessionJsonSessionId: hj.sessionId, finalReason: hj.turnReason }
     base.sessionMismatch = !sessionIdMatch
   } else base.crossCheck = null

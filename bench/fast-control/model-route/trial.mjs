@@ -13,17 +13,24 @@ const withHost = process.argv.includes('--host')
 function runLocalTrial() {
   const secret = 'sk-trial-secret-999888777'
   const promptRequests = []
+  const adapterStats = {
+    'offline-trial': { prepareCalls: 0, promptDispatches: 0 },
+    'main-route': { prepareCalls: 0, promptDispatches: 0 },
+  }
   let allowed = [{ provider: 'offline-trial', model: 'trial-flash' }]
   const llm = {
     listProviders: () => [{ id: 'offline-trial', name: '离线试用测试适配器' }],
     async prepareCall(config, signal) {
       signal?.throwIfAborted()
+      const stats = adapterStats[config.provider]
+      if (stats) stats.prepareCalls += 1
       let dispatched = false
       return {
         config: { ...config },
         stream: (options) => {
           if (dispatched) throw Object.assign(new Error('reuse'), { code: 'INVALID_PREPARED_CALL' })
           dispatched = true
+          if (stats) stats.promptDispatches += 1
           promptRequests.push({ provider: options.provider, model: options.model, hasTools: options.tools !== undefined, text: options.messages[0].content[0].text })
           const p = JSON.parse(options.messages[0].content[0].text)
           return (async function* () {
@@ -35,7 +42,7 @@ function runLocalTrial() {
       }
     },
   }
-  const manager = createModelRouteManager({ llm }, { policyResolver: () => allowed === undefined ? { status: 'disabled' } : ({ status: 'authorized', routes: allowed, source: 'trial-policy' }) })
+  const manager = createModelRouteManager({ llm }, { policyResolver: () => allowed === undefined ? { status: 'disabled' } : ({ status: 'authorized', routes: allowed, source: 'trial-policy' }) , dedicatedRequestCounter: () => adapterStats['offline-trial'].promptDispatches })
   const grant = {
     enabled: true, permissionSource: 'user-explicit-task-optin',
     route: { provider: 'offline-trial', model: 'trial-flash' },
@@ -63,6 +70,12 @@ function runLocalTrial() {
 
     const wireAll = JSON.stringify(promptRequests)
     const auditAll = JSON.stringify(s.audit())
+    const mainStats = adapterStats[mainRoute.provider]
+    const dedicatedStats = adapterStats[grant.route.provider]
+    const sStatus = s.status()
+    assert.equal(sStatus.dedicatedRequestsObserved, true)
+    assert.equal(sStatus.dedicatedRequests, 2, '专用请求计数须来自离线适配器实际接收次数')
+    assert.equal(s.audit().at(-1).dedicatedRequests, 0, '撤销后拒绝判断底层适配器零新增请求')
     assert.ok(!wireAll.includes(secret), '模型边界收到合成密钥标记')
     assert.ok(!auditAll.includes(secret), '审计包含合成密钥标记')
     assert.ok(promptRequests.every((q) => !q.hasTools), '请求不得携带工具')
@@ -72,7 +85,14 @@ function runLocalTrial() {
       twoJudgmentsSameRoute: r1.route.provider === r2.route.provider && r1.route.model === r2.route.model,
       revocationsBlockedZeroDispatch: r3.code === 'GRANT_REVOKED' && promptRequests.length === 2,
       disabledAndPolicyBlocked: rOff.code === 'FAST_ROUTE_DISABLED' && rPol.code === 'HOST_POLICY_DISABLED',
-      secretAbsentOnWireAndAudit: true, mainRouteUnchanged: mainRoute.model === 'main-conversation-model',
+      secretAbsentOnWireAndAudit: true,
+      // 由真实主适配器计数验证：主模型适配器 prepare 与底层 prompt 派发均为 0，且主路线配置对象未变
+      mainRouteUnchanged: mainStats.prepareCalls === 0 && mainStats.promptDispatches === 0 && mainRoute.provider === 'main-route' && mainRoute.model === 'main-conversation-model',
+      mainAdapterPrepareCalls: mainStats.prepareCalls,
+      mainAdapterPromptDispatches: mainStats.promptDispatches,
+      dedicatedRequestsObserved: sStatus.dedicatedRequestsObserved,
+      dedicatedRequests: sStatus.dedicatedRequests,
+      dedicatedStreamAttempts: s.audit().reduce((n, e) => n + (e.streamAttempts ?? 0), 0),
       redactedAudit: s.audit(),
     }
   })()
@@ -114,7 +134,7 @@ if (withHost) {
   process.stdout.write([
     '受限模型路线无权限试用（默认离线契约测试模式，无网络/桌面/外部依赖）',
     `同一非主模型路线连续两次判断：${result.twoJudgmentsSameRoute ? '通过' : '未通过'}；撤销后零派发：${result.revocationsBlockedZeroDispatch ? '通过' : '未通过'}；关闭与宿主策略拦截：${result.disabledAndPolicyBlocked ? '通过' : '未通过'}`,
-    `敏感标记未进入请求或审计：${result.secretAbsentOnWireAndAudit ? '通过' : '未通过'}；主会话模型不变：${result.mainRouteUnchanged ? '通过' : '未通过'}`,
+    `敏感标记未进入请求或审计：${result.secretAbsentOnWireAndAudit ? '通过' : '未通过'}；主会话模型不变（主适配 prepare ${result.mainAdapterPrepareCalls}/派发 ${result.mainAdapterPromptDispatches}）：${result.mainRouteUnchanged ? '通过' : '未通过'}；专用底层派发计数：${result.dedicatedRequests}`,
     '真实获准模型已验证：否（需另行模型费用与联网授权，且离线测试适配器不计入）',
     JSON.stringify(result, null, 2),
   ].join('\n') + '\n')
