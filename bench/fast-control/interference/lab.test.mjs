@@ -43,7 +43,7 @@ test('lab.mjs 源码不含 VM 启动/构建/远端执行脚本且不启用系统
   assert.ok(!src.includes('startJiggle'))
   assert.ok(!src.includes('vmrun'))
   assert.ok(!src.includes('spawnSync'))
-  assert.ok(!src.includes('0-CodeVault'))
+  assert.ok(!src.includes('0' + '-CodeVault'))
   assert.ok(!src.includes('VMMachine'))
   assert.equal(existsSync(join(import.meta.dirname, 'guest.mjs')), false)
 })

@@ -270,7 +270,7 @@ test('脱敏与最小字段：只发送必要字段并脱敏路径/邮箱/令牌
   const manager = createModelRouteManager({ llm: host.llm }, { policyResolver: policyAllowing([{ provider: 'fast-local', model: 'flash-lite' }]) })
   const session = manager.startTask({ taskId: 'task-redact', mainRoute, grant: validGrant() })
   const res = await session.judge({
-    subgoal: '把 C:\\Users\\15369\\secret-dir\\plan.docx 发到 boss@example.com',
+    subgoal: '把 C:\\Users\\ExampleUser\\secret-dir\\plan.docx 发到 boss@example.com',
     candidates: [{ role: 'button', label: '用 sk-live-ABCDEF1234567890 授权下载', state: 'enabled', internalDebug: undefined }],
   }).catch(() => null)
   // 多余未声明字段 internalDebug 也应被拒；再用纯白名单字段验证脱敏
@@ -278,17 +278,17 @@ test('脱敏与最小字段：只发送必要字段并脱敏路径/邮箱/令牌
   assert.equal(res.code, 'FORBIDDEN_INPUT_FIELD')
 
   const ok = await session.judge({
-    subgoal: '把 C:\\Users\\15369\\secret-dir\\plan.docx 发给 boss@example.com',
+    subgoal: '把 C:\\Users\\ExampleUser\\secret-dir\\plan.docx 发给 boss@example.com',
     candidates: [{ role: 'button', label: '令牌 sk-live-ABCDEF1234567890 下载 https://intra.example/doc?token=topsecret', state: 'enabled' }],
   })
   assert.equal(ok.outcome, 'proposal')
   assert.equal(host.promptDispatches.length, 1)
-  for (const leak of ['15369', 'plan.docx', 'boss@example.com', 'sk-live-ABCDEF1234567890', 'topsecret', 'C:\\Users']) {
+  for (const leak of ['ExampleUser', 'plan.docx', 'boss@example.com', 'sk-live-ABCDEF1234567890', 'topsecret', 'C:\\Users']) {
     assert.equal(receivedText.includes(leak), false, '请求不得包含 ' + leak)
   }
   assert.deepEqual(Object.keys(JSON.parse(host.promptDispatches[0].messages[0].content[0].text).candidates[0]).sort(), ['candidateId', 'label', 'role', 'state'])
   const auditJson = JSON.stringify(session.audit())
-  for (const leak of ['15369', 'plan.docx', 'boss@example.com', 'sk-live-ABCDEF1234567890', 'topsecret', '授权下载', 'subgoal', 'label']) {
+  for (const leak of ['ExampleUser', 'plan.docx', 'boss@example.com', 'sk-live-ABCDEF1234567890', 'topsecret', '授权下载', 'subgoal', 'label']) {
     assert.equal(auditJson.includes(leak), false, '审计不得包含 ' + leak)
   }
   const entries = session.audit()
