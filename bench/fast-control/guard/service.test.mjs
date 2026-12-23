@@ -281,3 +281,33 @@ test('bridge.status 后本地 deadline 保留 TASK_DEADLINE_EXCEEDED 具体停�
     assert.equal(r.stopCategory, 'deadline')
   } finally { Date.now = origNow }
 })
+test('disarm 超时/异常或错配时不得报 verified-completed：保留已确认步数、标清理未确认、禁重放且不记异常全文', async () => {
+  const SENSITIVE = 'C:\\Users\\PrivateSecretName\\secret-doc.txt'
+  const cases = [
+    async () => { throw Object.assign(new Error('NATIVE_TIMEOUT: ' + SENSITIVE + ' at stack line'), { code: 'NATIVE_TIMEOUT' }) },
+    async ({ guardId }) => ({ guardId: '11111111-1111-4111-8111-111111111111', active: false, stopped: false, removed: true, events: [] }),
+    async ({ guardId }) => ({ guardId, active: true, stopped: false, events: [] }),
+  ]
+  for (const disarmFn of cases) {
+    const store = { '1/2/101': '', '1/2/102': '' }
+    let statusState = { guardId: GID, appHandle: 'appB', windowId: '202', active: true, stopped: false }
+    const h = harness({
+      bridgeHooks: { disarm: disarmFn },
+      cuaImpl: async ({ method, params }) => {
+        if (method === 'getState') return { windowId: '202', snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit value="' + store['1/2/101'] + '"\n- [1/2/102] Edit value="' + store['1/2/102'] + '"' }
+        if (method === 'listWindows') return [{ windowId: '202' }]
+        if (method === 'setValue') store[params.elementId] = params.value
+        return { dispatched: true, foregroundChanged: false }
+      },
+    })
+    void statusState
+    const r = await h.svc.runTwoStep(validInput(h.agent))
+    assert.notEqual(r.outcome, 'verified-completed', JSON.stringify({ o: r.outcome, d: r.disarmError }))
+    assert.equal(r.outcome, 'needs-confirmation', JSON.stringify({ o: r.outcome, s: r.stopReason }))
+    assert.deepEqual(r.completedSteps, [1, 2]); assert.equal(r.lastVerifiedStep, 2)
+    assert.equal(r.guardDisarmed, false); assert.equal(r.cleanupConfirmed, false)
+    assert.equal(r.replayCount, 0); assert.deepEqual(r.notExecutedSteps, [])
+    assert.ok(r.cleanup.some(c => c.kind === 'guard-disarm' && c.ok === false))
+    assert.equal(JSON.stringify(r).includes(SENSITIVE), false, '审计报告不得包含异常全文私有路径')
+  }
+})

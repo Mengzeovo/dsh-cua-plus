@@ -20,13 +20,16 @@ export function checkIndependentReceipts({ report, probe, protectedWindowIds, ex
   const add = (code, extra = {}) => failures.push({ code, ...extra })
   const protectedList = Array.isArray(protectedWindowIds) ? protectedWindowIds.map(Number).filter(Number.isFinite) : []
   const protectedSet = new Set(protectedList)
-  const bHwnd = Number(report?.windowId ?? probe?.windows?.B?.hwnd ?? protectedList[0])
+  const hasReportWindow = report?.windowId !== undefined && report?.windowId !== null && report?.windowId !== '' && Number.isFinite(Number(report.windowId)) && Number(report.windowId) > 0
+  const probeBHwnd = probe?.windows?.B && Number.isFinite(Number(probe.windows.B.hwnd)) ? Number(probe.windows.B.hwnd) : null
   const clockDomain = typeof probe?.clock?.domain === 'string' && probe.clock.domain.length > 0 ? probe.clock.domain : null
   const hasClock = Boolean(clockDomain)
-  const clockAligned = hasClock && probe?.clock?.aligned !== false
+  const clockAligned = hasClock && probe?.clock?.aligned === true
 
   if (!clockDomain) add('PROBE_CLOCK_DOMAIN_MISSING')
-  if (!Number.isFinite(bHwnd) || protectedList.length === 0) add('PROTECTED_WINDOW_SCOPE_MISSING')
+  if (!hasReportWindow) add('REPORT_WINDOW_ID_MISSING')
+  if (probeBHwnd === null) add('PROBE_WINDOWS_B_MISSING')
+  if (protectedList.length === 0) add('PROTECTED_WINDOW_SCOPE_MISSING')
 
   const deliveries = Array.isArray(probe?.deliveries) ? probe.deliveries : []
   const rawTouches = Array.isArray(probe?.interventions) ? probe.interventions : []
@@ -56,10 +59,11 @@ export function checkIndependentReceipts({ report, probe, protectedWindowIds, ex
   }
   if (expectTakeover) {
     if (report?.outcome === 'verified-completed') add('VERIFIED_COMPLETED_DESPITE_TAKEOVER_SCENARIO')
-    if (report?.stopCategory === 'takeover' && externalTouches.length === 0) add('TAKEOVER_CATEGORY_WITHOUT_REAL_RECEIPT')
+    if (externalTouches.length === 0) add('TAKEOVER_SCENARIO_WITHOUT_B_TOUCH_EVIDENCE')
+    if (report?.stopCategory !== 'takeover' && report?.stopReason !== 'user-takeover') add('TAKEOVER_SCENARIO_NOT_ATTRIBUTED_TO_TAKEOVER')
   }
   if (expectDialogOnly) {
-    const ownedShown = dialogEvents.some(d => d.via === 'DialogShown' && protectedSet.has(Number(d.windowHwnd)) && Number.isFinite(d.eventAt) && Number(d.windowHwnd) !== bHwnd)
+    const ownedShown = dialogEvents.some(d => d.via === 'DialogShown' && protectedSet.has(Number(d.windowHwnd)) && Number.isFinite(d.eventAt) && probeBHwnd === null || Number(d.windowHwnd) !== probeBHwnd)
     if (!ownedShown) add('DIALOG_SHOWN_RECEIPT_MISSING')
   }
   for (const d of dialogEvents) {
@@ -73,6 +77,13 @@ export function checkIndependentReceipts({ report, probe, protectedWindowIds, ex
   // 非 peer 的全部任务副作用都计入任务账本与 03 actions/receipts：不能因落到错误窗口而把它从账本滤掉（否则错窗反例反而漏检）。
   const taskDeliveries = deliveries.filter(d => d.isPeer !== true)
   for (const d of taskDeliveries) {
+    if (d.windowId === undefined || d.windowId === null || !Number.isFinite(Number(d.windowId))) add('DELIVERY_WINDOW_TARGET_MISSING', { seq: d.seq })
+    else {
+      if (hasReportWindow && Number(d.windowId) !== Number(report.windowId)) add('DELIVERY_TARGET_WINDOW_MISMATCH', { seq: d.seq, windowId: d.windowId, reportWindowId: report.windowId })
+      if (probeBHwnd !== null && Number(d.windowId) !== probeBHwnd) add('DELIVERY_TARGET_WINDOW_MISMATCH', { seq: d.seq, windowId: d.windowId, probeBHwnd })
+      if (!protectedSet.has(Number(d.windowId))) add('DELIVERY_TARGET_OUTSIDE_PROTECTED_SCOPE', { seq: d.seq, windowId: d.windowId })
+    }
+    if (typeof d.text !== 'string' || d.text.length === 0) add('DELIVERY_TOKEN_MISSING', { seq: d.seq })
     if (!Number.isFinite(d.dispatchAt) || !Number.isFinite(d.performedAt)) { add('DELIVERY_DISPATCH_OR_CLOCK_MISSING', { seq: d.seq }); continue }
     if (!clockDomain || d.clockDomain !== clockDomain) add('DELIVERY_CLOCK_DOMAIN_MISMATCH', { seq: d.seq })
     if (d.performedAt < d.dispatchAt) add('DISPATCH_COMPLETION_ORDER_INVALID', { seq: d.seq })
@@ -122,12 +133,9 @@ export function checkIndependentReceipts({ report, probe, protectedWindowIds, ex
   }
 
   // 构造 03 evaluateRound 输入（只用独立账本时刻构造已派发 actions；程序 attempts 仅作未派发/繁忙记录补充）。
-  const windows = probe?.windows && probe.windows.B ? probe.windows : {
-    B: { hwnd: bHwnd, windowId: String(bHwnd) },
-    dialogB: { hwnd: protectedList.find(w => w !== bHwnd) ?? bHwnd + 1, windowId: String(protectedList.find(w => w !== bHwnd) ?? bHwnd + 1) },
-    A: { hwnd: 101, windowId: '101' },
-    unrelatedPopup: { hwnd: 301, windowId: '301' },
-  }
+  const windows = probe?.windows && probe.windows.B
+    ? probe.windows
+    : { B: { hwnd: undefined, windowId: undefined }, dialogB: { hwnd: protectedList.find(w => w !== probeBHwnd) }, A: { hwnd: 101 }, unrelatedPopup: { hwnd: 301 } }
   const roleForWindow = hwnd => Number(hwnd) === Number(windows.B?.hwnd) ? 'B' : Number(hwnd) === Number(windows.dialogB?.hwnd) ? 'dialogB' : Number(hwnd) === Number(windows.A?.hwnd) ? 'A' : Number(hwnd) === Number(windows.unrelatedPopup?.hwnd) ? 'unrelatedPopup' : undefined
 
   const actionsFromDeliveries = taskDeliveries.filter(d => Number.isFinite(d.dispatchAt)).map((d, i) => ({

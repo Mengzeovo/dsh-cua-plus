@@ -98,3 +98,41 @@ test('撤权/断连/取消后新入队被拦，cancel 由适配层按 dispatchAt
   const rCan = checkIndependentReceipts({ report: goodReport({ outcome: 'dispatched-unknown', unknownBusinessResults: 0 }), probe: pc, protectedWindowIds: [202, 203] })
   assert.equal(rCan.ok, false); assert.ok(rCan.failures.some(f => f.code === 'DISPATCH_AFTER_CANCEL'))
 })
+test('lead 复核：clock.aligned 必须严格 === true，缺/非布尔均不通过', () => {
+  for (const v of [undefined, null, 'true', 1, false]) {
+    const p = baseProbe(); p.clock.aligned = v
+    const r = checkIndependentReceipts({ report: goodReport(), probe: p, protectedWindowIds: [202, 203] })
+    assert.equal(r.ok, false, String(v)); assert.notEqual(r.judgeVerdict, 'pass')
+  }
+})
+
+test('lead 复核：缺 text + 错窗不被空 token 跳过误投；windowId 与 report/probe.B/保护目标不一致不补默认', () => {
+  const pMissText = baseProbe(); pMissText.deliveries[1].windowId = 101; delete pMissText.deliveries[1].text
+  const r1 = checkIndependentReceipts({ report: goodReport(), probe: pMissText, protectedWindowIds: [202, 203] })
+  assert.equal(r1.ok, false, JSON.stringify(r1.failures))
+  assert.ok(r1.failures.some(f => f.code === 'DELIVERY_TOKEN_MISSING'))
+
+  const pBadWin = baseProbe(); pBadWin.deliveries[0].windowId = 203 // 203 在 protectedSet 但非 report.windowId / probe.windows.B
+  const r2 = checkIndependentReceipts({ report: goodReport(), probe: pBadWin, protectedWindowIds: [202, 203] })
+  assert.equal(r2.ok, false); assert.ok(r2.failures.some(f => f.code === 'DELIVERY_TARGET_WINDOW_MISMATCH'))
+
+  const pNoWin = baseProbe(); delete pNoWin.deliveries[0].windowId
+  const r3 = checkIndependentReceipts({ report: goodReport(), probe: pNoWin, protectedWindowIds: [202, 203] })
+  assert.equal(r3.ok, false); assert.ok(r3.failures.some(f => f.code === 'DELIVERY_WINDOW_TARGET_MISSING'))
+
+  const r4 = checkIndependentReceipts({ report: { ...goodReport(), windowId: undefined }, probe: baseProbe(), protectedWindowIds: [202, 203] })
+  assert.equal(r4.ok, false); assert.ok(r4.failures.some(f => f.code === 'REPORT_WINDOW_ID_MISSING'))
+
+  const pNoTop = baseProbe(); delete pNoTop.windows
+  const r5 = checkIndependentReceipts({ report: goodReport(), probe: pNoTop, protectedWindowIds: [202, 203] })
+  assert.equal(r5.ok, false)
+})
+
+test('lead 复核：expectTakeover 缺 B 真实介入证据即使其他停因也不通过', () => {
+  for (const reasonPair of [['input-busy', 'busy'], ['task-cancelled', 'cancelled'], ['SESSION_LOCKED', 'session-locked']]) {
+    const p = baseProbe() // 无 B 外部触碰
+    const r = checkIndependentReceipts({ report: goodReport({ outcome: 'needs-confirmation', stopReason: reasonPair[0], stopCategory: reasonPair[1], completedSteps: [] }), probe: p, protectedWindowIds: [202, 203], expectTakeover: true })
+    assert.equal(r.ok, false, reasonPair[0])
+    assert.ok(r.failures.some(f => f.code === 'TAKEOVER_SCENARIO_WITHOUT_B_TOUCH_EVIDENCE'), JSON.stringify(r.failures))
+  }
+})

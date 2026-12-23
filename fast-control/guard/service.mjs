@@ -375,20 +375,20 @@ export function installFastControlGuard(ctx, options = {}) {
       var nativeFinal = null, disarmError = null, disarmed = false
       try {
         const d = await bridge.disarm({ guardId: t.guardId, signal: AbortSignal.timeout(5_000) })
-        if (d && d.guardId === t.guardId && d.removed !== false && (d.active === false || d.stopped === true)) {
+        if (d && d.guardId === t.guardId && d.removed !== false && d.active === false && typeof d.stopped === 'boolean') {
           nativeFinal = d; disarmed = true
         } else {
-          disarmError = d && d.guardId !== t.guardId ? 'disarm-guardId-mismatch' : (d && d.removed === false ? 'already-removed' : 'unexpected-disarm-reply')
+          disarmError = d && d.guardId !== t.guardId ? 'GUARD_LEASE_MISMATCH' : (d && d.removed === false ? 'GUARD_DISARM_NOT_REMOVED' : 'GUARD_DISARM_UNCONFIRMED')
           if (d && typeof d.stopped === 'boolean' && d.guardId === t.guardId) nativeFinal = d
         }
       } catch (err) {
-        disarmError = err?.code || String(err?.message ?? err)
+        disarmError = shortErrorCode(err, 'GUARD_DISARM_UNCONFIRMED')
       }
       if (!disarmed && typeof bridge.cancel === 'function') {
         try {
-          const c = await bridge.cancel({ guardId: t.guardId, reason: 'task-cleanup', category: 'cancelled', signal: AbortSignal.timeout(3_000) })
-          if (!nativeFinal && c && c.guardId === t.guardId) nativeFinal = c
-        } catch (err) { if (!disarmError) disarmError = err?.code || String(err?.message ?? err) }
+          // 兜底 cancel 仅作租约清退安全网，不把清退原因冒充本任务停因。
+          await bridge.cancel({ guardId: t.guardId, reason: 'task-cleanup', category: 'cancelled', signal: AbortSignal.timeout(3_000) })
+        } catch (err) { if (!disarmError) disarmError = shortErrorCode(err, 'GUARD_DISARM_UNCONFIRMED') }
       }
     } finally {
       active.delete(outerCallId)
@@ -491,8 +491,12 @@ export function installFastControlGuard(ctx, options = {}) {
       completedCount: completedSteps.length,
     }
     let outcome = resolveTerminalState(summaryInput).outcome
-    if (outcome === 'verified-completed' && !(completedSteps.length === 2 && !stopReason && businessDispatchedCount === 2 && programDispatchedCount === 2 && unknownBusinessResults === 0 && !inFlightBusinessAtStop && conflictCount === 0 && guardHookCoverageOk)) {
+    if (outcome === 'verified-completed' && !(disarmed && completedSteps.length === 2 && !stopReason && businessDispatchedCount === 2 && programDispatchedCount === 2 && unknownBusinessResults === 0 && !inFlightBusinessAtStop && conflictCount === 0 && guardHookCoverageOk)) {
       outcome = (unknownBusinessResults > 0 || inFlightBusinessAtStop) ? 'dispatched-unknown' : 'needs-confirmation'
+    }
+    if (!disarmed) {
+      if (!stopReason || stopReason === 'incomplete-unverified') { stopReason = disarmError || 'GUARD_DISARM_UNCONFIRMED'; stopCategory = 'source-unknown' }
+      if (outcome === 'verified-completed') outcome = (unknownBusinessResults > 0 || inFlightBusinessAtStop) ? 'dispatched-unknown' : 'needs-confirmation'
     }
     if (!stopReason && outcome !== 'verified-completed') stopReason = completedSteps.length > 0 ? 'incomplete-unverified' : 'no-verified-step'
 
@@ -504,9 +508,11 @@ export function installFastControlGuard(ctx, options = {}) {
     const postStopIntentDispatches = Math.max(nativePostStop, hostPostStop)
     if (postStopIntentDispatches > 0 && outcome === 'verified-completed') outcome = 'needs-confirmation'
 
-    const cleanup = (stopCategory || outcome !== 'verified-completed') ? [{
+    const cleanup = []
+    if (!disarmed) cleanup.push({ kind: 'guard-disarm', attempted: true, ok: false, businessContinuation: false, errorCode: disarmError || 'GUARD_DISARM_UNCONFIRMED' })
+    if (stopCategory || outcome !== 'verified-completed') cleanup.push({
       kind: 'releaseInputs', attempted: false, ok: null, businessContinuation: false, reason: RELEASE_NOTE_ZH,
-    }] : []
+    })
 
     const fgChangedSeen = allAttempts.some(a => a.foregroundChanged === true) || t.toolResults.some(r => r.foregroundChanged === true)
     const summaryZh = '终态：' + (OUTCOME_LABELS[outcome] ?? outcome) + '；停因：' + String(stopReason) + '；已完成核实步骤：' + lastVerifiedStep + '；已确认业务派发计数：' + businessDispatchedCount + '；未知业务结果：' + unknownBusinessResults + '；原生租约已解除：' + (disarmed ? '是' : '否')
@@ -535,6 +541,7 @@ export function installFastControlGuard(ctx, options = {}) {
       replayCount: 0,
       busyRefused,
       guardDisarmed: disarmed,
+      cleanupConfirmed: disarmed,
       disarmError,
       guardHookCoverageOk,
       steps,
@@ -568,3 +575,9 @@ export function installFastControlGuard(ctx, options = {}) {
 }
 
 function pipelineBusinessCount(t) { return t.toolResults.filter(r => BUSINESS_ALLOWED_METHODS.includes(r.method)).length }
+
+function shortErrorCode(err, fallback) {
+  if (err && typeof err.code === 'string' && /^[A-Za-z0-9_-]{1,64}$/.test(err.code)) return err.code
+  const extracted = extractErrorCode(err?.message)
+  return extracted && extracted !== 'UNKNOWN_ERROR' ? extracted : fallback
+}
