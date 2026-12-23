@@ -42,7 +42,7 @@
    - 服务未挂载、读取抛错 -> `HOST_POLICY_UNKNOWN`（fail closed）；
    - `allowedRoutes()` 返回 `undefined`（宿主设置关闭） -> `HOST_POLICY_DISABLED`；
    - 精确 `provider/model` 不在名单 -> `ROUTE_NOT_ALLOWED_BY_POLICY`；
-   - 自定义 `options.policyResolver` 可接其他宿主许可来源，但每次判断都重新采样；
+   - 自定义 `options.policyResolver` 可接其他宿主许可来源，但每次判断都重新采样；策略读取本身也受任务 `timeoutMs` 融合信号约束（挂起时按 `timeout`/`MODEL_ROUTE_TIMEOUT` 及时返回且零派发）；并在 prepare 完成后、call.stream 前以及流结束解析建议前额外重查策略与过期（在途期间撤权即使模型产完也拒收为 lateResultDiscarded 且不写历史）；
 4. 输入字段白名单、不可脱敏拦截与 UTF-8 字节上限；
 5. `ctx.llm.prepareCall({ provider, model, reasoningEffort, maxTokens }, signal)`：宿主真实校验适配器注册与推理档位；随后核对 `call.config.provider/model` 与获准路线完全一致（不一致拒 `ROUTE_MISMATCH`），并核对实际生效 `call.config.reasoningEffort` 非空且等于获准档位（缺失或不符拒 `EFFORT_NOT_ALLOWED`）、`call.config.maxTokens` 不超过 `maxOutputTokens`（否则拒 `OUTPUT_QUOTA_EXCEEDED`）；
 6. `call.stream({ ...call.config, system, messages, signal })` 进入宿主真实 `llm/stream` waterfall：任何上层策略监听器在调用 `next()` 前抛错都会使流中断，适配器 prompt 零收到（已在真实 Host 测试 `HOST_EGRESS_DENIED` 验证）；
