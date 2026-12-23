@@ -1,0 +1,115 @@
+// 最小无权限试用入口：默认普通 node 离线运行（不读 app.asar、不联网、不碰桌面/profile）；
+// 加 --host 时在 ELECTRON_RUN_AS_NODE 隔离子进程里加载真实 DSH 0.3.0-rc.4 Host。
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import path from 'node:path'
+import { fileURLToPath, pathToFileURL } from 'node:url'
+import { createModelRouteManager } from '../../../fast-control/model-route/index.mjs'
+
+const benchDir = path.dirname(fileURLToPath(import.meta.url))
+const worktree = path.resolve(benchDir, '..', '..', '..')
+const withHost = process.argv.includes('--host')
+
+function runLocalTrial() {
+  const secret = 'sk-trial-secret-999888777'
+  const promptRequests = []
+  let allowed = [{ provider: 'offline-trial', model: 'trial-flash' }]
+  const llm = {
+    listProviders: () => [{ id: 'offline-trial', name: '离线试用测试适配器' }],
+    async prepareCall(config, signal) {
+      signal?.throwIfAborted()
+      let dispatched = false
+      return {
+        config: { ...config },
+        stream: (options) => {
+          if (dispatched) throw Object.assign(new Error('reuse'), { code: 'INVALID_PREPARED_CALL' })
+          dispatched = true
+          promptRequests.push({ provider: options.provider, model: options.model, hasTools: options.tools !== undefined, text: options.messages[0].content[0].text })
+          const p = JSON.parse(options.messages[0].content[0].text)
+          return (async function* () {
+            yield { type: 'text-delta', index: 0, text: JSON.stringify({ action: 'choose', candidateId: p.candidates[0].candidateId }) }
+            yield { type: 'finish', reason: { kind: 'stop' } }
+          })()
+        },
+      }
+    },
+  }
+  const manager = createModelRouteManager({ llm }, { policyResolver: () => allowed === undefined ? { status: 'disabled' } : ({ status: 'authorized', routes: allowed, source: 'trial-policy' }) })
+  const grant = {
+    enabled: true, permissionSource: 'user-explicit-task-optin',
+    route: { provider: 'offline-trial', model: 'trial-flash' },
+    reasoningEffort: 'low', reasoningEfforts: ['low'], dataDestination: 'offline-trial',
+    maxInputBytes: 2048, maxOutputTokens: 80, timeoutMs: 1000, maxHistoryTurns: 2,
+  }
+  const mainRoute = { provider: 'main-route', model: 'main-conversation-model' }
+  return (async () => {
+    const s = manager.startTask({ taskId: 'trial-task', mainRoute, grant })
+    const r1 = await s.judge({ subgoal: '选择下载，敏感令牌 ' + secret, candidates: [{ role: 'button', label: '下载 A' }, { role: 'button', label: '取消' }] })
+    const r2 = await s.judge({ subgoal: '继续确认', candidates: [{ role: 'button', label: '确认下载' }] })
+    assert.equal(r1.outcome, 'proposal'); assert.equal(r2.outcome, 'proposal')
+    s.revoke()
+    const r3 = await s.judge({ subgoal: '撤销后第三次', candidates: [{ role: 'button', label: '越权按钮' }] })
+    assert.equal(r3.outcome, 'refused'); assert.equal(r3.code, 'GRANT_REVOKED')
+    assert.equal(promptRequests.length, 2, '撤销后零新增模型请求')
+
+    const sOff = manager.startTask({ taskId: 'trial-off', mainRoute, grant: { ...grant, enabled: false } })
+    const rOff = await sOff.judge({ subgoal: '关闭路径', candidates: [{ role: 'button', label: '按钮' }] })
+    assert.equal(rOff.code, 'FAST_ROUTE_DISABLED'); assert.equal(promptRequests.length, 2)
+    allowed = undefined
+    const sPol = manager.startTask({ taskId: 'trial-pol', mainRoute, grant })
+    const rPol = await sPol.judge({ subgoal: '策略关闭路径', candidates: [{ role: 'button', label: '按钮' }] })
+    assert.equal(rPol.code, 'HOST_POLICY_DISABLED'); assert.equal(promptRequests.length, 2)
+
+    const wireAll = JSON.stringify(promptRequests)
+    const auditAll = JSON.stringify(s.audit())
+    assert.ok(!wireAll.includes(secret), '模型边界收到合成密钥标记')
+    assert.ok(!auditAll.includes(secret), '审计包含合成密钥标记')
+    assert.ok(promptRequests.every((q) => !q.hasTools), '请求不得携带工具')
+    manager.close()
+    return {
+      mode: 'offline-contract-trial', dshHostRuntime: false, realModelTested: false, offlineAdapterOnly: true,
+      twoJudgmentsSameRoute: r1.route.provider === r2.route.provider && r1.route.model === r2.route.model,
+      revocationsBlockedZeroDispatch: r3.code === 'GRANT_REVOKED' && promptRequests.length === 2,
+      disabledAndPolicyBlocked: rOff.code === 'FAST_ROUTE_DISABLED' && rPol.code === 'HOST_POLICY_DISABLED',
+      secretAbsentOnWireAndAudit: true, mainRouteUnchanged: mainRoute.model === 'main-conversation-model',
+      redactedAudit: s.audit(),
+    }
+  })()
+}
+
+function runHostTrial() {
+  const electronExe = process.env.DSH_ELECTRON_EXECUTABLE || 'E:/DeepseekHarness/DeepSeek Harness.exe'
+  const dshInstall = process.env.DSH_INSTALL_DIR || 'E:/DeepseekHarness/resources/app.asar/dsh'
+  const child = spawnSync(electronExe, ['--expose-internals', path.join(benchDir, 'isolated-host-worker.mjs')], {
+    cwd: worktree, encoding: 'utf8', timeout: 30000, windowsHide: true,
+    env: {
+      ...process.env, ELECTRON_RUN_AS_NODE: '1', T02_DSH_INSTALL_DIR: dshInstall,
+      T02_PLUGIN_URL: pathToFileURL(path.join(worktree, 'fast-control', 'model-route', 'plugin.mjs')).href,
+    },
+  })
+  if (child.status !== 0) throw new Error('隔离宿主试用失败: ' + child.stderr + '\n' + child.stdout)
+  const line = child.stdout.split(/\r?\n/).find((l) => l.startsWith('T02_EVIDENCE='))
+  const ev = JSON.parse(line.slice('T02_EVIDENCE='.length))
+  assert.equal(ev.ok, true)
+  return ev
+}
+
+if (withHost) {
+  const ev = runHostTrial()
+  process.stdout.write([
+    '受限模型路线无权限试用（--host 隔离真实宿主模式）',
+    `隔离宿主运行：通过（DSH 版本：${ev.dshVersion}，Node ${ev.nodeVersion}）`,
+    `宿主内断言检查点：${ev.checksPassed} 项通过；桌面/工具服务挂载：${ev.desktopServicesPresent ? '有' : '无'}；主会话模型派发：${ev.mainRoutePromptDispatches} 次`,
+    '真实获准模型已验证：否（使用离线 LlmAdapter 测试替身，不能放行工单 04）',
+    JSON.stringify(ev, null, 2),
+  ].join('\n') + '\n')
+} else {
+  const result = await runLocalTrial()
+  process.stdout.write([
+    '受限模型路线无权限试用（默认离线契约测试模式，无网络/桌面/外部依赖）',
+    `同一非主模型路线连续两次判断：${result.twoJudgmentsSameRoute ? '通过' : '未通过'}；撤销后零派发：${result.revocationsBlockedZeroDispatch ? '通过' : '未通过'}；关闭与宿主策略拦截：${result.disabledAndPolicyBlocked ? '通过' : '未通过'}`,
+    `敏感标记未进入请求或审计：${result.secretAbsentOnWireAndAudit ? '通过' : '未通过'}；主会话模型不变：${result.mainRouteUnchanged ? '通过' : '未通过'}`,
+    '真实获准模型已验证：否（需另行模型费用与联网授权，且离线测试适配器不计入）',
+    JSON.stringify(result, null, 2),
+  ].join('\n') + '\n')
+}
