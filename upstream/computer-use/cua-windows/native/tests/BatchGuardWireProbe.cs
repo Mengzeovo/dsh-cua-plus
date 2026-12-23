@@ -456,6 +456,7 @@ internal static class BatchGuardWireProbe
                     if (win == WindowB) myBIndex = ++touchCallCounterOnB;
                     businessArrivals.Add(new { atMs = dispatchAt, dispatchAt, windowId = (long)win, method, conn = connKey, bSequenceOnThisConn = myBIndex });
                 }
+                var capturedGuardId = guards.CaptureRequestGuard(conn.ConnectionGuid, win);
                 if (Volatile.Read(ref lockState) != 0) { Fail("SESSION_LOCKED", "SESSION_LOCKED: desktop locked or unknown"); return; }
 
                 if (touchBeforeCallNumber > 0 && myBIndex == touchBeforeCallNumber && win == WindowB)
@@ -475,7 +476,21 @@ internal static class BatchGuardWireProbe
                     return;
                 }
 
-                try { guards.BeforePerform(conn.ConnectionGuid, method, win, true, NowMs()); }
+                // Pre-perform action delay happens AFTER CaptureRequestGuard and BEFORE atomic EnterProtectedPerform,
+                // so a lease lost/stopped/replaced during the delay must be caught by the single-lock generation check.
+                if (actionDelayMs is > 0)
+                {
+                    try { await Task.Delay(actionDelayMs.Value, uncancellableActionDelay ? CancellationToken.None : cts.Token); }
+                    catch (OperationCanceledException)
+                    {
+                        lock (world) vetoes.Add(new { atMs = StampNow(), clockDomain = ClockDomain, windowId = (long)win, method, code = "NATIVE_CANCELLED", reason = "NATIVE_CANCELLED: cancelled before native perform", busy = false });
+                        Fail("NATIVE_CANCELLED", "NATIVE_CANCELLED: cancelled before native perform");
+                        return;
+                    }
+                }
+
+                BatchGuardPerformHandle? handle;
+                try { handle = guards.EnterProtectedPerform(conn.ConnectionGuid, method, win, true, NowMs(), capturedGuardId); }
                 catch (NativeFailure nf)
                 {
                     lock (world) vetoes.Add(new { atMs = StampNow(), clockDomain = ClockDomain, windowId = (long)win, method, code = nf.Code, reason = nf.Message, busy = false });
@@ -483,19 +498,8 @@ internal static class BatchGuardWireProbe
                     return;
                 }
 
-                guards.EnterPerform(conn.ConnectionGuid, win);
                 try
                 {
-                    if (actionDelayMs is > 0)
-                    {
-                        try { await Task.Delay(actionDelayMs.Value, uncancellableActionDelay ? CancellationToken.None : cts.Token); }
-                        catch (OperationCanceledException)
-                        {
-                            lock (world) vetoes.Add(new { atMs = StampNow(), clockDomain = ClockDomain, windowId = (long)win, method, code = "NATIVE_CANCELLED", reason = "NATIVE_CANCELLED: cancelled before native perform", busy = false });
-                            Fail("NATIVE_CANCELLED", "NATIVE_CANCELLED: cancelled before native perform");
-                            return;
-                        }
-                    }
 
                     bool fgChanged, isPeer;
                     lock (world)
@@ -516,7 +520,7 @@ internal static class BatchGuardWireProbe
                     }
                     Reply(new { dispatched = true, foregroundChanged = fgChanged, windowId = win.ToString(CultureInfo.InvariantCulture) });
                 }
-                finally { guards.ExitPerform(conn.ConnectionGuid, win); }
+                finally { guards.ExitPerform(handle); }
             }
             catch (NativeFailure nf) { Fail(nf.Code, nf.Message); }
             catch (Exception ex)

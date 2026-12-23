@@ -375,11 +375,12 @@ export function installFastControlGuard(ctx, options = {}) {
       var nativeFinal = null, disarmError = null, disarmed = false
       try {
         const d = await bridge.disarm({ guardId: t.guardId, signal: AbortSignal.timeout(5_000) })
-        if (d && d.guardId === t.guardId && d.removed !== false && d.active === false && typeof d.stopped === 'boolean') {
+        // 与 pre-execute status 同样严核完整绑定身份 guardId/appHandle/windowId；错绑定或缺字段一律不信任其 stopReason/stops/events。
+        const identityOk = d && d.guardId === t.guardId && d.appHandle === t.appHandle && d.windowId !== undefined && d.windowId !== null && String(d.windowId) === String(t.windowId)
+        if (identityOk && d.removed !== false && d.active === false && typeof d.stopped === 'boolean') {
           nativeFinal = d; disarmed = true
         } else {
-          disarmError = d && d.guardId !== t.guardId ? 'GUARD_LEASE_MISMATCH' : (d && d.removed === false ? 'GUARD_DISARM_NOT_REMOVED' : 'GUARD_DISARM_UNCONFIRMED')
-          if (d && typeof d.stopped === 'boolean' && d.guardId === t.guardId) nativeFinal = d
+          disarmError = d && !identityOk ? 'GUARD_LEASE_MISMATCH' : (d && d.removed === false ? 'GUARD_DISARM_NOT_REMOVED' : 'GUARD_DISARM_UNCONFIRMED')
         }
       } catch (err) {
         disarmError = shortErrorCode(err, 'GUARD_DISARM_UNCONFIRMED')

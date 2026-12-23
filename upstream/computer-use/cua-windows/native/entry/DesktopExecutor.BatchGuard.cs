@@ -60,8 +60,15 @@ internal sealed partial class DesktopExecutor
     }
 
     // Only attach the raw-input guard sink while a live lease exists; ordinary users keep guardSink == null.
+    // Always go through OnGuardRawInput wrapper: the final raw input that trips the last lease synchronously detaches the sink.
     private void SyncGuardInputSink() =>
-        desktop.GuardInputSink = guardsField is { HasActiveLeases: true } active ? active.OnExternalInput : null;
+        desktop.GuardInputSink = guardsField is { HasActiveLeases: true } ? OnGuardRawInput : null;
+
+    private void OnGuardRawInput(nint rootWindow, uint processId, long atMs)
+    {
+        try { guardsField?.OnExternalInput(rootWindow, processId, atMs); }
+        finally { SyncGuardInputSink(); }
+    }
 
     private object GetBatchGuardStatusParam(JsonElement parameters)
     {
@@ -120,18 +127,27 @@ internal sealed partial class DesktopExecutor
         var direction = OptionalString(request.Params, "direction");
         var business = BatchGuard.IsBusinessMethod(request.Method, direction);
         var targetWindow = BatchGuardTargets.OptionalWindowId(request.Params);
-        guard.BeforePerform(state.Connection, request.Method, targetWindow, business, InputClock());
+        var capturedGuardId = guard.CaptureRequestGuard(state.Connection, targetWindow);
+        BatchGuardPerformHandle handle;
+        try
+        {
+            handle = guard.EnterProtectedPerform(state.Connection, request.Method, targetWindow, business, InputClock(), capturedGuardId);
+        }
+        catch
+        {
+            SyncGuardInputSink(); // EnterProtectedPerform may have tripped the last lease before throwing.
+            throw;
+        }
         SyncGuardInputSink();
-        if (!business || targetWindow is not { } trackedWindow)
+        if (!business)
         {
             try { return await operation.Perform(); }
-            finally { SyncGuardInputSink(); }
+            finally { guard.ExitPerform(handle); SyncGuardInputSink(); }
         }
-        guard.EnterPerform(state.Connection, trackedWindow);
         try
         {
             var result = await operation.Perform();
-            if (WasDispatched(result) && Win32.GetWindowThreadProcessId(trackedWindow, out var pid) != 0)
+            if (WasDispatched(result) && targetWindow is { } trackedWindow && Win32.GetWindowThreadProcessId(trackedWindow, out var pid) != 0)
             {
                 guard.AfterPerform(state.Connection, trackedWindow, pid, InputClock());
             }
@@ -139,7 +155,7 @@ internal sealed partial class DesktopExecutor
         }
         finally
         {
-            guard.ExitPerform(state.Connection, trackedWindow);
+            guard.ExitPerform(handle);
             SyncGuardInputSink();
         }
     }

@@ -71,6 +71,12 @@ internal sealed record BatchGuardSnapshot(
     long BaselineForegroundRoot,
     IReadOnlyList<BatchGuardEvent> Events);
 
+internal sealed class BatchGuardPerformHandle
+{
+    internal readonly List<string> GuardIds = new();
+    internal bool Released;
+}
+
 internal sealed class BatchGuard(BatchGuardHooks hooks)
 {
     private sealed class Lease
@@ -146,13 +152,14 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         {
             var now = hooks.NowMs();
             ExpireDueLeasesLocked(now);
-            // Only an un-stopped active lease blocks the same target; stopped/expired leases must not block re-entry.
-            if (leases.Values.Any(l => l.Window == spec.Window && !l.Stopped))
-                throw new NativeFailure("GUARD_TARGET_ALREADY_GUARDED", "Target window already has an active batch guard lease");
-            foreach (var stale in leases.Values.Where(l => l.Window == spec.Window && l.Stopped).ToArray())
+            // Only an idle terminal lease can be superseded: stopped/expired/cancelled leases with InFlightCount>0 still
+            // hold protected Perform work and keep the same Disarm protection against re-Arm and history sweeping.
+            if (leases.Values.Any(l => l.Window == spec.Window && (!l.Stopped || l.InFlightCount > 0)))
+                throw new NativeFailure("GUARD_TARGET_ALREADY_GUARDED", "Target window already has an active or in-flight batch guard lease");
+            foreach (var stale in leases.Values.Where(l => l.Window == spec.Window && l.Stopped && l.InFlightCount == 0).ToArray())
                 leases.Remove(stale.GuardId);
-            // Bound retained terminal history across distinct windows as well.
-            var stoppedAll = leases.Values.Where(l => l.Stopped).OrderBy(l => l.ArmedAtMs).ToList();
+            // Bound retained terminal history across distinct windows as well (never sweep in-flight leases).
+            var stoppedAll = leases.Values.Where(l => l.Stopped && l.InFlightCount == 0).OrderBy(l => l.ArmedAtMs).ToList();
             while (stoppedAll.Count > 32)
             {
                 leases.Remove(stoppedAll[0].GuardId);
@@ -228,6 +235,8 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         }
     }
 
+    // Offline probe/unit-check seam only: DesktopExecutor does NOT wire a real Win32 dialog-shown source to this method.
+    // Tests and README must not claim real desktop dialog-only interception from this hook alone.
     public void OnDialogShown(nint dialogWindow, uint processId, long atMs)
     {
         if (dialogWindow == 0 || processId == 0) return;
@@ -263,21 +272,78 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         }
     }
 
-    public void EnterPerform(Guid connection, nint window)
+    // Capture the specific lease generation governing this connection/window at request start (before pre-perform waits).
+    // Returns null only when the connection holds no lease at all (an ordinary unguarded connection).
+    public string? CaptureRequestGuard(Guid connection, nint? targetWindow)
     {
         lock (gate)
         {
-            foreach (var lease in leases.Values.Where(l => l.OwnerConnection == connection && InScope(l, window)).ToArray())
-                lease.InFlightCount++;
+            var candidates = leases.Values.Where(l => l.OwnerConnection == connection).ToArray();
+            if (candidates.Length == 0) return null;
+            if (targetWindow is { } tw && tw != 0)
+            {
+                var exact = candidates.FirstOrDefault(l => !l.Stopped && InScope(l, tw))
+                    ?? candidates.FirstOrDefault(l => InScope(l, tw));
+                if (exact is not null) return exact.GuardId;
+            }
+            return candidates[0].GuardId;
         }
     }
 
-    public void ExitPerform(Guid connection, nint window)
+    // Single lock(gate) last-moment verification + occupancy. Binds the returned handle to exact lease GuardIds so
+    // finally-Exit can never decrement a newer lease generation, and a pre-captured request whose lease was lost or
+    // replaced during a wait fails closed (never degrades to an unguarded call or attaches to a new task's lease).
+    public BatchGuardPerformHandle EnterProtectedPerform(Guid connection, string method, nint? targetWindow, bool isBusiness, long atMs, string? expectedGuardId = null)
     {
+        var handle = new BatchGuardPerformHandle();
+        if (!isBusiness) return handle;
         lock (gate)
         {
-            foreach (var lease in leases.Values.Where(l => l.OwnerConnection == connection && InScope(l, window) && l.InFlightCount > 0).ToArray())
-                lease.InFlightCount--;
+            var now = hooks.NowMs();
+            ExpireDueLeasesLocked(now);
+            if (targetWindow is not { } window || window == 0)
+                throw new NativeFailure("INVALID_ARGUMENT", "Business action requires a valid target windowId");
+
+            if (expectedGuardId is not null)
+            {
+                if (!leases.TryGetValue(expectedGuardId, out var expected) || expected.OwnerConnection != connection)
+                {
+                    var reason = leases.Values.Any(l => l.OwnerConnection == connection) ? "guard-generation-changed" : "guard-lease-lost";
+                    throw new NativeFailure("BATCH_GUARD_STOPPED", $"BATCH_GUARD_STOPPED: {reason} (guard-generation)");
+                }
+                if (expected.Stopped) throw Stopped(expected);
+                if (!InScope(expected, window))
+                    throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: target-outside-guard-scope (target-outside-guard-scope)");
+                CheckLastMomentLocked(expected, connection, window, now);
+                if (expected.Stopped) throw Stopped(expected);
+                expected.InFlightCount++;
+                handle.GuardIds.Add(expected.GuardId);
+                return handle;
+            }
+
+            var active = ValidateOwnerConnectionLocked(connection, window, now);
+            foreach (var lease in active)
+            {
+                lease.InFlightCount++;
+                handle.GuardIds.Add(lease.GuardId);
+            }
+            return handle;
+        }
+    }
+
+    public void ExitPerform(BatchGuardPerformHandle handle)
+    {
+        if (handle is null) return;
+        lock (gate)
+        {
+            if (handle.Released) return;
+            handle.Released = true;
+            foreach (var guardId in handle.GuardIds)
+            {
+                if (leases.TryGetValue(guardId, out var lease) && lease.InFlightCount > 0)
+                    lease.InFlightCount--;
+            }
+            handle.GuardIds.Clear();
         }
     }
 
@@ -290,32 +356,41 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             ExpireDueLeasesLocked(now);
             if (targetWindow is not { } window || window == 0)
                 throw new NativeFailure("INVALID_ARGUMENT", "Business action requires a valid target windowId");
+            ValidateOwnerConnectionLocked(connection, window, now);
+        }
+    }
 
-            var ownLeases = leases.Values.Where(l => l.OwnerConnection == connection).ToArray();
-            if (ownLeases.Length == 0) return; // Other connections not guarded by a lease here are not blocked.
+    // Must be called while holding gate. Returns active in-scope leases for an owner connection (empty for unguarded connections).
+    private List<Lease> ValidateOwnerConnectionLocked(Guid connection, nint window, long now)
+    {
+        var ownLeases = leases.Values.Where(l => l.OwnerConnection == connection).ToArray();
+        if (ownLeases.Length == 0) return new List<Lease>();
+        var activeInScope = ownLeases.Where(l => !l.Stopped && InScope(l, window)).ToArray();
+        if (activeInScope.Length == 0)
+        {
+            var stoppedHere = ownLeases.FirstOrDefault(l => l.Stopped && InScope(l, window));
+            if (stoppedHere is not null) throw Stopped(stoppedHere);
+            throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: target-outside-guard-scope (target-outside-guard-scope)");
+        }
+        foreach (var lease in activeInScope)
+        {
+            CheckLastMomentLocked(lease, connection, window, now);
+            if (lease.Stopped) throw Stopped(lease);
+        }
+        return activeInScope.ToList();
+    }
 
-            var activeInScope = ownLeases.Where(l => !l.Stopped && InScope(l, window)).ToArray();
-            if (activeInScope.Length == 0)
-            {
-                var stoppedHere = ownLeases.FirstOrDefault(l => l.Stopped && InScope(l, window));
-                if (stoppedHere is not null) throw Stopped(stoppedHere);
-                // Fail closed when a guarded connection tries to dispatch to a target outside its protected scope.
-                throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: target-outside-guard-scope (target-outside-guard-scope)");
-            }
-
-            foreach (var lease in activeInScope)
-            {
-                if (lease.Stopped) throw Stopped(lease);
-                if (hooks.SessionLocked() is var sessionState && sessionState is not false) Trip(lease, sessionState is null ? "session-unknown" : "session-locked", "session-locked", "system", now);
-                else if (hooks.CurrentWindowToken(connection, lease.AppHandle, window) is not { } token || !ReferenceEquals(token, lease.InstanceToken)) Trip(lease, "window-changed", "window-changed", "system", now);
-                else
-                {
-                    var fg = hooks.ForegroundRoot();
-                    if (fg == 0) Trip(lease, "foreground-unknown", "foreground-unknown", "system", now);
-                    else if (fg != lease.BaselineForegroundRoot) Trip(lease, "foreground-changed", "foreground-changed", "unknown", now);
-                }
-                if (lease.Stopped) throw Stopped(lease);
-            }
+    // Must be called while holding gate.
+    private void CheckLastMomentLocked(Lease lease, Guid connection, nint window, long now)
+    {
+        if (lease.Stopped) throw Stopped(lease);
+        if (hooks.SessionLocked() is var sessionState && sessionState is not false) Trip(lease, sessionState is null ? "session-unknown" : "session-locked", "session-locked", "system", now);
+        else if (hooks.CurrentWindowToken(connection, lease.AppHandle, window) is not { } token || !ReferenceEquals(token, lease.InstanceToken)) Trip(lease, "window-changed", "window-changed", "system", now);
+        else
+        {
+            var fg = hooks.ForegroundRoot();
+            if (fg == 0) Trip(lease, "foreground-unknown", "foreground-unknown", "system", now);
+            else if (fg != lease.BaselineForegroundRoot) Trip(lease, "foreground-changed", "foreground-changed", "unknown", now);
         }
     }
 

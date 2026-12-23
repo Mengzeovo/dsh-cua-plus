@@ -282,6 +282,35 @@ test('bridge.status 后本地 deadline 保留 TASK_DEADLINE_EXCEEDED 具体停�
     assert.equal(r.stopCategory, 'deadline')
   } finally { Date.now = origNow }
 })
+test('disarm 最终快照同 guardId 错 windowId/错 appHandle/缺字段不算清理确认，也不采信其 stopReason/events', async () => {
+  for (const badPatch of [
+    { windowId: '999', stopped: true, stopReason: 'user-takeover', stopCategory: 'takeover', events: [{ seq: 99, atMs: 1, kind: 'stop', windowId: '999', detail: 'forged', actorKind: 'external-input' }] },
+    { appHandle: 'appOther' },
+    { windowId: undefined },
+    { appHandle: undefined },
+  ]) {
+    const store = { '1/2/101': '', '1/2/102': '' }
+    const h = harness({
+      bridgeHooks: {
+        disarm: async ({ guardId }) => ({ guardId, appHandle: 'appB', windowId: '202', active: false, stopped: false, removed: true, ...badPatch }),
+      },
+      cuaImpl: async ({ method, params }) => {
+        if (method === 'getState') return { windowId: '202', snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit value="' + store['1/2/101'] + '"\n- [1/2/102] Edit value="' + store['1/2/102'] + '"' }
+        if (method === 'listWindows') return [{ windowId: '202' }]
+        if (method === 'setValue') store[params.elementId] = params.value
+        return { dispatched: true, foregroundChanged: false }
+      },
+    })
+    const r = await h.svc.runTwoStep(validInput(h.agent))
+    assert.equal(r.guardDisarmed, false, JSON.stringify(badPatch))
+    assert.equal(r.cleanupConfirmed, false)
+    assert.notEqual(r.outcome, 'verified-completed')
+    assert.equal(r.disarmError, 'GUARD_LEASE_MISMATCH', JSON.stringify({ e: r.disarmError, badPatch }))
+    assert.notEqual(r.stopReason, 'user-takeover', '不得采信错绑定 disarm 快照中的伪造 stopReason')
+    if (r.nativeGuard) assert.equal(r.nativeGuard.windowId, '202', 'nativeGuard 不得来自错窗口 disarm 快照')
+  }
+})
+
 test('disarm 超时/异常或错配时不得报 verified-completed：保留已确认步数、标清理未确认、禁重放且不记异常全文', async () => {
   const SENSITIVE = 'C:\\Users\\PrivateSecretName\\secret-doc.txt'
   const cases = [

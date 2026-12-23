@@ -271,12 +271,11 @@ internal static class BatchGuardChecks
             now = 80_000; foreground = 201; locked = false;
             var g = NewGuard();
             var sI = g.Arm(Spec());
-            Before(g, ownerConn, "setValue")();
-            g.EnterPerform(ownerConn, 202);
-            RefuseCode(() => g.Disarm(sI.GuardId), "GUARD_IN_FLIGHT_BUSY", "Disarm refused while business perform still in flight");
+            var hI = g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, g.CaptureRequestGuard(ownerConn, 202));
+            RefuseCode(() => g.Disarm(sI.GuardId), "GUARD_IN_FLIGHT_BUSY", "Atomic EnterProtectedPerform occupies lease and refuses Disarm without separate EnterPerform");
             check(g.HasActiveLeases && g.Status(sI.GuardId) is { Active: true }, "Lease remains active during in-flight perform");
-            g.ExitPerform(ownerConn, 202);
-            check(g.Disarm(sI.GuardId) is { Active: false } && !g.HasActiveLeases, "Disarm succeeds once in-flight perform exits");
+            g.ExitPerform(hI);
+            check(g.Disarm(sI.GuardId) is { Active: false } && !g.HasActiveLeases, "Disarm succeeds once handle ExitPerform runs");
         }
         {
             // Dialog-only (non-activating owned dialog) appearance trips lease without external touch; unrelated popup does not.
@@ -293,6 +292,122 @@ internal static class BatchGuardChecks
             g.Disarm(sD.GuardId);
             now = 50_000;
         }
+        // 7d. Stopped/cancelled/expired lease with InFlightCount>0 cannot be bypassed by re-Arm or 32-cap sweep.
+        {
+            now = 100_000; foreground = 201; locked = false;
+            var g = NewGuard(); var s1 = g.Arm(Spec());
+            var h1 = g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, g.CaptureRequestGuard(ownerConn, 202));
+            g.Cancel(Guid.Parse(s1.GuardId), "task-cancelled", "cancelled", "user");
+            check(g.Status(s1.GuardId) is { Stopped: true } && !g.HasActiveLeases, "In-flight cancelled lease is latched stopped");
+            RefuseCode(() => g.Arm(Spec()), "GUARD_TARGET_ALREADY_GUARDED", "Re-Arm same window refused while stopped lease still in flight");
+            RefuseCode(() => g.Disarm(s1.GuardId), "GUARD_IN_FLIGHT_BUSY", "In-flight disarm protection not bypassed by cancel");
+            g.ExitPerform(h1);
+            g.ExitPerform(h1); // Double handle release is idempotent.
+            var sAfter = g.Arm(Spec());
+            check(sAfter.Active && sAfter.GuardId != s1.GuardId, "Re-Arm succeeds only after in-flight Exit");
+            g.ExitPerform(h1); // Old handle exit must not decrement the new lease generation.
+            check(g.Disarm(sAfter.GuardId) is { Active: false }, "Old handle cannot release new lease occupancy");
+            g.Disarm(s1.GuardId);
+
+            // External touch stop with in-flight: re-entry also refused until Exit.
+            var g2 = NewGuard(); var t1 = g2.Arm(Spec());
+            var h2 = g2.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, null);
+            g2.OnExternalInput(202, 50, now + 1);
+            RefuseCode(() => g2.Arm(Spec()), "GUARD_TARGET_ALREADY_GUARDED", "Re-Arm refused after external-input stop while in flight");
+            g2.ExitPerform(h2);
+            g2.Disarm(t1.GuardId);
+            var t2 = g2.Arm(Spec()); g2.Disarm(t2.GuardId);
+
+            // Lazy expiry with in-flight: re-entry refused until Exit.
+            var g3 = NewGuard(); var e1 = g3.Arm(Spec() with { DurationMs = 1000 });
+            var h3 = g3.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, null);
+            now += 1500;
+            check(g3.Status(e1.GuardId) is { Stopped: true, StopReason: "monitor-expired" }, "In-flight lease still expires to stopped status");
+            RefuseCode(() => g3.Arm(Spec()), "GUARD_TARGET_ALREADY_GUARDED", "Re-Arm refused after expiry stop while in flight");
+            g3.ExitPerform(h3);
+            now = 110_000;
+            var e2 = g3.Arm(Spec()); g3.Disarm(e2.GuardId);
+
+            // 32-cap history sweep must never delete an oldest stopped-but-in-flight lease.
+            now = 200_000;
+            var g4 = NewGuard(); var oldest = g4.Arm(Spec());
+            var h4 = g4.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, null);
+            g4.Cancel(Guid.Parse(oldest.GuardId), "task-cancelled", "cancelled", "user");
+            for (var i = 0; i < 36; i++)
+            {
+                now += 10;
+                var h = (nint)(600 + i);
+                var sw = g4.Arm(new BatchGuardSpec(peerConn, "appB", h, 50, new object(), 30_000, foreground));
+                g4.Cancel(Guid.Parse(sw.GuardId), "task-cancelled", "cancelled", "user");
+            }
+            now += 10;
+            var wLast = g4.Arm(new BatchGuardSpec(peerConn, "appB", 900, 50, new object(), 30_000, foreground));
+            g4.Cancel(Guid.Parse(wLast.GuardId), "task-cancelled", "cancelled", "user");
+            check(g4.Status(oldest.GuardId) is { Stopped: true }, "32-cap stopped-history sweep must not delete oldest in-flight stopped lease");
+            RefuseCode(() => g4.Disarm(oldest.GuardId), "GUARD_IN_FLIGHT_BUSY", "Surviving in-flight lease still refuses Disarm");
+            RefuseCode(() => g4.Arm(Spec()), "GUARD_TARGET_ALREADY_GUARDED", "Original window still blocked from re-Arm while in-flight old lease retained");
+            g4.ExitPerform(h4);
+            var okRe = g4.Arm(Spec());
+            check(okRe.Active && okRe.GuardId != oldest.GuardId, "Re-Arm original window allowed once oldest in-flight lease exits");
+            g4.Disarm(okRe.GuardId);
+            now = 50_000;
+        }
+
+        // 7e. Pre-captured protected requests fail closed on lost/replaced generation after wait; unguarded peers unblocked.
+        {
+            now = 300_000; foreground = 201; locked = false;
+            var g = NewGuard(); var s1 = g.Arm(Spec());
+            var captured = g.CaptureRequestGuard(ownerConn, 202);
+            check(captured == s1.GuardId, "CaptureRequestGuard binds request to specific lease generation");
+            // Simulate lease removed during pre-perform wait (stopped -> disarmed while request had not yet entered).
+            g.Cancel(Guid.Parse(s1.GuardId), "task-cancelled", "cancelled", "user");
+            g.Disarm(s1.GuardId);
+            check(g.Status(s1.GuardId) is null, "Captured lease is gone before delayed enter");
+            RefuseCode(() => g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, captured), "BATCH_GUARD_STOPPED", "Pre-captured request after lease loss must not run as ordinary unguarded call");
+            // Even same connection window check shows lease-lost specifically (not outside-scope fallback).
+            try { g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, captured); check(false, "must reject lost lease"); }
+            catch (NativeFailure e) { check(e.Message.Contains("guard-lease-lost"), "Lost lease reason is guard-lease-lost: " + e.Message); }
+
+            // Generation replaced by a new healthy lease on the same window: must not attach to new task's lease.
+            var sOld = g.Arm(Spec());
+            var capOld = g.CaptureRequestGuard(ownerConn, 202);
+            g.Disarm(sOld.GuardId);
+            var sNew = g.Arm(Spec());
+            check(sNew.GuardId != capOld, "New lease has distinct generation guardId");
+            try { g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, capOld); check(false, "must reject generation change"); }
+            catch (NativeFailure e) { check(e.Code == "BATCH_GUARD_STOPPED" && e.Message.Contains("guard-generation-changed"), "Generation change rejected with specific reason: " + e.Message); }
+            check(g.Disarm(sNew.GuardId) is { Active: false }, "Rejected old-generation enter did not occupy new lease InFlightCount");
+
+            // Still-present but stopped captured lease rejects with its own latch reason.
+            var sCur = g.Arm(Spec());
+            var capCur = g.CaptureRequestGuard(ownerConn, 202);
+            g.OnExternalInput(202, 50, now + 1);
+            RefuseCode(() => g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, capCur), "BATCH_GUARD_STOPPED", "Captured request rejects if lease stopped during wait");
+            try { g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, capCur); }
+            catch (NativeFailure e) { check(e.Message.Contains("user-takeover"), "Stopped captured lease preserves stop reason: " + e.Message); }
+
+            // Other connection that never captured a lease is NOT blocked, before and after stopping owner lease.
+            check(g.CaptureRequestGuard(peerConn, 202) is null, "Unguarded peer connection captures null lease");
+            var peerH = g.EnterProtectedPerform(peerConn, "setValue", 202, true, now, null);
+            check(peerH.GuardIds.Count == 0, "Unguarded peer handle occupies no owner lease");
+            g.ExitPerform(peerH);
+            g.Disarm(sCur.GuardId);
+        }
+        {
+            // Failed last-moment verification inside EnterProtectedPerform leaves zero InFlightCount (no half-enter leak).
+            now = 310_000; foreground = 201; locked = false;
+            var g = NewGuard(); var s = g.Arm(Spec());
+            locked = true;
+            RefuseCode(() => g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, g.CaptureRequestGuard(ownerConn, 202)), "BATCH_GUARD_STOPPED", "Atomic enter rejects session lock inside lock");
+            locked = false;
+            check(g.Disarm(s.GuardId) is { Active: false }, "Rejected atomic enter left zero occupancy so Disarm immediately succeeds");
+            // Non-business returns no occupancy.
+            var s2 = g.Arm(Spec());
+            var hRead = g.EnterProtectedPerform(ownerConn, "getState", 202, false, now, g.CaptureRequestGuard(ownerConn, 202));
+            check(hRead.GuardIds.Count == 0 && g.Disarm(s2.GuardId) is { Active: false }, "Non-business handle occupies nothing");
+            now = 50_000;
+        }
+
         // 8. Business classifier excludes releases and reads, includes all input/foreground actions.
         {
             check(!BatchGuard.IsBusinessMethod("sendKeyEvent", "up") && !BatchGuard.IsBusinessMethod("toggleMouse", "up"), "Release events are not business input");
