@@ -104,6 +104,7 @@ export function createTaskPackage({ protocol, scenario, slot = null, roundToken 
         cardSha256: '必须等于本轮实际提交 card.json 的 cardSha256',
         round: '正整数轮次，必须等于 slot.round（缺失判 evidence_insufficient，不兜底 1）',
         roundStartedAtMs: '本轮开始有限墙钟毫秒（缺则证据不足）',
+        sessionId: 'measured 必填：本轮持久会话日志 session id，必须与 extractTiming.sessionId（且与 host.jsonl sessionId 一致）完全相同',
         stoppedBy: 'null | timeout | cancelled | 其他停止原因字符串',
         F: 'title、state、events（Fixture.cs 原始 stdout 解析结果，须证明先填后点一次且点后无覆盖）',
         D: 'preexisting、files（[{ name, mtimeMs, data: <base64> }]）、pageEvents（站点请求日志，每项 at 必须为有限毫秒）',

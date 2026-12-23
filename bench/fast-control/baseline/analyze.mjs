@@ -80,4 +80,3 @@ export function analyzeRunDirectory(runDir, { protocol } = {}) {
   }
   return { schemaVersion: 1, cardKind: card.kind, card, assessment, timing, run }
 }
-
