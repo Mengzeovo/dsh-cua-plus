@@ -77,7 +77,7 @@ test('run.mjs seal / analyze / compare：封存防覆盖、原始复算忽略 an
   const root = mkdtempSync(join(tmpdir(), 'v30-cli-test-'))
   const pdir = join(root, 'proto')
   try {
-    const s1 = cli(['seal', '--provider', 'provA', '--model', 'modelX', '--effort', 'low', '--pairs', '2', '--max-tokens', '50000', '--out', pdir])
+    const s1 = cli(['seal', '--provider', 'provA', '--model', 'modelX', '--effort', 'low', '--pairs', '2', '--max-tokens', '50000', '--approved-budget', '--out', pdir])
     assert.equal(s1.status, 0, s1.stderr + s1.stdout)
     const pFile = join(pdir, 'protocol.json')
     const protocol = JSON.parse(readFileSync(pFile, 'utf8'))
@@ -87,30 +87,38 @@ test('run.mjs seal / analyze / compare：封存防覆盖、原始复算忽略 an
     assert.notEqual(s2.status, 0, '已封存协议不得被静默覆盖')
     assert.match(s2.stderr, /已存在|拒绝覆盖/)
 
-    const writeRunDir = (name, { kind = 'F', provenance = 'replay', side = 'baseline', clickTwice = false, round = 1, token }) => {
+    const pBoth = sealProtocol(createProtocol({
+      model: { provider: 'provA', model: 'modelX', reasoningEffort: 'low' },
+      costCap: { maxTotalTokens: 50000, approvedBudget: true }, pairsPerScenario: 2, candidateCommit: 'b'.repeat(40),
+    }))
+    const pBothFile = join(root, 'p-both.json')
+    writeFileSync(pBothFile, JSON.stringify(pBoth, null, 2))
+
+    const writeRunDir = (name, { kind = 'F', provenance = 'replay', side = 'baseline', clickTwice = false, round = 1, rcProtocol }) => {
       const runDir = join(root, name)
       mkdirSync(runDir)
-      const tokenSafe = token ?? ('r-' + name.replace(/[^a-z0-9]/gi, '0'))
-      let card, receipt
+      const slotEntry = rcProtocol.slots.find(s => s.scenario === kind && s.round === round && s.side === side)
+      const tokenSafe = slotEntry.roundToken
+      const card = makeTaskCard(kind, { roundToken: tokenSafe, windowTitle: 'D3-F-' + tokenSafe })
+      const val = card.expected.fields.text1
       const T = 1_700_000_000_000
-      if (kind === 'F') {
-        card = makeTaskCard('F', { roundToken: tokenSafe, windowTitle: 'dsh-cua forms ' + tokenSafe.slice(-6) })
-        const val = card.expected.fields.text1
-        const clickEvents = clickTwice
-          ? [{ field: 'button1', value: '1', via: 'Click', at: T + 30 }, { field: 'button1', value: '2', via: 'Click', at: T + 40 }]
-          : [{ field: 'button1', value: '1', via: 'Click', at: T + 30 }]
-        receipt = {
-          provenance, title: card.windowTitle,
-          state: { text1: val, button1: clickTwice ? '2' : '1' },
-          events: [{ field: 'text1', value: val, via: 'TextChanged', at: T + 20 }, ...clickEvents],
-          cleanup: { cleaned: true, remaining: [] }, stoppedBy: null, round, slot: 'slot-000' + round,
-        }
+      const clickEvents = clickTwice
+        ? [{ field: 'button1', value: '1', via: 'Click', at: T + 30 }, { field: 'button1', value: '2', via: 'Click', at: T + 40 }]
+        : [{ field: 'button1', value: '1', via: 'Click', at: T + 30 }]
+      const receipt = {
+        provenance, title: card.windowTitle,
+        state: { text1: val, button1: clickTwice ? '2' : '1' },
+        events: [{ field: 'text1', value: val, via: 'TextChanged', at: T + 20 }, ...clickEvents],
+        cleanup: { cleaned: true, remaining: [] }, stoppedBy: null,
+        round: slotEntry.round, slot: slotEntry.slot, pairKey: slotEntry.pairKey, positionInPair: slotEntry.positionInPair,
+        protocolSha256: rcProtocol.seal.sha256, cardSha256: card.cardSha256, roundStartedAtMs: T - 1000,
       }
       writeFileSync(join(runDir, 'card.json'), JSON.stringify(card, null, 2))
       writeFileSync(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2))
       const identity = {
-        side, dshVersion: '0.3.0-rc.4', plusVersion: '0.2.2', plusCommit: BASELINE_ENV.plusCommit,
-        provider: { entryId: 'cua-plus-windows', uniqueServer: true, helperPath: 'C:/plus/h.exe', expectedHelperPath: 'C:/plus/h.exe', systemInput: false, sessionLocked: false, windowsProviderCount: 1 },
+        side, dshVersion: '0.3.0-rc.4', plusVersion: '0.2.2',
+        plusCommit: side === 'baseline' ? BASELINE_ENV.plusCommit : 'b'.repeat(40),
+        provider: { entryId: 'cua-plus-windows', uniqueServer: true, helperPath: 'C:/Example/plus/h.exe', expectedHelperPath: 'C:/Example/plus/h.exe', systemInput: false, sessionLocked: false, windowsProviderCount: 1 },
         model: { provider: 'provA', model: 'modelX', reasoningEffort: 'low' },
       }
       writeFileSync(join(runDir, 'identity.json'), JSON.stringify(identity, null, 2))
@@ -131,7 +139,7 @@ test('run.mjs seal / analyze / compare：封存防覆盖、原始复算忽略 an
     }
 
     // 1) 回放 run：即使手写一个全绿 measured 缓存 analysis.json，compare 也必须从原始 receipt 复算并拒绝
-    const rDir = writeRunDir('run-replay', { provenance: 'replay', token: 'r-rep01' })
+    const rDir = writeRunDir('run-replay', { provenance: 'replay', round: 1, rcProtocol: protocol })
     const report = analyzeRunDirectory(rDir, { protocol })
     assert.equal(report.assessment.result.pass, true)
     assert.equal(report.assessment.provenance, 'replay')
@@ -151,28 +159,16 @@ test('run.mjs seal / analyze / compare：封存防覆盖、原始复算忽略 an
     assert.notEqual(c2.status, 0)
     assert.match(c2.stderr + c2.stdout, /provenance|回放/, 'compare 连读都不应读缓存 analysis.json')
 
-    // 2) measured 合成 run 目录对照：缓存写假时延也不影响复算，请求次数来自原始会话日志 + 专用遥测
-    const b1 = writeRunDir('m-b1', { provenance: 'measured', round: 1, token: 'r-mb0001' })
-    const b2 = writeRunDir('m-b2', { provenance: 'measured', round: 2, token: 'r-mb0002' })
-    const c1 = writeRunDir('m-c1', { provenance: 'measured', side: 'candidate', round: 1, token: 'r-mc0001' })
-    const c2dir = writeRunDir('m-c2', { provenance: 'measured', side: 'candidate', round: 2, token: 'r-mc0002' })
+    // 2) measured 合成 run 目录对照：缓存写假时延也不影响复算；两侧同 pairKey 共享 roundToken
+    const b1 = writeRunDir('m-b1', { provenance: 'measured', round: 1, side: 'baseline', rcProtocol: pBoth })
+    const b2 = writeRunDir('m-b2', { provenance: 'measured', round: 2, side: 'baseline', rcProtocol: pBoth })
+    const c1 = writeRunDir('m-c1', { provenance: 'measured', side: 'candidate', round: 1, rcProtocol: pBoth })
+    const c2dir = writeRunDir('m-c2', { provenance: 'measured', side: 'candidate', round: 2, rcProtocol: pBoth })
     for (const d of [b1, b2, c1, c2dir]) {
       const rc = JSON.parse(readFileSync(join(d, 'receipt.json'), 'utf8'))
       rc.telemetry = { dedicatedRequests: 0, source: 'synthetic-verified-none' }
       writeFileSync(join(d, 'receipt.json'), JSON.stringify(rc, null, 2))
       writeFileSync(join(d, 'analysis.json'), 'BROKEN CACHE THAT MUST NOT BE PARSED')
-    }
-    // 双侧对照需要含 candidateCommit 的封存协议
-    const pBothFile = join(root, 'p-both.json')
-    writeFileSync(pBothFile, JSON.stringify(sealProtocol(createProtocol({
-      model: { provider: 'provA', model: 'modelX', reasoningEffort: 'low' },
-      costCap: { maxTotalTokens: 50000 }, pairsPerScenario: 2, candidateCommit: 'b'.repeat(40),
-    }))))
-    // 候选目录 plusCommit 改为协议候选提交（candidateCommit），再测混修订拒绝
-    for (const d of [c1, c2dir]) {
-      const id = JSON.parse(readFileSync(join(d, 'identity.json'), 'utf8'))
-      id.plusCommit = 'b'.repeat(40)
-      writeFileSync(join(d, 'identity.json'), JSON.stringify(id))
     }
     const cGood = cli(['compare', '--protocol', pBothFile, '--baseline', b1, '--baseline', b2, '--candidate', c1, '--candidate', c2dir])
     assert.equal(cGood.status, 0, cGood.stderr + cGood.stdout)
@@ -203,7 +199,8 @@ test('任务包生成无副作用（只写一个纯数据 JSON 与回执契约�
     writeFileSync(pFile, JSON.stringify(protocol, null, 2))
 
     const outDir = join(root, 'pkg-slot2')
-    const r = cli(['prepare-package', '--protocol', pFile, '--slot', 'slot-0002', '--round-token', 'r-pkg123', '--out', outDir])
+    const slot2RoundToken = protocol.slots.find(s => s.slot === 'slot-0002').roundToken
+    const r = cli(['prepare-package', '--protocol', pFile, '--slot', 'slot-0002', '--out', outDir])
     assert.equal(r.status, 0, r.stderr + r.stdout)
     assert.deepEqual(readdirSync(outDir), ['task-package.json'], '任务包目录只包含一个 task-package.json，无任何脚本或日志')
     const pkg = JSON.parse(readFileSync(join(outDir, 'task-package.json'), 'utf8'))
@@ -212,7 +209,9 @@ test('任务包生成无副作用（只写一个纯数据 JSON 与回执契约�
     assert.equal(pkg.round, 1)
     assert.equal(pkg.side, 'baseline')
     assert.equal(pkg.slot, 'slot-0002')
-    assert.equal(pkg.roundToken, 'r-pkg123')
+    assert.equal(pkg.roundToken, slot2RoundToken)
+    assert.equal(pkg.pairKey, protocol.slots.find(s => s.slot === 'slot-0002').pairKey)
+    assert.ok(Number.isSafeInteger(pkg.positionInPair))
     assert.equal(pkg.protocolSha256, protocol.seal.sha256)
     assert.equal(pkg.environment.dshVersion, '0.3.0-rc.4')
     assert.equal(pkg.environment.plusCommit, BASELINE_ENV.plusCommit)
@@ -229,9 +228,10 @@ test('任务包生成无副作用（只写一个纯数据 JSON 与回执契约�
     }
 
     // 纯函数路径与参数校验
-    const pF = createTaskPackage({ protocol, scenario: 'F', roundToken: 'r-fpkg1', round: 3 })
+    const pF = createTaskPackage({ protocol, scenario: 'F', round: 2 })
     assert.equal(pF.scenario, 'F')
-    assert.equal(pF.round, 3)
+    assert.equal(pF.round, 2)
+    assert.equal(pF.roundToken, protocol.slots.find(s => s.scenario === 'F' && s.round === 2 && s.side === 'baseline').roundToken)
     assert.ok(pF.task.requiredInputs.includes('windowTitle'))
     assert.throws(() => createTaskPackage({ protocol, scenario: 'F', roundToken: '' }), /roundToken/)
     assert.throws(() => createTaskPackage({ protocol, slot: 'slot-9999', roundToken: 'r-fpkg1' }), /slot/)
