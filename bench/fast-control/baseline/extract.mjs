@@ -415,7 +415,9 @@ function analyzeSession(parsed, options) {
   }
 
   const cua = summarizeCuaCalls(cuaCalls)
-  const reasonKind = turnReason?.kind ?? null
+  const dedicated = Number.isSafeInteger(options.dedicatedRequests) && options.dedicatedRequests >= 0 ? options.dedicatedRequests : null
+  const mainAttempts = responses + failedAttempts
+  const mainAuxRequests = mainAttempts + titleRequests
   return {
     format: 'session-v4',
     sessionId: parsed.header?.id ?? null,
@@ -440,10 +442,13 @@ function analyzeSession(parsed, options) {
         usage: usageSum, usageComplete: usageComplete && usageReported > 0,
       },
       auxiliary: { titleRequests, compactionStarts },
-      dedicated: null,
-      dedicatedUnknownReason: '会话日志本身不记录未接入专用模型路由插件的内部 LLM 请求；未提供路由遥测时记未知（null），不冒充 0',
-      totalKnownRequests: responses + failedAttempts + titleRequests,
-      totalRequestsComplete: false,
+      mainAuxRequests,
+      dedicated,
+      dedicatedSource: dedicated !== null ? 'explicit-telemetry' : 'none',
+      dedicatedUnknownReason: dedicated === null ? '未提供专用模型路由遥测（receipt.telemetry.dedicatedRequests）时记未知（null），不冒充 0' : undefined,
+      totalRequests: dedicated !== null ? mainAuxRequests + dedicated : null,
+      totalKnownRequests: mainAuxRequests + (dedicated ?? 0),
+      totalRequestsComplete: dedicated !== null,
       observed: observedModels.length ? observedModels : (headerConfig ? [{ provider: headerConfig.provider, model: headerConfig.model }] : []),
       byModel: Object.fromEntries(modelKeys),
     },
@@ -511,7 +516,7 @@ function analyzeHeadlessJson(parsed) {
     models: {
       main: { responses: null, failedAttempts: null, retries: null, totalAttempts: null, stepCount: stepStarts.length, usage: { inputTokens: uIn, outputTokens: uOut, totalTokens: uTot }, usageComplete: uComplete },
       auxiliary: { titleRequests: null, compactionStarts: null },
-      dedicated: null, totalKnownRequests: null, totalRequestsComplete: false, observed: [], byModel: {},
+      mainAuxRequests: null, dedicated: null, totalRequests: null, totalKnownRequests: null, totalRequestsComplete: false, observed: [], byModel: {},
     },
     cua,
     steps: stepStarts.map((s, i) => ({ turn: s.turn, step: s.step ?? i + 1, startMs: null, firstResponseMs: null, completeInstructionMs: null, incomplete: null })),

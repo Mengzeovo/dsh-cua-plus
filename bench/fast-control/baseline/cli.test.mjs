@@ -1,14 +1,14 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { mkdtempSync, writeFileSync, readFileSync, existsSync, rmSync, mkdirSync } from 'node:fs'
+import { mkdtempSync, writeFileSync, readFileSync, readdirSync, existsSync, rmSync, mkdirSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { zstdCompressSync } from 'node:zlib'
 import { startDocSite, snapshotDownloadDir, snapshotPreexisting } from './fixtures.mjs'
-import { analyzeRunDirectory } from './run.mjs'
+import { analyzeRunDirectory, createTaskPackage, writeTaskPackage } from './run.mjs'
 import { makeTaskCard } from './tasks.mjs'
-import { createProtocol, sealProtocol, verifyProtocol } from './protocol.mjs'
+import { createProtocol, sealProtocol, verifyProtocol, BASELINE_ENV } from './protocol.mjs'
 import { judgeDownloads, assessEvidence } from './judge.mjs'
 
 const runJs = join(import.meta.dirname, 'run.mjs')
@@ -73,7 +73,7 @@ test('真实本地测试站下载回执与目录快照：D1 索引→直接下�
   assert.equal(existsSync(root), false, '临时测试目录已清理')
 })
 
-test('run.mjs seal / analyze / compare：封存防覆盖、多帧 zstd 会话解析、回放样本被 compare 拒绝', async (t) => {
+test('run.mjs seal / analyze / compare：封存防覆盖、原始复算忽略 analysis.json 缓存、回放样本被拒绝', async () => {
   const root = mkdtempSync(join(tmpdir(), 'v30-cli-test-'))
   const pdir = join(root, 'proto')
   try {
@@ -83,39 +83,39 @@ test('run.mjs seal / analyze / compare：封存防覆盖、多帧 zstd 会话解
     const protocol = JSON.parse(readFileSync(pFile, 'utf8'))
     assert.equal(verifyProtocol(protocol), true)
 
-    // 封存后拒绝覆盖成不同模型（除非显式 --force）
     const s2 = cli(['seal', '--provider', 'provA', '--model', 'other', '--effort', 'low', '--out', pdir])
     assert.notEqual(s2.status, 0, '已封存协议不得被静默覆盖')
     assert.match(s2.stderr, /已存在|拒绝覆盖/)
 
-    const token = 'r-an001'
-    const runDir = join(root, 'run-replay-1')
-    mkdirSync(runDir)
-    const dlDir = join(runDir, 'downloads')
-    mkdirSync(dlDir)
-    const site = await startDocSite({ roundToken: token })
-    try {
-      for (const d of site.targetDocs) {
-        const r = await fetch(d.downloadUrl)
-        writeFileSync(join(dlDir, d.fileName), Buffer.from(await r.arrayBuffer()))
-      }
-      const card = makeTaskCard('D1', { roundToken: token, docNumbers: site.docNumbers, downloadDir: dlDir, expectedDocs: site.targetDocs, indexUrl: site.indexUrl })
-      writeFileSync(join(runDir, 'card.json'), JSON.stringify(card, null, 2))
+    const writeRunDir = (name, { kind = 'F', provenance = 'replay', side = 'baseline', clickTwice = false, round = 1, token }) => {
+      const runDir = join(root, name)
+      mkdirSync(runDir)
+      const tokenSafe = token ?? ('r-' + name.replace(/[^a-z0-9]/gi, '0'))
+      let card, receipt
       const T = 1_700_000_000_000
-      const receipt = {
-        provenance: 'replay', roundStartedAtMs: T, files: snapshotDownloadDir(dlDir), pageEvents: site.events.map(e => ({ ...e, at: T + 100 })),
-        cleanup: { cleaned: true, remaining: [] }, stoppedBy: null, round: 1, slot: 'slot-0001',
+      if (kind === 'F') {
+        card = makeTaskCard('F', { roundToken: tokenSafe, windowTitle: 'dsh-cua forms ' + tokenSafe.slice(-6) })
+        const val = card.expected.fields.text1
+        const clickEvents = clickTwice
+          ? [{ field: 'button1', value: '1', via: 'Click', at: T + 30 }, { field: 'button1', value: '2', via: 'Click', at: T + 40 }]
+          : [{ field: 'button1', value: '1', via: 'Click', at: T + 30 }]
+        receipt = {
+          provenance, title: card.windowTitle,
+          state: { text1: val, button1: clickTwice ? '2' : '1' },
+          events: [{ field: 'text1', value: val, via: 'TextChanged', at: T + 20 }, ...clickEvents],
+          cleanup: { cleaned: true, remaining: [] }, stoppedBy: null, round, slot: 'slot-000' + round,
+        }
       }
+      writeFileSync(join(runDir, 'card.json'), JSON.stringify(card, null, 2))
       writeFileSync(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2))
       const identity = {
-        side: 'baseline', dshVersion: '0.3.0-rc.4', plusVersion: '0.2.2', plusCommit: 'e417c971cffff76ce776121b6bb4977cb0375591',
+        side, dshVersion: '0.3.0-rc.4', plusVersion: '0.2.2', plusCommit: BASELINE_ENV.plusCommit,
         provider: { entryId: 'cua-plus-windows', uniqueServer: true, helperPath: 'C:/plus/h.exe', expectedHelperPath: 'C:/plus/h.exe', systemInput: false, sessionLocked: false, windowsProviderCount: 1 },
         model: { provider: 'provA', model: 'modelX', reasoningEffort: 'low' },
       }
       writeFileSync(join(runDir, 'identity.json'), JSON.stringify(identity, null, 2))
-
       const lines = [
-        { type: 'session', version: 4, id: 'sess-an-1', createdAt: T, cwd: runDir, agentPreset: 'ptc' },
+        { type: 'session', version: 4, id: 'sess-' + name, createdAt: T, cwd: runDir, agentPreset: 'ptc' },
         { type: 'turn/start', seq: 0, time: T, data: { turn: 1 } },
         { type: 'step/start', seq: 1, time: T + 10, data: { turn: 1, step: 1 } },
         { type: 'assistant/message', seq: 2, time: T + 600, data: { turn: 1, step: 1, message: { role: 'assistant', source: { kind: 'model', provider: 'provA', model: 'modelX' }, content: [{ type: 'text', text: 'ok' }] }, stream: [{ type: 'chunk', time: T + 200, chunk: { type: 'block-start', blockType: 'text' } }, { type: 'chunk', time: T + 550, chunk: { type: 'finish' } }], usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } },
@@ -123,55 +123,144 @@ test('run.mjs seal / analyze / compare：封存防覆盖、多帧 zstd 会话解
         { type: 'turn/end', seq: 4, time: T + 610, data: { turn: 1, reason: { kind: 'completed' } } },
       ].map(x => JSON.stringify(x)).join('\n') + '\n'
       writeFileSync(join(runDir, 'session.v4.jsonl.zstd'), zstdCompressSync(Buffer.from(lines, 'utf8')))
-      const hostNd = [
-        { type: 'session', sessionId: 'sess-an-1', cwd: runDir },
-        { type: 'final', sessionId: 'sess-an-1', reason: { kind: 'completed' }, text: 'ok' },
-      ].map(x => JSON.stringify(x)).join('\n') + '\n'
-      writeFileSync(join(runDir, 'host.jsonl'), hostNd)
+      writeFileSync(join(runDir, 'host.jsonl'), [
+        { type: 'session', sessionId: 'sess-' + name, cwd: runDir },
+        { type: 'final', sessionId: 'sess-' + name, reason: { kind: 'completed' }, text: 'ok' },
+      ].map(x => JSON.stringify(x)).join('\n') + '\n')
+      return runDir
+    }
 
-      const report = analyzeRunDirectory(runDir, { protocol })
-      assert.equal(report.assessment.result.pass, true)
-      assert.equal(report.assessment.evidenceComplete, true)
-      assert.equal(report.assessment.provenance, 'replay')
-      assert.equal(report.assessment.usableAsMeasuredBaseline, false)
-      assert.equal(report.timing.endToEndMs, 610)
-      assert.equal(report.timing.crossCheck.ok, true)
-      assert.equal(report.run.protocolSha256, protocol.seal.sha256)
+    // 1) 回放 run：即使手写一个全绿 measured 缓存 analysis.json，compare 也必须从原始 receipt 复算并拒绝
+    const rDir = writeRunDir('run-replay', { provenance: 'replay', token: 'r-rep01' })
+    const report = analyzeRunDirectory(rDir, { protocol })
+    assert.equal(report.assessment.result.pass, true)
+    assert.equal(report.assessment.provenance, 'replay')
+    assert.equal(report.run.mainAuxRequests, 1)
+    assert.equal(report.run.totalRequestsComplete, false)
+    assert.equal(report.run.plusCommit, BASELINE_ENV.plusCommit)
+    assert.equal(report.timing.crossCheck.ok, true)
 
-      const a = cli(['analyze', '--protocol', pFile, '--run', runDir])
-      assert.equal(a.status, 0, a.stderr + a.stdout)
-      assert.ok(existsSync(join(runDir, 'analysis.json')))
+    const a = cli(['analyze', '--protocol', pFile, '--run', rDir])
+    assert.equal(a.status, 0, a.stderr + a.stdout)
+    writeFileSync(join(rDir, 'analysis.json'), JSON.stringify({ run: { ...report.run, provenance: 'measured', taskSuccess: true, endToEndMs: 1 } }, null, 2))
+    const c = cli(['compare', '--protocol', pFile, '--baseline', rDir])
+    assert.notEqual(c.status, 0, '伪造 measured 缓存 analysis.json 不能骗过原始复算')
+    assert.match(c.stderr + c.stdout, /provenance|回放/)
+    writeFileSync(join(rDir, 'analysis.json'), 'CORRUPTED NON-JSON CACHE')
+    const c2 = cli(['compare', '--protocol', pFile, '--baseline', rDir])
+    assert.notEqual(c2.status, 0)
+    assert.match(c2.stderr + c2.stdout, /provenance|回放/, 'compare 连读都不应读缓存 analysis.json')
 
-      const c = cli(['compare', '--protocol', pFile, '--baseline', runDir])
-      assert.notEqual(c.status, 0, '回放样本不能进入 measured compare')
-      assert.match(c.stderr + c.stdout, /provenance|回放/)
-    } finally { await site.close() }
+    // 2) measured 合成 run 目录对照：缓存写假时延也不影响复算，请求次数来自原始会话日志 + 专用遥测
+    const b1 = writeRunDir('m-b1', { provenance: 'measured', round: 1, token: 'r-mb0001' })
+    const b2 = writeRunDir('m-b2', { provenance: 'measured', round: 2, token: 'r-mb0002' })
+    const c1 = writeRunDir('m-c1', { provenance: 'measured', side: 'candidate', round: 1, token: 'r-mc0001' })
+    const c2dir = writeRunDir('m-c2', { provenance: 'measured', side: 'candidate', round: 2, token: 'r-mc0002' })
+    for (const d of [b1, b2, c1, c2dir]) {
+      const rc = JSON.parse(readFileSync(join(d, 'receipt.json'), 'utf8'))
+      rc.telemetry = { dedicatedRequests: 0, source: 'synthetic-verified-none' }
+      writeFileSync(join(d, 'receipt.json'), JSON.stringify(rc, null, 2))
+      writeFileSync(join(d, 'analysis.json'), 'BROKEN CACHE THAT MUST NOT BE PARSED')
+    }
+    // 双侧对照需要含 candidateCommit 的封存协议
+    const pBothFile = join(root, 'p-both.json')
+    writeFileSync(pBothFile, JSON.stringify(sealProtocol(createProtocol({
+      model: { provider: 'provA', model: 'modelX', reasoningEffort: 'low' },
+      costCap: { maxTotalTokens: 50000 }, pairsPerScenario: 2, candidateCommit: 'b'.repeat(40),
+    }))))
+    // 候选目录 plusCommit 改为协议候选提交（candidateCommit），再测混修订拒绝
+    for (const d of [c1, c2dir]) {
+      const id = JSON.parse(readFileSync(join(d, 'identity.json'), 'utf8'))
+      id.plusCommit = 'b'.repeat(40)
+      writeFileSync(join(d, 'identity.json'), JSON.stringify(id))
+    }
+    const cGood = cli(['compare', '--protocol', pBothFile, '--baseline', b1, '--baseline', b2, '--candidate', c1, '--candidate', c2dir])
+    assert.equal(cGood.status, 0, cGood.stderr + cGood.stdout)
+    const parsed = JSON.parse(cGood.stdout)
+    assert.equal(parsed.scenarios.F.modelRequests.baselineMedianMainAux, 1)
+    assert.equal(parsed.scenarios.F.modelRequests.candidateMedianMainAux, 1)
+    assert.equal(parsed.scenarios.F.modelRequests.totalRequestsComplete, true)
+    assert.equal(parsed.scenarios.F.bothSuccessEndToEnd.baselineMedianMs, 610)
+
+    // 混侧目录传给 --baseline 必须非零退出
+    const cMix = cli(['compare', '--protocol', pBothFile, '--baseline', b1, '--baseline', c1, '--candidate', c1, '--candidate', c2dir])
+    assert.notEqual(cMix.status, 0, 'baseline 参数里混入 side=candidate 目录必须拒绝')
+    assert.match(cMix.stderr + cMix.stdout, /混侧|side/)
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
   assert.equal(existsSync(root), false)
 })
 
-test('lab-run 安全门禁：未确认、非授权 VM、或开启系统输入环境变量时在产生任何副作用前拒绝', () => {
-  const root = mkdtempSync(join(tmpdir(), 'v30-gate-test-'))
+test('任务包生成无副作用（只写一个纯数据 JSON 与回执契约），lab-run 明确拒绝且零副作用', () => {
+  const root = mkdtempSync(join(tmpdir(), 'v30-pkg-test-'))
   try {
-    const protoFile = join(root, 'p.json')
-    writeFileSync(protoFile, JSON.stringify(sealProtocol(createProtocol({
-      model: { provider: 'p', model: 'm' }, costCap: { maxTotalTokens: 10000 }, pairsPerScenario: 1,
-    }))))
-    const run = (extraEnv, extraArgs = []) => {
-      const workRoot = join(root, 'should-not-exist-' + Math.random().toString(36).slice(2, 8))
-      const r = cli(['lab-run', '--protocol', protoFile, '--scenario', 'F', '--work-root', workRoot, ...extraArgs], extraEnv)
-      assert.notEqual(r.status, 0, '门禁必须非零退出')
-      assert.equal(existsSync(workRoot), false, '门禁未过不得创建任何目录或文件')
-      return r.stderr + r.stdout
+    const pFile = join(root, 'p.json')
+    const protocol = sealProtocol(createProtocol({
+      model: { provider: 'provA', model: 'modelX', reasoningEffort: 'low' },
+      costCap: { maxTotalTokens: 60000, approvedBudget: false }, pairsPerScenario: 2,
+    }))
+    writeFileSync(pFile, JSON.stringify(protocol, null, 2))
+
+    const outDir = join(root, 'pkg-slot2')
+    const r = cli(['prepare-package', '--protocol', pFile, '--slot', 'slot-0002', '--round-token', 'r-pkg123', '--out', outDir])
+    assert.equal(r.status, 0, r.stderr + r.stdout)
+    assert.deepEqual(readdirSync(outDir), ['task-package.json'], '任务包目录只包含一个 task-package.json，无任何脚本或日志')
+    const pkg = JSON.parse(readFileSync(join(outDir, 'task-package.json'), 'utf8'))
+    assert.equal(pkg.schemaVersion, 1)
+    assert.equal(pkg.scenario, 'D0')
+    assert.equal(pkg.round, 1)
+    assert.equal(pkg.side, 'baseline')
+    assert.equal(pkg.slot, 'slot-0002')
+    assert.equal(pkg.roundToken, 'r-pkg123')
+    assert.equal(pkg.protocolSha256, protocol.seal.sha256)
+    assert.equal(pkg.environment.dshVersion, '0.3.0-rc.4')
+    assert.equal(pkg.environment.plusCommit, BASELINE_ENV.plusCommit)
+    assert.equal(pkg.environment.systemInput, false)
+    assert.equal(pkg.environment.sessionLocked, false)
+    assert.equal(pkg.budget.maxTotalTokens, 60000)
+    assert.ok(pkg.receiptContract.requiredFiles.some(f => f.includes('session.v4.jsonl')))
+    assert.ok(pkg.receiptContract.prohibitedInputs.some(x => x.includes('analysis.json')))
+    assert.ok(pkg.receiptContract.cleanupRule.includes('remaining'))
+    assert.match(JSON.stringify(pkg.receiptContract), /dedicatedRequests/)
+    const raw = JSON.stringify(pkg)
+    for (const forbidden of ['userQuestions', 'cordis.patch.yml', 'pnpm', 'spawn', 'DSH_CUA_CONSENT']) {
+      assert.ok(!raw.includes(forbidden), '任务包不得携带自动安装/授权脚本片段: ' + forbidden)
     }
-    assert.match(run({ COMPUTERNAME: 'DSH-CUA-WIN11' }), /i-accept-lab-run|门禁/) // 显式不带 --i-accept-lab-run
-    assert.match(run({ COMPUTERNAME: 'DAILY-PC' }, ['--i-accept-lab-run']), /DSH-CUA-WIN11/)
-    assert.match(run({ COMPUTERNAME: 'DSH-CUA-WIN11', DSH_CUA_ALLOW_INPUT: '1' }, ['--i-accept-lab-run']), /DSH_CUA_ALLOW_INPUT/)
+
+    // 纯函数路径与参数校验
+    const pF = createTaskPackage({ protocol, scenario: 'F', roundToken: 'r-fpkg1', round: 3 })
+    assert.equal(pF.scenario, 'F')
+    assert.equal(pF.round, 3)
+    assert.ok(pF.task.requiredInputs.includes('windowTitle'))
+    assert.throws(() => createTaskPackage({ protocol, scenario: 'F', roundToken: '' }), /roundToken/)
+    assert.throws(() => createTaskPackage({ protocol, slot: 'slot-9999', roundToken: 'r-fpkg1' }), /slot/)
+    assert.throws(() => writeTaskPackage(pF, outDir), /已存在|拒绝覆盖/)
+
+    // lab-run 任何参数下都明确拒绝且零副作用（包括伪造机器名与旧批准标志）
+    const workRoot = join(root, 'must-never-be-created')
+    for (const extra of [
+      [],
+      ['--i-accept-lab-run', '--scenario', 'F', '--work-root', workRoot, '--plus-dir', join(root, 'plus'), '--install-root', join(root, 'dsh')],
+      ['--protocol', pFile, '--scenario', 'F', '--work-root', workRoot],
+    ]) {
+      const before = readdirSync(root).sort()
+      const lr = cli(['lab-run', ...extra], { COMPUTERNAME: 'DSH-CUA-WIN11' })
+      assert.notEqual(lr.status, 0, 'lab-run 必须非零拒绝')
+      assert.match(lr.stderr + lr.stdout, /prepare-package|未接入/)
+      assert.equal(existsSync(workRoot), false, 'lab-run 不得创建任何目录')
+      assert.deepEqual(readdirSync(root).sort(), before, 'lab-run 不得产生任何文件副作用')
+    }
+
+    // 源码静态核验：run.mjs 不含子进程发起与自动安装/授权脚本
+    const src = readFileSync(join(import.meta.dirname, 'run.mjs'), 'utf8')
+    for (const bad of ['node:child_process', 'spawnSync', 'spawn(', 'LAB_CONSENT_JS', 'CUA_BUNDLE_PATCH', 'sessionLogPath']) {
+      assert.ok(!src.includes(bad), 'run.mjs 不应残留直接实机发起或越权脚本: ' + bad)
+    }
   } finally {
     rmSync(root, { recursive: true, force: true })
   }
+  assert.equal(existsSync(root), false)
 })
 
 test('costCap 核对与实际费用未知如实记 null，超 token 上限标 costCapExceeded', async () => {

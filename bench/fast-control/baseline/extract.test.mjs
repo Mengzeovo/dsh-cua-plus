@@ -150,6 +150,12 @@ test('重试/assistant/attempt 计费与请求次数、一决策多调用、审�
   assert.equal(r.models.main.totalAttempts, 2)
   assert.equal(r.models.main.retries, 1)
   assert.equal(r.models.main.usage.totalTokens, 230) // 90 + 140，不丢重试 token
+  // 主辅请求次数：主模型尝试 = responses(1) + failedAttempts(1) = 2；加已知辅助标题请求 1 → 3；llm/retry 不重复计入
+  assert.equal(r.models.main.totalAttempts, 2)
+  assert.equal(r.models.mainAuxRequests, 3)
+  assert.equal(r.models.dedicated, null)
+  assert.equal(r.models.totalRequests, null)
+  assert.equal(r.models.totalRequestsComplete, false)
   assert.equal(r.models.auxiliary.titleRequests, 1)
   assert.equal(r.steps[0].toolCalls, 2)
   // 首响应来自第一次尝试的流块（500-100=400），完整指令以最终提交消息 finish（1950-100=1850）计
@@ -220,4 +226,23 @@ test('缺失完成事件/未闭合工具/--json 输入：未知记 null，绝不
   const bad = extractTiming({ sessionLog: s.toJsonl(), headlessJson: badJson })
   assert.equal(bad.crossCheck.ok, false)
   assert.equal(bad.sessionMismatch, true)
+})
+test('显式提供专用模型请求遥测后主辅与总计请求数完整可核对，重试不重复计', () => {
+  const header = { type: 'session', version: 4, id: 's-tele', createdAt: T }
+  const evs = [
+    header,
+    { type: 'turn/start', seq: 0, time: T, data: { turn: 1 } },
+    { type: 'step/start', seq: 1, time: T + 10, data: { turn: 1, step: 1 } },
+    { type: 'assistant/attempt', seq: 2, time: T + 200, data: { turn: 1, step: 1, stream: [{ type: 'chunk', time: T + 200, chunk: { type: 'usage', usage: { inputTokens: 10, outputTokens: 1, totalTokens: 11 } } }] } },
+    { type: 'llm/retry', seq: 3, time: T + 210, data: { turn: 1, step: 1, retry: 1 } },
+    { type: 'assistant/message', seq: 4, time: T + 900, data: { turn: 1, step: 1, message: { role: 'assistant', source: { kind: 'model', provider: 'p', model: 'm' }, content: [{ type: 'text', text: 'ok' }] }, stream: [{ type: 'chunk', time: T + 800, chunk: { type: 'finish' } }], usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } },
+    { type: 'session/title-llm-request', seq: 5, time: T + 50, data: { route: { provider: 'p', model: 't' } } },
+    { type: 'turn/end', seq: 6, time: T + 950, data: { turn: 1, reason: { kind: 'completed' } } },
+  ]
+  const r = extractTiming({ sessionLog: evs.map(e => JSON.stringify(e)).join('\n'), dedicatedRequests: 4 })
+  assert.equal(r.models.main.totalAttempts, 2) // 1 失败尝试 + 1 成功提交；retry 事件不额外加 1
+  assert.equal(r.models.mainAuxRequests, 3)
+  assert.equal(r.models.dedicated, 4)
+  assert.equal(r.models.totalRequests, 7)
+  assert.equal(r.models.totalRequestsComplete, true)
 })

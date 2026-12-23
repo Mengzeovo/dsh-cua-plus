@@ -186,6 +186,8 @@ test('证据充分性：核对协议封存、任务卡哈希、版本、Plus 提
     ['双提供方', r => { r.identity.provider.windowsProviderCount = 2 }, 'evidenceComplete'],
     ['辅助路径不一致', r => { r.identity.provider.helperPath = 'C:/other/helper.exe' }, 'evidenceComplete'],
     ['未清理', r => { r.receipt.cleanup.cleaned = false }, 'evidenceComplete'],
+    ['清理 remaining 缺字段（未核实剩余项）', r => { delete r.receipt.cleanup.remaining }, 'evidenceComplete'],
+    ['清理 remaining 非空', r => { r.receipt.cleanup.remaining = ['leftover-pid'] }, 'evidenceComplete'],
     ['卡片被篡改', r => { r.card.prompt = r.card.prompt + '改动'; }, 'evidenceComplete'],
   ]
   for (const [name, mut, field] of mutations) {

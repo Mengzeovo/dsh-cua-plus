@@ -182,7 +182,7 @@ export function assessEvidence({ card, receipt = {}, identity = {}, protocol, ti
   checks.push(boolCheck('model_and_effort', modelMatch && sessionModelsOk, '主模型或推理档位与预登记不符，或会话内出现非预登记主模型'))
 
   checks.push(boolCheck('cleanup', receipt.cleanup?.cleaned === true &&
-    (!Array.isArray(receipt.cleanup?.remaining) || receipt.cleanup.remaining.length === 0), '本轮靶子/进程/临时环境清理未确认完成'))
+    Array.isArray(receipt.cleanup?.remaining) && receipt.cleanup.remaining.length === 0, '本轮靶子/进程/临时环境清理未确认完成或 remaining 未核实为空'))
 
   const result = card.kind === 'F' ? judgeForm(card, receipt) : judgeDownloads(card, receipt)
   const evidenceComplete = checks.every(c => c.ok === true)
