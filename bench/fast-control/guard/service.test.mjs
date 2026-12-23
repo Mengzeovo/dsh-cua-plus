@@ -174,6 +174,7 @@ test('单节点状态验证：全树别处含目标值但目标节点未变不�
   assert.equal(h2.businessCalls().length, 0)
   assert.equal(r2.steps[0].attempts[0].errorCode, 'TARGET_NODE_AMBIGUOUS', JSON.stringify(r2.steps))
   assert.equal(r2.businessDispatchedCount, 0)
+  assert.equal(r2.guardHookCoverageOk, true)
 })
 
 test('目标节点已有期望值判 VERIFICATION_PREEXISTING 且业务零派发', async () => {

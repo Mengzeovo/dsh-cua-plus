@@ -409,19 +409,21 @@ export function installFastControlGuard(ctx, options = {}) {
     const resById = new Map(resIds.map((id, i) => [id, bRes[i]]))
     const preSet = new Set(preIds)
 
-    let guardHookCoverageOk = resultHookInstalled && bRes.length > 0 ? unique(resIds) : (bRes.length === 0 && allAttempts.length === 0 && bPre.length === 0)
+    const toolAttempts = allAttempts.filter(a => a.preDispatchRefused !== true)
+    let guardHookCoverageOk = resultHookInstalled && bRes.length > 0 ? unique(resIds) : (bRes.length === 0 && toolAttempts.length === 0 && bPre.length === 0)
     if (preHookInstalled) {
       guardHookCoverageOk = guardHookCoverageOk && unique(preIds) && bPre.length === bRes.length
         && preIds.every(id => resById.has(id))
     }
-    guardHookCoverageOk = guardHookCoverageOk && bPre.length === allAttempts.length
-      && bPre.every((p, i) => (allAttempts[i].method ?? steps.find(s => s.attempts?.includes(allAttempts[i]))?.method) === p.method && resById.get(p.callId)?.method === p.method)
+    guardHookCoverageOk = guardHookCoverageOk && bPre.length === toolAttempts.length
+      && bPre.every((p, i) => toolAttempts[i].method === p.method && resById.get(p.callId)?.method === p.method)
 
     let unknownBusinessResults = 0, unresultedCount = 0, conflictCount = 0
     const countedIds = new Set()
+    const toolAttemptsForMap = allAttempts.filter(a => a.preDispatchRefused !== true)
     bPre.forEach((p, i) => {
       const r = resById.get(p.callId)
-      const att = bPre.length === allAttempts.length ? allAttempts[i] : undefined
+      const att = bPre.length === toolAttemptsForMap.length ? toolAttemptsForMap[i] : undefined
       countedIds.add(p.callId)
       if (!r) { unresultedCount++; unknownBusinessResults++; return }
       if (r.dispatched === false) {

@@ -67,7 +67,7 @@ async function freshState() {
   return { ok: true, tree, snapshotId: snap, at };
 }
 function stopAttempt(rec, a, extra) {
-  rec.attempts.push(Object.assign({ attempt: a, intentAt: null, dispatched: false }, extra));
+  rec.attempts.push(Object.assign({ attempt: a, method: rec.method, intentAt: null, dispatched: false, preDispatchRefused: true }, extra));
   rec.stoppedEarly = true; rec.stopCode = extra.stopCode || extra.errorCode || 'stopped';
   return rec;
 }
