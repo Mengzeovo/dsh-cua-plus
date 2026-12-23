@@ -524,7 +524,3 @@ test('返回摘要含许可来源与数据去向，usage 有值而费用未知�
   assert.equal(r2.code, 'SESSION_CLOSED')
   assert.equal(host.promptDispatches.length, 1)
 })
-
-
-
-

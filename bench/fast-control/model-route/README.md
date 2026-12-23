@@ -29,7 +29,8 @@
   - `dataDestination`：必须等于 `route.provider`（精确绑定该 provider 路由身份作为获准数据去向，否则拒 `DESTINATION_NOT_ALLOWED`）；
   - `permissionSource`：非空许可来源字符串（写入审计，如 `'user-explicit-task-optin'`）；
   - `reasoningEffort` 与 `reasoningEfforts`：指定档位必须在任务许可档位列表内（否则 `EFFORT_NOT_ALLOWED`），且仍须通过宿主 `prepareCall` 对模型能力的真实校验（不支持则 `EFFORT_UNSUPPORTED`，绝不改高档位或换模型）；
-  - 上限：`maxInputBytes <= 16384`、`maxOutputTokens <= 1024`、`timeoutMs <= 60000`、可选 `maxHistoryTurns <= 4`（默认 2）、可选 `expiresAtMs`（过期拒 `GRANT_EXPIRED`）。超出硬上限拒 `INVALID_GRANT`。
+  - 上限：`maxInputBytes <= 16384`、`maxOutputTokens <= 1024`、`timeoutMs <= 60000`、可选 `maxHistoryTurns <= 4`（默认 2）、可选 `maxCalls`（单任务模型 prompt 派发次数额度，默认 32，上限 1000，超额拒 `CALL_QUOTA_EXCEEDED`）、可选 `expiresAtMs`（过期拒 `GRANT_EXPIRED`）。超出硬上限拒 `INVALID_GRANT`。
+  - **冻结快照**：`startTask` 立即深拷贝并冻结 `grant`（含 `route`、`reasoningEfforts`），外部随后篡改原对象或嵌套数组不会改变任务路线、档位、超时或额度。
 - `input`：`{ subgoal: string, candidates: [{ role, label, state? }] }`。候选数 1..32（超过拒 `TOO_MANY_CANDIDATES`）。候选只允许 `role/label/state` 三个键；携带 `path`、`fullTree`、`screenshot`、`html`、`url` 或任何未声明字段一律拒 `FORBIDDEN_INPUT_FIELD`，不静默夹带。
 
 ## 3. 权限模型：可见、能解析 ≠ 可发送数据
@@ -43,15 +44,15 @@
    - 精确 `provider/model` 不在名单 -> `ROUTE_NOT_ALLOWED_BY_POLICY`；
    - 自定义 `options.policyResolver` 可接其他宿主许可来源，但每次判断都重新采样；
 4. 输入字段白名单、不可脱敏拦截与 UTF-8 字节上限；
-5. `ctx.llm.prepareCall({ provider, model, reasoningEffort, maxTokens }, signal)`：宿主真实校验适配器注册与推理档位；随后核对 `call.config.provider/model` 与获准路线完全一致（不一致拒 `ROUTE_MISMATCH`）；
+5. `ctx.llm.prepareCall({ provider, model, reasoningEffort, maxTokens }, signal)`：宿主真实校验适配器注册与推理档位；随后核对 `call.config.provider/model` 与获准路线完全一致（不一致拒 `ROUTE_MISMATCH`），并核对实际生效 `call.config.reasoningEffort` 非空且等于获准档位（缺失或不符拒 `EFFORT_NOT_ALLOWED`）、`call.config.maxTokens` 不超过 `maxOutputTokens`（否则拒 `OUTPUT_QUOTA_EXCEEDED`）；
 6. `call.stream({ ...call.config, system, messages, signal })` 进入宿主真实 `llm/stream` waterfall：任何上层策略监听器在调用 `next()` 前抛错都会使流中断，适配器 prompt 零收到（已在真实 Host 测试 `HOST_EGRESS_DENIED` 验证）；
 7. 每个判断新建一次 `prepareCall` 句柄且只 `stream` 一次（宿主对重复派发抛 `INVALID_PREPARED_CALL`，已在真实 Host 验证）；**复用的是路线、角色约束与有界上下文，而不是一次性调用对象**；全程不创建子代理、不传 `tools`、不传主会话 `sessionId`。
 
 ## 4. 脱敏、有界上下文、结构化输出与取消隔离
 
-- **脱敏与最小化**：只发送子目标、候选角色、标签、状态及本地生成编号；自动脱敏 Windows/POSIX/UNC 路径、邮箱、`sk-`/`ghp_` 类令牌、URL、≥12 位连续数字；遇到 PEM 私钥块或 `options.unredactablePatterns` 命中视为不可脱敏，拒 `UNREDACTABLE_CONTENT`。
+- **脱敏与最小化**：只发送子目标、候选角色、标签、状态及本地生成编号；对 `subgoal` 与全部候选字段（含 `role`、`label`、`state`）统一做不可脱敏拦截（PEM 私钥块或 `options.unredactablePatterns` 命中拒 `UNREDACTABLE_CONTENT`）和脱敏；自动脱敏含空格的带引号/未闭合 Windows/POSIX/UNC 路径（不在空格处截断泄漏私有目录名）、明文 `password=`/`password:`/`密码：`/`密码是` 形式、`Bearer <token>`、邮箱、`sk-`/`ghp_` 类令牌、URL、≥12 位连续数字。原始字段长度在脱敏前受限（`subgoal <= 2000`、`role <= 64`、`label <= 512`、`state <= 128` 字符），脱敏前的超大字段直接拒 `INPUT_TOO_LARGE`。
 - **候选编号与历史隔离**：编号含会话序号与判断序号（`t{s}-j{j}-c{i}`），跨任务、跨判断均不同；模型只能回传当前这一次判断集合内的编号（旧编号/他任务编号拒 `CANDIDATE_OUT_OF_RANGE`）。`priorDecisions` 只保存已脱敏截断的子目标和结果摘要（`choose:<index>`/`stop`/`handoff`），长度不超过 `maxHistoryTurns`，绝不回灌模型原文。
-- **输出白名单**：要求完整输出为单个严格 JSON 对象：`{"action":"choose","candidateId":"..."}`、`{"action":"stop"}` 或 `{"action":"handoff","reasonCode"?}`（`reasonCode` 限短安全字符）。夹带 `script`/`command` 等额外字段、未知动作、非 JSON、工具调用块或 `tool-calls` finish、`max-tokens` 截断、缺少 finish、流错误均不产出 `proposal`、不写历史。
+- **输出白名单**：要求完整输出为单个严格 JSON 对象：`{"action":"choose","candidateId":"..."}`、`{"action":"stop"}` 或 `{"action":"handoff","reasonCode"?}`（`reasonCode` 限短安全字符）。夹带 `script`/`command` 等额外字段、未知动作、非 JSON、工具调用块或 `tool-calls` finish、`max-tokens` 截断、缺少 finish、非 `stop` 的未知 finish（拒 `INVALID_FINISH_REASON`）、流错误均不产出 `proposal`、不写历史。
 - **取消/撤销/超时与迟到隔离**：会话级 `AbortController`、每调用控制器与可选超时定时器经 `AbortSignal.any` 融合，信号原样传给 `prepareCall` 与 `call.stream`。消费循环对 `iterator.next()` 做中止竞速：即使适配器忽略 `abort` 永久挂起，也按时以 `timeout`/`cancelled` 返回并触发非阻塞 `iterator.return()`（不等待排在挂起 `next()` 后面的 `return()` 而卡住调用方）；随后到达或已缓冲的迟到合法 JSON 一律丢弃并记 `lateResultDiscarded: true`，绝不推进上下文或触发下一步。
 - **审计与费用**：`audit()` 只含计数、路线、档位、许可来源、去向、字节数、耗时、`usage` token 数、超时与清理状态、是否丢弃迟到结果、会话内串号等元数据；不含子目标、候选文本、原始消息、模型输出或错误消息正文。`cost` 恒为 `null`，表示**费用未知**（不是 0）。
 
@@ -61,7 +62,7 @@
 
 ```powershell
 # 1. 全部测试（普通 Node v24；自动拉起 ELECTRON_RUN_AS_NODE 隔离子进程加载真实 DSH 0.3.0-rc.4）
-node --test bench/fast-control/model-route/model-route.test.mjs bench/fast-control/model-route/host-integration.test.mjs
+node --test --test-timeout=8000 bench/fast-control/model-route/model-route.test.mjs bench/fast-control/model-route/regression-fixes.test.mjs bench/fast-control/model-route/host-integration.test.mjs
 
 # 2. 最小无权限试用（纯普通 Node，零外部包依赖）
 node bench/fast-control/model-route/trial.mjs
@@ -70,14 +71,14 @@ node bench/fast-control/model-route/trial.mjs
 node bench/fast-control/model-route/trial.mjs --host
 ```
 
-- 可选环境变量：`DSH_ELECTRON_EXECUTABLE`（默认 `E:/DeepseekHarness/DeepSeek Harness.exe`）、`DSH_INSTALL_DIR`（默认 `E:/DeepseekHarness/resources/app.asar/dsh`）。缺少本机 Electron 文件时集成测试显式 `skip` 并说明，不伪造通过。
+- **环境锚点（不写死盘符）**：隔离宿主测试与 `--host` 试用只从运行环境的 `DSH_NODE_EXECUTABLE`（Electron 可执行文件锚点，可用 `DSH_ELECTRON_EXECUTABLE` 显式覆盖）和 `DSH_INSTALL_DIR`（宿主 `@deepseek-ai/dsh` CLI 包目录锚点）读取。锚点缺失或路径不存在时集成测试明确 `t.skip(...)` 说明原因，`trial.mjs --host` 明确拒绝并以退出码 2 报错，绝不退回无关 `node` 或猜测安装路径。
 - 子进程均设 `ELECTRON_RUN_AS_NODE=1` 并断言 `process.type === undefined`，不启动 Electron GUI、不初始化 DSH profile、不读凭据；适配器为进程内 `LlmAdapter` 子类，无任何 socket/fetch 出站。
 
 ### 本次实测结果
 
-- `node --test ...`：`tests 13 / pass 13 / fail 0`，总耗时约 1.0–1.2s。
+- `node --test ...`（含 `regression-fixes.test.mjs`）：`tests 21 / pass 21 / fail 0`，总耗时约 1.0s。
 - 隔离真实 Host 子进程输出：`dshVersion = "0.3.0-rc.4"`，`nodeVersion = "v24.22.3"`，`electronProcessType` 未定义（纯 Node），`desktopServicesPresent = false`，`mainRoutePromptDispatches = 0`，宿主内部 `checksPassed = 60` 项断言全部通过。
-- 宿主版本核对来源：`E:/DeepseekHarness/resources/app.asar/dsh/package.json` 与 `@deepseek-ai/dsh/package.json` 均为 `0.3.0-rc.4`，并在工作进程内再次读取断言。
+- 宿主版本核对：按 `dsh-doc` 规则读取 `<DSH_INSTALL_DIR>/package.json`，在工作进程内断言 `name === '@deepseek-ai/dsh'` 且 `version === '0.3.0-rc.4'`，并断言 `process.versions.electron` 存在、`process.type` 未定义（确由 Electron `ELECTRON_RUN_AS_NODE` 读取 ASAR 内宿主包，不是无关 Node）。
 
 ## 6. TDD 红→绿记录
 
@@ -90,6 +91,7 @@ node bench/fast-control/model-route/trial.mjs --host
 | S5 前/在途/两次间取消撤销、非合作迟到隔离、超时并发 | 缺少 `revoke` 方法、取消前仍返回 `proposal`、宿主策略撤销未生效（3 fail） | 信号融合 + `nextOrAbort` 竞速 + epoch/状态复核；首轮实现仍因 `await iterator.return()` 排队耗时 93ms 触发 `<70ms` 红，改为非阻塞 `requestCloseIterator` 后约 5–15ms 返回，10/10 通过 |
 | S6 摘要许可字段与关闭后拒绝 | `permissionSource` 为 `undefined`（1 fail） | 返回摘要补 `permissionSource/dataDestination`、manager 关闭态，11/11 通过 |
 | S7 真实隔离 Host 插件挂载与最小试用入口 | 工作进程缺 `isolated-host-worker.mjs`/`trial.mjs`（2 fail），补齐后另暴露测试脚本 worktree 根少算一层 `..` 的路径错误 | 修正为向上三级目录后，真实 `LlmRuntime` + `SubagentModelSelectionConfig` + `llm/stream` + 插件首跑 54 断言即通过；再补真实宿主下非合作永久挂起超时断言（共 60 项），连同单元测试 13/13 通过 |
+| S8 合入前回归补足（task-9） | 新增 `regression-fixes.test.mjs` 8 项公开接缝反例首次运行 **0 pass / 7 fail / 1 cancelled**（`resolvePolicy` 永久挂起触发 runner 2000ms 超时；外部突变 `grant` 改变结果；prepare 期间撤权/过期仍派发 prompt；缺失或不符生效档位、超额 `maxTokens` 仍返回 proposal；在途流期间宿主撤权后仍交付合法 choose 并写历史；未知 finish `paused` 被当成有效建议；`role` 含私钥/自定义不可脱敏标记未拦；20,000 字符可压成短占位的原始路径绕过大小限制；含空格路径泄漏 `My Private Docs` 等私有名称） | 冻结 `grant` 深快照；`resolvePolicy` 纳入融合超时信号；prepare 后与流结束后重查策略/过期并核对实际档位与输出/调用额度；`finish.kind === 'stop'` 白名单；`role` 纳入脱敏与不可脱敏检查并限制原始字段长度；扩充路径/password/Bearer 脱敏。复跑 21/21 全绿。另清除 `model-route.test.mjs` EOF 多余空行，并把测试/试用/工作进程改为纯 `DSH_NODE_EXECUTABLE`、`DSH_INSTALL_DIR` 环境锚点 |
 
 ## 7. 工单 02 验收对照与剩余真实阻塞（不自行勾选本地工单）
 
@@ -103,5 +105,5 @@ node bench/fast-control/model-route/trial.mjs --host
    - **预算口径（待负责人批准后才可实测）**：实测前须先冻结确切路由并查询当期价目（输入未缓存价 `p_in`、缓存读写价 `p_cache_r/w`、输出价 `p_out`），预算上限 = `计划样本数 × (maxInputBytes 对应最大输入 token 估算 × p_in + maxOutputTokens × p_out)`，预登记样本数、超时与最大重试次数（本入口内部固定 0 自动重试）；未取得费率前费用只能记“未知”，禁止按 0 元放行。
    - **宿主策略服务语义边界**：当前默认把宿主 `subagentModelSelection`（“子代理模型选择”设置）作为宿主显式许可来源并与任务 `grant` 取交集——这是保守 fail-closed 选择（该开关默认关闭时非主模型直连判断也会被拒绝）。若负责人希望“任务内直连辅助判断”独立于子代理委派开关授权，需要确认另一个明确的宿主设置来源/许可端口，再调整 `policyResolver`，不擅自绕过。
    - **数据去向粒度**：宿主公开 `LlmProviderInfo` 不含 `baseURL`，本实现把数据去向精确绑定到获准 `provider` 路由 ID（凭据与实际端点由宿主适配器内部持有）。若需 URL/域名级外发白名单，需宿主暴露已解析端点来源，或由 `llm/stream` 上层策略插件核验。
-   - **宿主设置对在途外部 HTTP 请求的中止**：两次判断之间修改宿主 `allowedRoutes()` 已验证立即拦截下一次调用；在途立即中止由 `session.revoke()/cancel()/close()`、调用方 signal 或超时 signal 触发并传入适配器。宿主策略服务本身没有提供“撤销即 abort 在途请求”的事件信号，且远端服务是否即刻停止生成取决于适配器/提供方——本地已证明迟到结果不会进入决策或上下文。
+   - **宿主设置对在途外部 HTTP 请求的中止**：两次判断之间及流结束返回建议前都会重读宿主 `allowedRoutes()`（在途策略撤权后即使模型完成也不会交付建议或写入上下文）；在途立即中止传输由 `session.revoke()/cancel()/close()`、调用方 signal 或超时 signal 触发并传入适配器。宿主策略服务本身没有提供“撤销即 abort 在途请求”的事件信号，且远端服务是否即刻停止生成取决于适配器/提供方——本地已证明迟到结果不会进入决策或上下文。
    - **挂载集成**：本交付刻意不改 `cordis.patch.yml` 和根 `package.json` 默认入口。合并后若要在某个隔离组合中加载，须显式挂载 `fast-control/model-route/plugin.mjs`（依赖 `llm` 服务），由宿主组合负责其放置范围。

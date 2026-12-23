@@ -6,14 +6,17 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 
-const dshInstall = process.env.T02_DSH_INSTALL_DIR || 'E:/DeepseekHarness/resources/app.asar/dsh'
+const dshInstall = process.env.T02_DSH_INSTALL_DIR || process.env.DSH_INSTALL_DIR
 const pluginUrl = process.env.T02_PLUGIN_URL
 const requireFromDsh = createRequire(path.join(dshInstall, 'package.json'))
 const importDsh = async (spec) => import(pathToFileURL(requireFromDsh.resolve(spec)).href)
 
 const main = async () => {
   assert.equal(process.type, undefined, '必须处于 ELECTRON_RUN_AS_NODE 纯 Node 模式，禁止 GUI')
+  assert.ok(process.versions.electron, '必须用 DSH_NODE_EXECUTABLE（Electron）读取 ASAR 内宿主包，不得用无关 node')
+  if (!dshInstall) throw new Error('缺少 DSH_INSTALL_DIR 锚点')
   const dshManifest = JSON.parse(fs.readFileSync(path.join(dshInstall, 'package.json'), 'utf8'))
+  assert.equal(dshManifest.name, '@deepseek-ai/dsh', 'DSH_INSTALL_DIR 须指向宿主 @deepseek-ai/dsh CLI 包目录（dsh-doc 规则）')
   assert.equal(dshManifest.version, '0.3.0-rc.4')
 
   const { Context } = await importDsh('@deepseek-ai/cordis')

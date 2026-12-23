@@ -29,7 +29,8 @@ function runLocalTrial() {
           return (async function* () {
             yield { type: 'text-delta', index: 0, text: JSON.stringify({ action: 'choose', candidateId: p.candidates[0].candidateId }) }
             yield { type: 'finish', reason: { kind: 'stop' } }
-          })()
+          }
+)()
         },
       }
     },
@@ -78,8 +79,9 @@ function runLocalTrial() {
 }
 
 function runHostTrial() {
-  const electronExe = process.env.DSH_ELECTRON_EXECUTABLE || 'E:/DeepseekHarness/DeepSeek Harness.exe'
-  const dshInstall = process.env.DSH_INSTALL_DIR || 'E:/DeepseekHarness/resources/app.asar/dsh'
+  const electronExe = process.env.DSH_ELECTRON_EXECUTABLE || process.env.DSH_NODE_EXECUTABLE
+  const dshInstall = process.env.DSH_INSTALL_DIR
+  if (!electronExe || !dshInstall) throw new Error('缺少 DSH_NODE_EXECUTABLE 或 DSH_INSTALL_DIR 环境锚点，拒绝用无关 node 或猜测安装目录代替')
   const child = spawnSync(electronExe, ['--expose-internals', path.join(benchDir, 'isolated-host-worker.mjs')], {
     cwd: worktree, encoding: 'utf8', timeout: 30000, windowsHide: true,
     env: {
@@ -95,7 +97,11 @@ function runHostTrial() {
 }
 
 if (withHost) {
-  const ev = runHostTrial()
+  let ev
+  try { ev = runHostTrial() } catch (err) {
+    process.stderr.write('试用拒绝：' + (err && err.message ? err.message : String(err)) + '\n')
+    process.exit(2)
+  }
   process.stdout.write([
     '受限模型路线无权限试用（--host 隔离真实宿主模式）',
     `隔离宿主运行：通过（DSH 版本：${ev.dshVersion}，Node ${ev.nodeVersion}）`,

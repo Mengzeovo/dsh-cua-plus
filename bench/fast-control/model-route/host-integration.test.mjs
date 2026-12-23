@@ -7,8 +7,8 @@ import { fileURLToPath, pathToFileURL } from 'node:url'
 
 const benchDir = path.dirname(fileURLToPath(import.meta.url))
 const worktree = path.resolve(benchDir, '..', '..', '..')
-const electronExe = process.env.DSH_ELECTRON_EXECUTABLE || 'E:/DeepseekHarness/DeepSeek Harness.exe'
-const dshInstall = process.env.DSH_INSTALL_DIR || 'E:/DeepseekHarness/resources/app.asar/dsh'
+const electronExe = process.env.DSH_ELECTRON_EXECUTABLE || process.env.DSH_NODE_EXECUTABLE
+const dshInstall = process.env.DSH_INSTALL_DIR
 
 function runProcess(exe, args, env = {}, timeoutMs = 30000) {
   return new Promise((resolve, reject) => {
@@ -23,7 +23,8 @@ function runProcess(exe, args, env = {}, timeoutMs = 30000) {
 }
 
 test('隔离真实 DSH 0.3.0-rc.4 Host：实际挂载插件与 LlmRuntime、宿主策略、无网测试模型全链路验收', async (t) => {
-  if (!fs.existsSync(electronExe)) return t.skip('未找到本机 Electron 可执行文件：' + electronExe)
+  if (!electronExe || !dshInstall) return t.skip('缺少 DSH_NODE_EXECUTABLE 或 DSH_INSTALL_DIR 锚点，拒绝用无关 node 代替')
+  if (!fs.existsSync(electronExe)) return t.skip('DSH_NODE_EXECUTABLE 路径不存在：' + electronExe)
   const res = await runProcess(electronExe, ['--expose-internals', path.join(benchDir, 'isolated-host-worker.mjs')], {
     ELECTRON_RUN_AS_NODE: '1',
     T02_DSH_INSTALL_DIR: dshInstall,
@@ -50,9 +51,9 @@ test('最小无权限试用入口：普通 node 直接离线运行并输出中�
   assert.match(local.stdout, /真实获准模型已验证：否/)
   assert.ok(!local.stdout.includes('sk-trial-secret-999888777'))
 
-  if (!fs.existsSync(electronExe)) return t.skip('未找到本机 Electron 可执行文件')
+  if (!electronExe || !dshInstall || !fs.existsSync(electronExe)) return t.skip('缺少有效 DSH_NODE_EXECUTABLE 或 DSH_INSTALL_DIR 锚点，跳过 --host 试用测试')
   const hosted = await runProcess(process.execPath, [path.join(benchDir, 'trial.mjs'), '--host'], {
-    DSH_ELECTRON_EXECUTABLE: electronExe, DSH_INSTALL_DIR: dshInstall,
+    DSH_NODE_EXECUTABLE: electronExe, DSH_INSTALL_DIR: dshInstall,
   }, 30000)
   assert.equal(hosted.code, 0, hosted.stderr + '\n' + hosted.stdout)
   assert.match(hosted.stdout, /0\.3\.0-rc\.4/)

@@ -1,6 +1,9 @@
 const utf8 = (s) => new TextEncoder().encode(s).byteLength
 
-const HARD_LIMITS = Object.freeze({ maxInputBytes: 16384, maxOutputTokens: 1024, timeoutMs: 60000, maxHistoryTurns: 4, maxCandidates: 32 })
+const HARD_LIMITS = Object.freeze({ maxInputBytes: 16384, maxOutputTokens: 1024, timeoutMs: 60000, maxHistoryTurns: 4, maxCandidates: 32, maxCalls: 1000 })
+const DEFAULT_MAX_CALLS = 32
+// 脱敏前的原始字段长度上限（字符数），防止超长敏感串被压成短占位后绕过大小限制。
+const RAW_FIELD_MAX_CHARS = Object.freeze({ subgoal: 2000, role: 64, label: 512, state: 128 })
 
 export function defaultHostPolicyResolver(host) {
   return () => {
@@ -21,10 +24,14 @@ export function defaultHostPolicyResolver(host) {
 function redactText(text) {
   return text
     .replace(/-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?(?:-----END [A-Z ]*PRIVATE KEY-----|$)/g, '[已脱敏密钥块]')
-    .replace(/[A-Za-z]:\\(?:[^\s\\/:*?"<>|]+\\?)+/g, '[已脱敏路径]')
-    .replace(/[A-Za-z]:\/(?:[^\s/]+\/?)+/g, '[已脱敏路径]')
-    .replace(/\\\\[^\s\\]+\\[^\s]+/g, '[已脱敏路径]')
-    .replace(/\/(?:Users|home|tmp|var|etc)\/[^\s]+/g, '[已脱敏路径]')
+    .replace(/\bBearer\s+[A-Za-z0-9._~+/=-]{4,}/gi, '[已脱敏凭据]')
+    .replace(/\b(?:password|passwd|pwd)\b\s*[:=]\s*["']?[^"'\s,;，。；}]+["']?/gi, '[已脱敏密码]')
+    .replace(/密码\s*(?:是|为|[:：=])\s*[^\s,;，。；]+/g, '[已脱敏密码]')
+    .replace(/["'][A-Za-z]:[\\/][^"'\r\n]*["']/g, '[已脱敏路径]')
+    .replace(/[A-Za-z]:\\[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
+    .replace(/[A-Za-z]:\/[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
+    .replace(/\\\\[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
+    .replace(/\/(?:Users|home|tmp|var|etc)\/[^\r\n"'<>|，。；]+/g, '[已脱敏路径]')
     .replace(/[A-Za-z0-9._%+-]+@[A-Za-z0-9.-]+\.[A-Za-z]{2,}/g, '[已脱敏邮箱]')
     .replace(/\b(?:sk|pk|rk|ghp|gho|xox[baprs])[-_][A-Za-z0-9_-]{8,}\b/g, '[已脱敏凭据]')
     .replace(/https?:\/\/[^\s]+/g, '[已脱敏链接]')
@@ -38,13 +45,17 @@ function validateAndSanitizeInput(input, unredactablePatterns) {
   if (typeof input.subgoal !== 'string' || input.subgoal.trim().length === 0) return { code: 'INVALID_INPUT' }
   if (!Array.isArray(input.candidates) || input.candidates.length === 0) return { code: 'INVALID_INPUT' }
   if (input.candidates.length > HARD_LIMITS.maxCandidates) return { code: 'TOO_MANY_CANDIDATES' }
+  if (input.subgoal.length > RAW_FIELD_MAX_CHARS.subgoal) return { code: 'INPUT_TOO_LARGE' }
   for (const c of input.candidates) {
     if (!c || typeof c !== 'object' || Array.isArray(c)) return { code: 'INVALID_INPUT' }
     if (Object.keys(c).some((k) => !CANDIDATE_KEYS.has(k))) return { code: 'FORBIDDEN_INPUT_FIELD' }
     if (typeof c.role !== 'string' || c.role.length === 0 || typeof c.label !== 'string' || c.label.length === 0) return { code: 'INVALID_INPUT' }
     if (c.state !== undefined && typeof c.state !== 'string') return { code: 'INVALID_INPUT' }
+    if (c.role.length > RAW_FIELD_MAX_CHARS.role || c.label.length > RAW_FIELD_MAX_CHARS.label || (c.state !== undefined && c.state.length > RAW_FIELD_MAX_CHARS.state)) {
+      return { code: 'INPUT_TOO_LARGE' }
+    }
   }
-  const rawFields = [input.subgoal, ...input.candidates.flatMap((c) => [c.label, ...(c.state === undefined ? [] : [c.state])])]
+  const rawFields = [input.subgoal, ...input.candidates.flatMap((c) => [c.role, c.label, ...(c.state === undefined ? [] : [c.state])])]
   const hasUnredactable = rawFields.some((t) =>
     /-----BEGIN [A-Z ]*PRIVATE KEY-----/.test(t)
     || unredactablePatterns.some((re) => new RegExp(re.source, re.flags.replace('g', '')).test(t))
@@ -85,18 +96,51 @@ function parseProposal(text, candidateMap) {
   return { error: 'INVALID_PROPOSAL_SCHEMA' }
 }
 
+function snapshotGrant(grant) {
+  if (!grant || typeof grant !== 'object' || Array.isArray(grant)) return undefined
+  const route = grant.route && typeof grant.route === 'object'
+    ? Object.freeze({ provider: grant.route.provider, model: grant.route.model })
+    : grant.route
+  const efforts = Array.isArray(grant.reasoningEfforts) ? Object.freeze([...grant.reasoningEfforts]) : grant.reasoningEfforts
+  return Object.freeze({
+    enabled: grant.enabled,
+    permissionId: grant.permissionId,
+    permissionSource: grant.permissionSource,
+    route,
+    reasoningEffort: grant.reasoningEffort,
+    reasoningEfforts: efforts,
+    dataDestination: grant.dataDestination,
+    maxInputBytes: grant.maxInputBytes,
+    maxOutputTokens: grant.maxOutputTokens,
+    timeoutMs: grant.timeoutMs,
+    maxHistoryTurns: grant.maxHistoryTurns,
+    expiresAtMs: grant.expiresAtMs,
+    maxCalls: grant.maxCalls,
+  })
+}
+
 function checkGrant(grant) {
   if (!grant || typeof grant !== 'object') return 'GRANT_MISSING'
   if (grant.enabled !== true) return 'FAST_ROUTE_DISABLED'
   if (!grant.route || typeof grant.route.provider !== 'string' || !grant.route.provider || typeof grant.route.model !== 'string' || !grant.route.model) return 'INVALID_GRANT'
   if (grant.dataDestination !== grant.route.provider) return 'DESTINATION_NOT_ALLOWED'
   if (typeof grant.permissionSource !== 'string' || grant.permissionSource.trim().length === 0) return 'INVALID_GRANT'
-  if (!Array.isArray(grant.reasoningEfforts) || !grant.reasoningEfforts.includes(grant.reasoningEffort)) return 'EFFORT_NOT_ALLOWED'
+  if (typeof grant.reasoningEffort !== 'string' || !grant.reasoningEffort || !Array.isArray(grant.reasoningEfforts) || !grant.reasoningEfforts.includes(grant.reasoningEffort)) return 'EFFORT_NOT_ALLOWED'
   if (!Number.isInteger(grant.maxInputBytes) || grant.maxInputBytes <= 0 || grant.maxInputBytes > HARD_LIMITS.maxInputBytes) return 'INVALID_GRANT'
   if (!Number.isInteger(grant.maxOutputTokens) || grant.maxOutputTokens <= 0 || grant.maxOutputTokens > HARD_LIMITS.maxOutputTokens) return 'INVALID_GRANT'
   if (!Number.isFinite(grant.timeoutMs) || grant.timeoutMs <= 0 || grant.timeoutMs > HARD_LIMITS.timeoutMs) return 'INVALID_GRANT'
   if (grant.maxHistoryTurns !== undefined && (!Number.isInteger(grant.maxHistoryTurns) || grant.maxHistoryTurns < 0 || grant.maxHistoryTurns > HARD_LIMITS.maxHistoryTurns)) return 'INVALID_GRANT'
+  if (grant.maxCalls !== undefined && (!Number.isInteger(grant.maxCalls) || grant.maxCalls < 1 || grant.maxCalls > HARD_LIMITS.maxCalls)) return 'INVALID_GRANT'
   if (grant.expiresAtMs !== undefined && (!Number.isFinite(grant.expiresAtMs) || Date.now() >= grant.expiresAtMs)) return 'GRANT_EXPIRED'
+  return undefined
+}
+
+function evaluatePolicy(policy, grant) {
+  if (!policy || policy.status === 'unknown') return 'HOST_POLICY_UNKNOWN'
+  if (policy.status !== 'authorized') return 'HOST_POLICY_DISABLED'
+  if (!Array.isArray(policy.routes) || !policy.routes.some((r) => r && r.provider === grant.route.provider && r.model === grant.route.model)) {
+    return 'ROUTE_NOT_ALLOWED_BY_POLICY'
+  }
   return undefined
 }
 
@@ -114,8 +158,30 @@ function nextOrAbort(iterator, signal) {
 }
 
 function withSignal(promise, signal) {
-  if (signal.aborted) return Promise.resolve({ aborted: true })
-  return nextOrAbort({ next: () => promise.then((value) => ({ done: false, value })) }, signal).then((r) => (r.aborted ? { aborted: true } : { value: r.value }))
+  if (signal.aborted) { Promise.resolve(promise).catch(() => {}); return Promise.resolve({ aborted: true }) }
+  return new Promise((resolve, reject) => {
+    let settled = false
+    const onAbort = () => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); resolve({ aborted: true }) } }
+    signal.addEventListener('abort', onAbort, { once: true })
+    Promise.resolve(promise).then(
+      (value) => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); resolve({ value }) } },
+      (err) => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); reject(err) } },
+    )
+  })
+}
+
+async function checkPolicyOnce(resolvePolicy, grant, signal) {
+  let policy
+  try {
+    const r = await withSignal(Promise.resolve().then(() => resolvePolicy({ provider: grant.route.provider, model: grant.route.model }, grant)), signal)
+    if (r.aborted) return { aborted: true }
+    policy = r.value
+  } catch {
+    if (signal.aborted) return { aborted: true }
+    return { code: 'HOST_POLICY_UNKNOWN' }
+  }
+  const code = evaluatePolicy(policy, grant)
+  return code ? { code } : { policy }
 }
 
 function requestCloseIterator(iterator) {
@@ -135,9 +201,10 @@ export function createModelRouteManager(host, options = {}) {
   let taskCounter = 0
   let managerClosed = false
   const manager = {
-    startTask({ taskId, mainRoute, grant }) {
+    startTask({ taskId, mainRoute, grant: rawGrant }) {
       taskCounter += 1
       const sessionToken = taskCounter
+      const grant = snapshotGrant(rawGrant)
       const history = []
       const auditLog = []
       const activeTokens = new Set()
@@ -145,6 +212,7 @@ export function createModelRouteManager(host, options = {}) {
       let state = 'active'
       let epoch = 0
       let judgmentSeq = 0
+      let callsDispatched = 0
       const abortSession = (nextState) => {
         if (state !== 'active') return
         state = nextState
@@ -184,15 +252,14 @@ export function createModelRouteManager(host, options = {}) {
             auditLog.push(Object.freeze({ ...entry }))
             return { outcome, code, auditSeq: entry.seq, ...extra }
           }
+          let timeoutTriggered = false
           const abortOutcome = () => {
-            const timedOut = timeoutTriggered
-            return timedOut
+            return timeoutTriggered
               ? { outcome: 'timeout', code: 'MODEL_ROUTE_TIMEOUT' }
               : state === 'revoked'
                 ? { outcome: 'cancelled', code: 'GRANT_REVOKED' }
                 : { outcome: 'cancelled', code: 'TASK_CANCELLED' }
           }
-          let timeoutTriggered = false
 
           if (state === 'closed') return finish('refused', 'SESSION_CLOSED')
           if (state === 'revoked') return finish('refused', 'GRANT_REVOKED')
@@ -210,18 +277,9 @@ export function createModelRouteManager(host, options = {}) {
           const signal = AbortSignal.any(sources)
 
           try {
-            let policy
-            try {
-              policy = await resolvePolicy({ provider: grant.route.provider, model: grant.route.model }, grant)
-            } catch {
-              return finish('refused', 'HOST_POLICY_UNKNOWN')
-            }
-            if (signal.aborted) return finish(abortOutcome().outcome, abortOutcome().code)
-            if (!policy || policy.status === 'unknown') return finish('refused', 'HOST_POLICY_UNKNOWN')
-            if (policy.status !== 'authorized') return finish('refused', 'HOST_POLICY_DISABLED')
-            if (!Array.isArray(policy.routes) || !policy.routes.some((r) => r.provider === grant.route.provider && r.model === grant.route.model)) {
-              return finish('refused', 'ROUTE_NOT_ALLOWED_BY_POLICY')
-            }
+            const initialPolicy = await checkPolicyOnce(resolvePolicy, grant, signal)
+            if (initialPolicy.aborted || signal.aborted) { const a = abortOutcome(); return finish(a.outcome, a.code) }
+            if (initialPolicy.code) return finish('refused', initialPolicy.code)
             const clean = validateAndSanitizeInput(input, unredactablePatterns)
             if (clean.code) return finish('refused', clean.code)
             judgmentSeq += 1
@@ -235,7 +293,7 @@ export function createModelRouteManager(host, options = {}) {
             const payloadText = JSON.stringify(payload)
             entry.inputBytes = utf8(payloadText)
             if (entry.inputBytes > grant.maxInputBytes) return finish('refused', 'INPUT_TOO_LARGE')
-            if (signal.aborted || epoch !== startEpoch) {
+            if (signal.aborted || state !== 'active' || epoch !== startEpoch) {
               entry.lateResultDiscarded = true
               const a = abortOutcome(); return finish(a.outcome, a.code)
             }
@@ -258,13 +316,33 @@ export function createModelRouteManager(host, options = {}) {
               if (err?.code === 'UNSUPPORTED_REASONING_EFFORT') return finish('refused', 'EFFORT_UNSUPPORTED')
               return finish('refused', 'ROUTE_PREPARATION_FAILED')
             }
-            if (signal.aborted || epoch !== startEpoch) {
+            if (signal.aborted || state !== 'active' || epoch !== startEpoch) {
               entry.lateResultDiscarded = true
               const a = abortOutcome(); return finish(a.outcome, a.code)
             }
+            entry.resolvedRoute = { provider: call.config.provider, model: call.config.model, reasoningEffort: call.config.reasoningEffort ?? null }
+            // prepare 完成后必须重查过期与宿主策略，并核对实际生效档位与输出额度。
+            const expiredOrInvalid = checkGrant(grant)
+            if (expiredOrInvalid) return finish('refused', expiredOrInvalid)
+            const afterPreparePolicy = await checkPolicyOnce(resolvePolicy, grant, signal)
+            if (afterPreparePolicy.aborted || signal.aborted || state !== 'active' || epoch !== startEpoch) {
+              entry.lateResultDiscarded = true
+              const a = abortOutcome(); return finish(a.outcome, a.code)
+            }
+            if (afterPreparePolicy.code) return finish('refused', afterPreparePolicy.code)
             if (call.config.provider !== grant.route.provider || call.config.model !== grant.route.model) {
               return finish('refused', 'ROUTE_MISMATCH')
             }
+            if (typeof call.config.reasoningEffort !== 'string' || call.config.reasoningEffort !== grant.reasoningEffort || !grant.reasoningEfforts.includes(call.config.reasoningEffort)) {
+              return finish('refused', 'EFFORT_NOT_ALLOWED')
+            }
+            if (typeof call.config.maxTokens !== 'number' || call.config.maxTokens > grant.maxOutputTokens) {
+              return finish('refused', 'OUTPUT_QUOTA_EXCEEDED')
+            }
+            if (callsDispatched >= (grant.maxCalls ?? DEFAULT_MAX_CALLS)) {
+              return finish('refused', 'CALL_QUOTA_EXCEEDED')
+            }
+            callsDispatched += 1
             const texts = new Map()
             let finishReason
             let toolSeen = false
@@ -303,11 +381,19 @@ export function createModelRouteManager(host, options = {}) {
               return finish('failed', typeof err?.code === 'string' && err.code ? err.code.slice(0, 64) : 'MODEL_STREAM_REJECTED')
             }
             entry.cleanup = 'completed'
-            entry.resolvedRoute = { provider: call.config.provider, model: call.config.model, reasoningEffort: call.config.reasoningEffort ?? null }
             if (signal.aborted || state !== 'active' || epoch !== startEpoch) {
               entry.lateResultDiscarded = true
               const a = abortOutcome(); return finish(a.outcome, a.code)
             }
+            // 返回建议前重查过期与宿主策略：异步流式期间被撤权的结果同样不得交付或写入上下文。
+            const expiredAfterStream = checkGrant(grant)
+            if (expiredAfterStream) { entry.lateResultDiscarded = true; return finish('refused', expiredAfterStream) }
+            const afterStreamPolicy = await checkPolicyOnce(resolvePolicy, grant, signal)
+            if (afterStreamPolicy.aborted || signal.aborted || state !== 'active' || epoch !== startEpoch) {
+              entry.lateResultDiscarded = true
+              const a = abortOutcome(); return finish(a.outcome, a.code)
+            }
+            if (afterStreamPolicy.code) { entry.lateResultDiscarded = true; return finish('refused', afterStreamPolicy.code) }
             if (toolSeen || finishReason?.kind === 'tool-calls') return finish('invalid-output', 'TOOL_USE_FORBIDDEN')
             if (!finishReason || !iteratorCompleted) return finish('invalid-output', 'STREAM_INCOMPLETE')
             if (finishReason.kind === 'max-tokens') return finish('invalid-output', 'OUTPUT_TRUNCATED')
@@ -316,6 +402,7 @@ export function createModelRouteManager(host, options = {}) {
               if (timeoutTriggered) return finish('timeout', 'MODEL_ROUTE_TIMEOUT')
               return finish('cancelled', state === 'revoked' ? 'GRANT_REVOKED' : 'MODEL_CALL_ABORTED')
             }
+            if (finishReason.kind !== 'stop') return finish('invalid-output', 'INVALID_FINISH_REASON')
             const parsed = parseProposal([...texts.values()].join(''), candidateMap)
             if (parsed.error) return finish('invalid-output', parsed.error)
             const proposal = parsed.proposal
