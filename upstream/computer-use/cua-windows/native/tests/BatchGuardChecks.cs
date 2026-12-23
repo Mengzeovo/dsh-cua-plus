@@ -11,7 +11,7 @@ internal static class BatchGuardChecks
         var now = 10_000L;
         bool? locked = false;
         nint foreground = 201;
-        var tokens = new Dictionary<nint, object?> { [101] = new object(), [202] = new object() };
+        var tokens = new Dictionary<nint, object?> { [101] = new object(), [202] = new object(), [301] = new object() };
         var owners = new Dictionary<nint, nint> { [101] = 101, [202] = 202, [203] = 202, [301] = 301 };
         var ownerConn = Guid.Parse("11111111-1111-1111-1111-111111111111");
         var peerConn = Guid.Parse("22222222-2222-2222-2222-222222222222");
@@ -73,13 +73,15 @@ internal static class BatchGuardChecks
             Before(g, ownerConn, "sendKeyEvent", 202, "up")();
             Before(g, ownerConn, "toggleMouse", 202, "up")();
             try { Before(g, ownerConn, "setValue")(); check(false, "Step 2 after dialog touch must be vetoed"); }
-            catch (NativeFailure e) { check(e.Code == "BATCH_GUARD_STOPPED" && e.Message.StartsWith("user-takeover"), "Veto carries stable reason code"); }
+            catch (NativeFailure e) { check(e.Code == "BATCH_GUARD_STOPPED" && e.Message.StartsWith("BATCH_GUARD_STOPPED: user-takeover"), "Veto carries machine code prefix and stable reason"); }
             try { Before(g, ownerConn, "pressKey")(); check(false, "pressKey after takeover must be vetoed"); }
             catch (NativeFailure e) { check(e.Code == "BATCH_GUARD_STOPPED", "pressKey also vetoed"); }
             // Non-owner business request on B is not this task's call.
             Before(g, peerConn, "setValue")();
-            // Non-target window on same connection not blocked by this lease.
-            Before(g, ownerConn, "setValue", 101)();
+            // Guarded connection dispatching outside lease scope fails closed; unguarded peer connection on A/unrelated is not blocked.
+            RefuseCode(Before(g, ownerConn, "setValue", 101), "BATCH_GUARD_STOPPED", "Guarded owner connection cannot dispatch outside lease scope");
+            Before(g, peerConn, "setValue", 101)();
+            Before(g, peerConn, "setValue", 301)();
             check(afterDialog.Events.Single(e => e.Kind == "stop").Detail.Contains("user-takeover"), "Stop event records first reason once");
         }
 
@@ -209,6 +211,88 @@ internal static class BatchGuardChecks
             }) RefuseCode(() => BatchGuard.ParseArmParams(JsonDocument.Parse(bad).RootElement), "INVALID_ARGUMENT", "Invalid arm wire params refused: " + bad);
         }
 
+        // 7b. Target resolution and unique authorized connection selector fail closed (no default WindowB).
+        {
+            check(BatchGuardTargets.OptionalWindowId(JsonDocument.Parse("{}").RootElement) is null, "OptionalWindowId returns null only when windowId absent");
+            foreach (var bad in new[] { "{\"windowId\":\"\"}", "{\"windowId\":\"0\"}", "{\"windowId\":\"abc\"}", "{\"windowId\":202}", "{\"windowId\":\"-5\"}" })
+                RefuseCode(() => BatchGuardTargets.OptionalWindowId(JsonDocument.Parse(bad).RootElement), "INVALID_ARGUMENT", "Malformed or zero windowId refused without default: " + bad);
+            check(BatchGuardTargets.OptionalWindowId(JsonDocument.Parse("{\"windowId\":\"202\"}").RootElement) == 202, "Valid windowId parsed to HWND");
+            RefuseCode(() => BatchGuardTargets.RequireWindowId(JsonDocument.Parse("{}").RootElement), "INVALID_ARGUMENT", "RequireWindowId refuses missing target");
+            RefuseCode(() => BatchGuardTargets.SelectUniqueAuthorized(Array.Empty<int>()), "GUARD_TARGET_UNAUTHORIZED", "Zero authorized target candidates refused");
+            RefuseCode(() => BatchGuardTargets.SelectUniqueAuthorized(new[] { 1, 2 }), "GUARD_TARGET_AMBIGUOUS", "Multiple authorized target candidates refused");
+            check(BatchGuardTargets.SelectUniqueAuthorized(new[] { 7 }) == 7, "Unique authorized candidate selected");
+        }
+
+        // 7c. Stop/cancel/expiry lease retirement, re-entry, input sink and in-flight disarm protection.
+        {
+            now = 50_000; locked = false; foreground = 201;
+            var g = NewGuard();
+            var s1 = g.Arm(Spec());
+            g.OnExternalInput(202, 50, now + 5);
+            check(g.Status(s1.GuardId) is { Stopped: true } && !g.HasActiveLeases, "Takeover stops lease and sole lease no longer holds input sink");
+            var s2 = g.Arm(Spec()); // Re-arm on same window right after stop without explicit disarm.
+            check(s2.GuardId != s1.GuardId && s2.Active && !s2.Stopped && g.HasActiveLeases, "Stopped lease does not block re-entry Arm on same window");
+            check(g.Status(s1.GuardId) is null && g.Disarm(s1.GuardId) is null, "New arm supersedes terminal same-window lease lookup cleanly");
+            check(g.Status(s2.GuardId) is { Stopped: false } && g.HasActiveLeases, "Old handle cannot disturb new lease");
+            // Another active lease on a different connection/window keeps input sink attached after first lease cancels.
+            // Another active lease on another window keeps input sink attached when first lease stops/cancels.
+            var sOther = g.Arm(new BatchGuardSpec(peerConn, "appB", 301, 50, tokens[301]!, 30_000, foreground));
+            g.Cancel(Guid.Parse(s2.GuardId), "task-cancelled", "cancelled", "user");
+            check(g.HasActiveLeases && g.Status(s2.GuardId) is { Stopped: true }, "Cancel on one lease does not detach sink while another active lease needs protection");
+            check(g.Disarm(s2.GuardId) is { Active: false } && g.HasActiveLeases, "Disarm of stopped lease does not remove other window active lease");
+            g.Disarm(sOther.GuardId);
+            check(!g.HasActiveLeases, "Sink released once last active lease is gone");
+        }
+        {
+            // Multi-window input sink: guard hook RootOwnerOf(301) returns 301 (outside 202 scope) so external touch on 301 does not trip; lease on 202 must stay active.
+            now = 60_000; foreground = 201; locked = false;
+            var g = NewGuard();
+            var sA = g.Arm(Spec());
+            g.Cancel(Guid.Parse(sA.GuardId), "task-cancelled", "cancelled", "user");
+            check(!g.HasActiveLeases, "Cancelled lease releases active lease count");
+            var sB = g.Arm(Spec());
+            check(sB.Active && g.HasActiveLeases, "Next Arm succeeds immediately after Cancel without disarm");
+            g.Disarm(sB.GuardId);
+        }
+        {
+            // Expiry without any BeforePerform call: Status/HasActiveLeases/Arm observe expiry and allow re-entry.
+            now = 70_000; foreground = 201; locked = false;
+            var g = NewGuard();
+            var sE = g.Arm(Spec() with { DurationMs = 1000 });
+            now += 1500; // time passes with no tool call
+            check(g.Status(sE.GuardId) is { Stopped: true, StopReason: "monitor-expired", Active: false }, "Idle lease expires lazily to monitor-expired status");
+            check(!g.HasActiveLeases, "Expired idle lease releases input sink active flag");
+            var sRe = g.Arm(Spec() with { DurationMs = 1000 });
+            check(sRe.Active && !sRe.Stopped, "Arm after expiry succeeds without manual disarm");
+            g.Disarm(sRe.GuardId);
+        }
+        {
+            // In-flight protection cannot be removed prematurely by Disarm.
+            now = 80_000; foreground = 201; locked = false;
+            var g = NewGuard();
+            var sI = g.Arm(Spec());
+            Before(g, ownerConn, "setValue")();
+            g.EnterPerform(ownerConn, 202);
+            RefuseCode(() => g.Disarm(sI.GuardId), "GUARD_IN_FLIGHT_BUSY", "Disarm refused while business perform still in flight");
+            check(g.HasActiveLeases && g.Status(sI.GuardId) is { Active: true }, "Lease remains active during in-flight perform");
+            g.ExitPerform(ownerConn, 202);
+            check(g.Disarm(sI.GuardId) is { Active: false } && !g.HasActiveLeases, "Disarm succeeds once in-flight perform exits");
+        }
+        {
+            // Dialog-only (non-activating owned dialog) appearance trips lease without external touch; unrelated popup does not.
+            now = 90_000; foreground = 201; locked = false;
+            var g = NewGuard();
+            var sD = g.Arm(Spec());
+            g.OnDialogShown(301, 50, now + 10); // unrelated popup, rootOwner 301 != 202
+            check(g.Status(sD.GuardId) is { Stopped: false }, "Unrelated same-process dialog appearance does not trip guard");
+            g.OnDialogShown(203, 50, now + 20);
+            var stD = g.Status(sD.GuardId)!;
+            check(stD.Stopped && stD.StopReason == "dialog-shown" && stD.StopCategory == "dialog-shown" && stD.ActorKind == "window-event", "Owned dialog appearance alone latches dialog-shown without touch");
+            check(!stD.Events.Any(e => e.Kind == "external-input"), "Dialog-only appearance records no fake external-input touch event");
+            RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Business after dialog-only appearance is vetoed");
+            g.Disarm(sD.GuardId);
+            now = 50_000;
+        }
         // 8. Business classifier excludes releases and reads, includes all input/foreground actions.
         {
             check(!BatchGuard.IsBusinessMethod("sendKeyEvent", "up") && !BatchGuard.IsBusinessMethod("toggleMouse", "up"), "Release events are not business input");

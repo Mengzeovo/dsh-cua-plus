@@ -1,6 +1,7 @@
 // Offline stdio probe for real BatchGuard state machine with injected hooks and an independent delivery ledger.
 // Only runs under Protocol.Tests --batch-guard-probe. Never opens windows, Raw Input hooks or helper pipes.
 using System.Collections.Concurrent;
+using System.Diagnostics;
 using System.Globalization;
 using System.Text.Json;
 using DeepSeek.Cua.Protocol;
@@ -9,10 +10,14 @@ namespace DeepSeek.Cua.Windows;
 
 internal static class BatchGuardWireProbe
 {
-    private const string AppHandle = "appB";
-    private const string AppIdHex = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private const string AppHandleB = "appB";
+    private const string AppHandleA = "appA";
+    private const string AppIdHexB = "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb";
+    private const string AppIdHexA = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+    private const string ClockDomain = "stopwatch-monotonic-ms";
     private const nint WindowB = 202, WindowDialogB = 203, WindowUnrelated = 301, WindowA = 101;
     private static readonly Guid PeerConnection = Guid.Parse("99999999-9999-9999-9999-999999999999");
+    private static readonly JsonElement EmptyObject = JsonDocument.Parse("{}").RootElement.Clone();
 
     private sealed class SimClient(string key)
     {
@@ -21,85 +26,140 @@ internal static class BatchGuardWireProbe
         internal string? AppHandle;
         internal readonly HashSet<nint> ObservedWindows = [];
         internal readonly List<object> PendingNotices = [];
+        internal double? LastTreeReadAt;
     }
 
     public static async Task RunAsync()
     {
-        long NowMs() => DateTimeOffset.UtcNow.ToUnixTimeMilliseconds();
+        // Real monotonic timestamps in fractional milliseconds from Stopwatch.GetTimestamp; no +1 clock fabrication.
+        double StampNow() => Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency);
+        long NowMs() => (long)StampNow();
+
         var world = new object();
         var writeGate = new object();
-        var clients = new ConcurrentDictionary<string, SimClient>();
-        var activeByKey = new ConcurrentDictionary<string, CancellationTokenSource>();
-        var connActive = new ConcurrentDictionary<string, CancellationTokenSource>();
+        var clients = new ConcurrentDictionary<string, SimClient>(StringComparer.Ordinal);
+        var connCts = new ConcurrentDictionary<string, ConcurrentDictionary<string, CancellationTokenSource>>(StringComparer.Ordinal);
+        var tokens = new ConcurrentDictionary<nint, object>();
         nint OwnerOf(nint h) => h == WindowDialogB ? WindowB : h;
-        long pidOf(nint h) => h == WindowA ? 40 : 50;
-        uint processIdOf(nint h) => (uint)pidOf(h);
+        uint pidOf(nint h) => h == WindowA ? 40u : 50u;
+        static bool IsKnownWindow(nint h) => h is WindowB or WindowDialogB or WindowUnrelated or WindowA;
+        static nint[] WindowsForApp(string? app) => app == AppHandleA ? new[] { WindowA } : app == AppHandleB ? new[] { WindowB, WindowDialogB, WindowUnrelated } : Array.Empty<nint>();
+        static string AppNameFor(string app) => app == AppHandleA ? "FixtureA" : "FixtureB";
+        static string AppHexFor(string app) => app == AppHandleA ? AppIdHexA : AppIdHexB;
+        static string AppExeFor(string app) => app == AppHandleA ? "C:\\fixture\\FixtureA.exe" : "C:\\fixture\\FixtureB.exe";
 
-        long now = NowMs();
-        bool? locked = false;
+        int lockState = 0; // 0=unlocked(false), 1=locked(true), -1=unknown(null)
         nint fgRoot = WindowA;
         bool appRevoked = false;
-        var windowTokenB = new object();
-        var texts = new Dictionary<nint, string> { [WindowB] = "", [WindowDialogB] = "dialog", [WindowUnrelated] = "other", [WindowA] = "userA" };
         bool omitElement = false;
-        long snapSeq = 0, deliverySeq = 0, lastStamp = 0;
-        // Strictly monotonic event stamps: Unix ms clock has coarse ticks where a prior delivery and a later
-        // touch share the same ms, making "at or after touch" unprovable without strict ordering.
-        long NextStamp()
+        long snapSeq = 0, deliverySeq = 0, eventSeq = 0;
+        long closedConnectionCount = 0;
+
+        var nodeVals = new Dictionary<nint, Dictionary<string, string>>();
+        void ResetNodes()
         {
-            lock (world)
-            {
-                var t = NowMs();
-                lastStamp = t > lastStamp ? t : lastStamp + 1;
-                return lastStamp;
-            }
+            nodeVals.Clear();
+            nodeVals[WindowB] = new Dictionary<string, string> { ["1/2/101"] = "", ["1/2/102"] = "", ["1/2/103"] = "" };
+            nodeVals[WindowDialogB] = new Dictionary<string, string> { ["1/3/201"] = "dialog" };
+            nodeVals[WindowUnrelated] = new Dictionary<string, string> { ["1/3/301"] = "other" };
+            nodeVals[WindowA] = new Dictionary<string, string> { ["1/1/101"] = "userA" };
         }
+        void ResetTokens()
+        {
+            foreach (var h in new[] { WindowB, WindowDialogB, WindowUnrelated, WindowA }) tokens[h] = new object();
+        }
+        ResetNodes();
+        ResetTokens();
 
         int touchBeforeCallNumber = 0, touchWindow = (int)WindowB, touchDelayMs = 20;
         int? touchAfterStep1Window = null, actionDelayMs = null;
+        bool uncancellableActionDelay = false;
         int busyCallsRemaining = 0, touchCallCounterOnB = 0, takeCalls = 0;
         bool stealForegroundOnStep2 = false;
 
         var deliveries = new List<object>();
-        var interventions = new List<object>();
+        var interventions = new List<object>(); // 仅真实 external-input 送达触碰日志
+        var dialogEvents = new List<object>();
+        var controlEvents = new List<object>();
         var schedules = new List<object>();
         var businessArrivals = new List<object>();
         var vetoes = new List<object>();
         var treeReads = new List<object>();
 
-        BatchGuard Hooks() => new(new BatchGuardHooks(NowMs, () => locked, () => fgRoot, OwnerOf, (conn, app, hwnd) =>
-        {
-            lock (world)
-            {
-                if (hwnd == WindowB) return windowTokenB;
-                return texts.ContainsKey(hwnd) ? texts[hwnd] : null;
-            }
-        }));
-        var guards = Hooks();
+        BatchGuard NewGuard() => new(new BatchGuardHooks(
+            NowMs,
+            () => { var s = Volatile.Read(ref lockState); return s == 0 ? false : s == 1 ? true : null; },
+            () => fgRoot,
+            OwnerOf,
+            (conn, app, hwnd) => tokens.TryGetValue(hwnd, out var tok) ? tok : null));
+        var guards = NewGuard();
 
-        void DeliverTouch(nint hwnd, long atMs, string actorKind = "external-input")
+        bool IsGuardedClientLocked(SimClient? c) => c is not null && guards.IsOwnerConnection(c.ConnectionGuid);
+
+        double DeliverTouchLocked(nint hwnd)
         {
+            var t = StampNow();
+            guards.OnExternalInput(hwnd, pidOf(hwnd), (long)t);
+            foreach (var c in clients.Values) if (c.ObservedWindows.Contains(hwnd)) c.PendingNotices.Add(new { appHandle = c.AppHandle ?? AppHandleB, windowId = ((long)hwnd).ToString(CultureInfo.InvariantCulture), source = "external-input" });
+            interventions.Add(new { seq = ++eventSeq, kind = "external-touch-delivered", via = "MouseDown", eventAt = t, observedAt = StampNow(), windowHwnd = (long)hwnd, actorKind = "external-input", delivered = true, clockDomain = ClockDomain });
+            return t;
+        }
+
+        double ExternalTouch(nint hwnd)
+        {
+            lock (world) return DeliverTouchLocked(hwnd);
+        }
+
+        string BuildTreeLocked(nint win)
+        {
+            var lines = new List<string> { "window " + win.ToString(CultureInfo.InvariantCulture) };
+            foreach (var kv in nodeVals[win].OrderBy(k => k.Key, StringComparer.Ordinal))
+            {
+                if (omitElement && win == WindowB && kv.Key == "1/2/101") continue;
+                lines.Add("- [" + kv.Key + "] Edit value=\"" + kv.Value + "\"");
+            }
+            return string.Join("\n", lines);
+        }
+
+        object[] WindowRows(string app)
+        {
+            return WindowsForApp(app).Select(h => (object)new
+            {
+                windowId = ((long)h).ToString(CultureInfo.InvariantCulture),
+                appName = AppNameFor(app),
+                title = h == WindowB ? "B" : h == WindowDialogB ? "DialogB" : h == WindowA ? "A" : "Popup",
+                bounds = new { x = 10, y = 10, width = 400, height = 300 }, isOnScreen = true, onCurrentSpace = (bool?)null,
+            }).ToArray();
+        }
+
+        object TopologySnapshot() => new
+        {
+            B = new { hwnd = (long)WindowB, windowId = ((long)WindowB).ToString(CultureInfo.InvariantCulture) },
+            dialogB = new { hwnd = (long)WindowDialogB, windowId = ((long)WindowDialogB).ToString(CultureInfo.InvariantCulture), ownerHwnd = (long)WindowB },
+            A = new { hwnd = (long)WindowA, windowId = ((long)WindowA).ToString(CultureInfo.InvariantCulture) },
+            unrelatedPopup = new { hwnd = (long)WindowUnrelated, windowId = ((long)WindowUnrelated).ToString(CultureInfo.InvariantCulture), ownerHwnd = (long)WindowUnrelated },
+        };
+
+        void CloseClient(string connKey)
+        {
+            if (!clients.TryRemove(connKey, out var removed)) return;
+            Interlocked.Increment(ref closedConnectionCount);
+            if (connCts.TryRemove(connKey, out var map))
+            {
+                foreach (var kv in map) { try { kv.Value.Cancel(); } catch {} }
+            }
             lock (world)
             {
-                if (actorKind == "external-input") {
-                    guards.OnExternalInput(hwnd, processIdOf(hwnd), atMs);
-                    foreach (var c in clients.Values) if (c.ObservedWindows.Contains(hwnd)) c.PendingNotices.Add(new { appHandle = c.AppHandle ?? AppHandle, windowId = ((long)hwnd).ToString(CultureInfo.InvariantCulture), source = "external-input" });
-                }
-                interventions.Add(new { kind = actorKind == "external-input" ? "external-touch-delivered" : "peer-touch", eventAt = atMs, windowHwnd = (long)hwnd, actorKind, delivered = true });
+                bool isGuarded = IsGuardedClientLocked(removed);
+                guards.OnConnectionClosed(removed.ConnectionGuid);
+                controlEvents.Add(new { seq = ++eventSeq, kind = "disconnect", observedAt = StampNow(), clockDomain = ClockDomain, evidence = "wire-connection-closed", conn = connKey, isGuardedConnection = isGuarded });
             }
         }
 
-        object[] WindowRows()
+        void Send(object obj)
         {
-            lock (world)
-            {
-                return new nint[] { WindowB, WindowDialogB, WindowUnrelated }.Select(h => (object)new
-                {
-                    windowId = ((long)h).ToString(CultureInfo.InvariantCulture), appName = "FixtureB",
-                    title = h == WindowB ? "B" : h == WindowDialogB ? "DialogB" : "Popup",
-                    bounds = new { x = 10, y = 10, width = 400, height = 300 }, isOnScreen = true, onCurrentSpace = (bool?)null,
-                }).ToArray();
-            }
+            var line = JsonSerializer.Serialize(obj, WireJson.Options);
+            lock (writeGate) { Console.Out.WriteLine(line); Console.Out.Flush(); }
         }
 
         async Task Handle(string connKey, JsonElement payload)
@@ -107,18 +167,39 @@ internal static class BatchGuardWireProbe
             if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("type", out var typeEl))
             {
                 var type = typeEl.GetString();
-                if (type == "cancel" && payload.TryGetProperty("id", out var cid) && connActive.TryGetValue(connKey, out var active))
+                if (type == "cancel")
                 {
-                    try { active.Cancel(); } catch {}
+                    var cid = payload.TryGetProperty("id", out var cidEl) ? cidEl.GetString() : null;
+                    bool cancelledActive = false;
+                    if (cid is not null && connCts.TryGetValue(connKey, out var map) && map.TryGetValue(cid, out var ctsToCancel))
+                    {
+                        try { ctsToCancel.Cancel(); cancelledActive = true; } catch {}
+                    }
+                    if (cancelledActive)
+                    {
+                        lock (world)
+                        {
+                            bool isGuarded = IsGuardedClientLocked(clients.TryGetValue(connKey, out var gc) ? gc : null);
+                            controlEvents.Add(new { seq = ++eventSeq, kind = "cancel", observedAt = StampNow(), clockDomain = ClockDomain, evidence = "wire-cancel-frame", conn = connKey, isGuardedConnection = isGuarded });
+                        }
+                    }
                 }
+                else if (type == "close") { CloseClient(connKey); }
                 return;
             }
-            var id = payload.GetProperty("id").GetString()!;
-            var method = payload.GetProperty("method").GetString()!;
-            var p = payload.TryGetProperty("params", out var pe) && pe.ValueKind == JsonValueKind.Object ? pe : default;
+
+            if (!payload.TryGetProperty("id", out var idEl) || !payload.TryGetProperty("method", out var mEl))
+            {
+                Send(new { conn = connKey, payload = new { id = idEl.ValueKind == JsonValueKind.String ? idEl.GetString() : "unknown", error = new { code = "INVALID_ARGUMENT", message = "id and method are required" } } });
+                return;
+            }
+            var id = idEl.GetString()!;
+            var method = mEl.GetString()!;
+            var p = payload.TryGetProperty("params", out var pe) && pe.ValueKind == JsonValueKind.Object ? pe : EmptyObject;
             var conn = clients.GetOrAdd(connKey, k => new SimClient(k));
             using var cts = new CancellationTokenSource();
-            connActive[connKey] = cts;
+            var cmap = connCts.GetOrAdd(connKey, _ => new ConcurrentDictionary<string, CancellationTokenSource>(StringComparer.Ordinal));
+            cmap[id] = cts;
             void Reply(object result) => Send(new { conn = connKey, payload = new { id, result } });
             void Fail(string code, string message) => Send(new { conn = connKey, payload = new { id, error = new { code, message } } });
 
@@ -133,6 +214,7 @@ internal static class BatchGuardWireProbe
                         if (p.TryGetProperty("touchDelayMs", out var d) && d.ValueKind == JsonValueKind.Number) touchDelayMs = d.GetInt32();
                         if (p.TryGetProperty("touchAfterStep1Window", out var e)) touchAfterStep1Window = e.ValueKind == JsonValueKind.Number ? e.GetInt32() : null;
                         if (p.TryGetProperty("actionDelayMs", out var f)) actionDelayMs = f.ValueKind == JsonValueKind.Number ? f.GetInt32() : null;
+                        if (p.TryGetProperty("uncancellableActionDelay", out var u) && u.ValueKind is JsonValueKind.True or JsonValueKind.False) uncancellableActionDelay = u.GetBoolean();
                         if (p.TryGetProperty("busyCallsRemaining", out var g) && g.ValueKind == JsonValueKind.Number) busyCallsRemaining = g.GetInt32();
                         if (p.TryGetProperty("stealForegroundOnStep2", out var h) && h.ValueKind is JsonValueKind.True or JsonValueKind.False) stealForegroundOnStep2 = h.GetBoolean();
                         touchCallCounterOnB = 0;
@@ -144,75 +226,101 @@ internal static class BatchGuardWireProbe
                 {
                     lock (world)
                     {
-                        deliveries.Clear(); interventions.Clear(); schedules.Clear(); businessArrivals.Clear(); vetoes.Clear(); treeReads.Clear();
-                        takeCalls = 0; windowTokenB = new object(); omitElement = false; appRevoked = false;
+                        deliveries.Clear(); interventions.Clear(); dialogEvents.Clear(); controlEvents.Clear(); schedules.Clear(); businessArrivals.Clear(); vetoes.Clear(); treeReads.Clear();
+                        takeCalls = 0; omitElement = false; appRevoked = false; Volatile.Write(ref lockState, 0); fgRoot = WindowA;
                         touchBeforeCallNumber = 0; touchWindow = (int)WindowB; touchDelayMs = 20;
-                        touchAfterStep1Window = null; actionDelayMs = null; busyCallsRemaining = 0; stealForegroundOnStep2 = false;
-                        touchCallCounterOnB = 0; locked = false; fgRoot = WindowA;
-                        texts[WindowB] = ""; texts[WindowDialogB] = "dialog"; texts[WindowUnrelated] = "other"; texts[WindowA] = "userA";
+                        touchAfterStep1Window = null; actionDelayMs = null; uncancellableActionDelay = false; busyCallsRemaining = 0; stealForegroundOnStep2 = false;
+                        touchCallCounterOnB = 0;
+                        ResetNodes(); ResetTokens();
                     }
                     Reply(new { ok = true });
                     return;
                 }
                 if (method == "probe:revokeAccess")
                 {
-                    lock (world) appRevoked = true;
+                    lock (world)
+                    {
+                        appRevoked = true;
+                        controlEvents.Add(new { seq = ++eventSeq, kind = "revoke", observedAt = StampNow(), clockDomain = ClockDomain, evidence = "probe-access-revoked", isGuardedConnection = true });
+                    }
                     Reply(new { ok = true });
                     return;
                 }
                 if (method == "probe:snapshot")
                 {
-                    object[] dArr, iArr, sArr, baArr, vArr, trArr;
-                    long curFg; bool? curLock;
                     lock (world)
                     {
-                        dArr = deliveries.ToArray(); iArr = interventions.ToArray(); sArr = schedules.ToArray();
-                        baArr = businessArrivals.ToArray(); vArr = vetoes.ToArray(); trArr = treeReads.ToArray();
-                        curFg = (long)fgRoot; curLock = locked;
+                        Reply(new
+                        {
+                            deliveries = deliveries.ToArray(), interventions = interventions.ToArray(), dialogEvents = dialogEvents.ToArray(), controlEvents = controlEvents.ToArray(),
+                            schedules = schedules.ToArray(), businessArrivals = businessArrivals.ToArray(), vetoes = vetoes.ToArray(), treeReads = treeReads.ToArray(),
+                            foregroundRoot = (long)fgRoot, initialForegroundRoot = (long)WindowA, locked = Volatile.Read(ref lockState) == 0 ? (bool?)false : Volatile.Read(ref lockState) == 1 ? true : null,
+                            guardHasActiveLeases = guards.HasActiveLeases, takeCalls,
+                            clock = new { domain = ClockDomain, source = "Stopwatch.GetTimestamp", aligned = true },
+                            windows = TopologySnapshot(), liveConnectionCount = clients.Count, closedConnectionCount,
+                        });
                     }
-                    Reply(new { deliveries = dArr, interventions = iArr, schedules = sArr, businessArrivals = baArr, vetoes = vArr, treeReads = trArr, foregroundRoot = curFg, locked = curLock, guardHasActiveLeases = guards.HasActiveLeases, takeCalls });
                     return;
                 }
                 if (method == "probe:externalTouch")
                 {
-                    var hwnd = p.TryGetProperty("window", out var w) && w.ValueKind == JsonValueKind.Number ? (nint)w.GetInt64() : WindowB;
-                    var t = NextStamp(); DeliverTouch(hwnd, t);
+                    if (!p.TryGetProperty("window", out var w) || w.ValueKind != JsonValueKind.Number || !IsKnownWindow((nint)w.GetInt64())) { Fail("INVALID_ARGUMENT", "explicit valid window is required"); return; }
+                    var t = ExternalTouch((nint)w.GetInt64());
                     Reply(new { delivered = true, eventAt = t });
                     return;
                 }
                 if (method == "probe:peerDispatch")
                 {
-                    var hwnd = p.TryGetProperty("window", out var w) && w.ValueKind == JsonValueKind.Number ? (nint)w.GetInt64() : WindowB;
-                    var t = NowMs();
-                    DeliverTouch(hwnd, t, "agent");
+                    if (!p.TryGetProperty("window", out var w) || w.ValueKind != JsonValueKind.Number || !IsKnownWindow((nint)w.GetInt64())) { Fail("INVALID_ARGUMENT", "explicit valid window is required"); return; }
+                    var hwnd = (nint)w.GetInt64();
+                    double t, replyAt;
                     lock (world)
                     {
-                        interventions.Add(new { kind = "peer-agent-dispatch", eventAt = t, windowHwnd = (long)hwnd, actorKind = "agent", delivered = true });
-                        guards.AfterPerform(PeerConnection, hwnd, processIdOf(hwnd), t);
-                        deliveries.Add(new { seq = ++deliverySeq, performedAt = t, windowId = (long)hwnd, method = "peer", conn = "peer", isPeer = true, actorKind = "agent" });
+                        t = StampNow();
+                        guards.AfterPerform(PeerConnection, hwnd, pidOf(hwnd), (long)t);
+                        deliveries.Add(new { seq = ++deliverySeq, dispatchAt = t, performedAt = StampNow(), replyAt = replyAt = StampNow(), treeReadAt = (double?)null, windowId = (long)hwnd, elementId = (string?)null, text = (string?)null, method = "peer", conn = "peer", isPeer = true, actorKind = "agent", foregroundChanged = false, clockDomain = ClockDomain });
                     }
                     Reply(new { delivered = true, eventAt = t });
                     return;
                 }
                 if (method == "probe:scheduleOnly")
                 {
-                    var t = NowMs();
+                    var t = StampNow();
                     lock (world) schedules.Add(new { kind = "scheduled-touch-only", scheduledAt = t, delivered = false });
                     Reply(new { scheduled = true, delivered = false, atMs = t });
+                    return;
+                }
+                if (method == "probe:showDialog")
+                {
+                    if (!p.TryGetProperty("window", out var w) || w.ValueKind != JsonValueKind.Number || !IsKnownWindow((nint)w.GetInt64())) { Fail("INVALID_ARGUMENT", "explicit valid window is required"); return; }
+                    var hwnd = (nint)w.GetInt64();
+                    double t; long fg;
+                    lock (world)
+                    {
+                        t = StampNow();
+                        dialogEvents.Add(new { seq = ++eventSeq, kind = "DialogShown", via = "DialogShown", windowHwnd = (long)hwnd, ownerHwnd = (long)OwnerOf(hwnd), eventAt = t, observedAt = StampNow(), delivered = true, clockDomain = ClockDomain });
+                        guards.OnDialogShown(hwnd, pidOf(hwnd), (long)t);
+                        fg = (long)fgRoot; // Non-activating: foreground is intentionally untouched.
+                    }
+                    Reply(new { shown = true, eventAt = t, foregroundRoot = fg });
                     return;
                 }
                 if (method == "probe:setForeground" || method == "probe:setLocked" || method == "probe:rebuildWindow" || method == "probe:rebuildControls" || method == "probe:delayedReady" || method == "probe:resetText")
                 {
                     if (method == "probe:setForeground") { lock (world) fgRoot = (nint)p.GetProperty("root").GetInt64(); }
-                    if (method == "probe:setLocked") { lock (world) locked = p.GetProperty("value").ValueKind == JsonValueKind.Null ? null : p.GetProperty("value").GetBoolean(); }
-                    if (method == "probe:rebuildWindow") { lock (world) windowTokenB = new object(); }
+                    if (method == "probe:setLocked")
+                    {
+                        var v = p.GetProperty("value");
+                        Volatile.Write(ref lockState, v.ValueKind == JsonValueKind.Null ? -1 : v.GetBoolean() ? 1 : 0);
+                    }
+                    if (method == "probe:rebuildWindow") { tokens[WindowB] = new object(); }
                     if (method == "probe:rebuildControls") { lock (world) omitElement = true; }
-                    if (method == "probe:resetText") { lock (world) { texts[WindowB] = ""; omitElement = false; appRevoked = false; touchBeforeCallNumber = 0; touchAfterStep1Window = null; actionDelayMs = null; busyCallsRemaining = 0; stealForegroundOnStep2 = false; } }
+                    if (method == "probe:resetText") { lock (world) { ResetNodes(); omitElement = false; appRevoked = false; touchBeforeCallNumber = 0; touchAfterStep1Window = null; actionDelayMs = null; uncancellableActionDelay = false; busyCallsRemaining = 0; stealForegroundOnStep2 = false; } }
                     if (method == "probe:delayedReady")
                     {
                         var delayMs = p.GetProperty("delayMs").GetInt32();
                         var content = p.GetProperty("text").GetString()!;
-                        _ = Task.Run(async () => { await Task.Delay(delayMs); lock (world) texts[WindowB] += content; });
+                        _ = Task.Run(async () => { await Task.Delay(delayMs); lock (world) nodeVals[WindowB]["1/2/103"] += content; });
                     }
                     Reply(new { ok = true });
                     return;
@@ -221,22 +329,25 @@ internal static class BatchGuardWireProbe
                 // Native CUA methods used by the host cua tool and guard bridge.
                 if (method == "armBatchGuard")
                 {
-                    BatchGuardSnapshot snap;
                     try
                     {
                         var arm = BatchGuard.ParseArmParams(p);
+                        if (!WindowsForApp(arm.AppHandle).Contains(arm.Window)) throw new NativeFailure("GUARD_TARGET_UNAUTHORIZED", "arm target window is not part of selected app");
                         var matches = clients.Values.Where(c => c.AppHandle == arm.AppHandle && c.ObservedWindows.Contains(arm.Window)).ToArray();
-                        if (matches.Length == 0) throw new NativeFailure("GUARD_TARGET_UNAUTHORIZED", "window not observed on selected authorized connection");
-                        if (matches.Length != 1) throw new NativeFailure("GUARD_TARGET_AMBIGUOUS", "ambiguous connection for window");
-                        lock (world) snap = guards.Arm(new BatchGuardSpec(matches[0].ConnectionGuid, arm.AppHandle, arm.Window, processIdOf(arm.Window), windowTokenB, arm.DurationMs, 0));
+                        var ownerClient = BatchGuardTargets.SelectUniqueAuthorized(matches);
+                        BatchGuardSnapshot snap;
+                        lock (world)
+                        {
+                            snap = guards.Arm(new BatchGuardSpec(ownerClient.ConnectionGuid, arm.AppHandle, arm.Window, pidOf(arm.Window), tokens[arm.Window], arm.DurationMs, 0));
+                        }
+                        Reply(snap);
                     }
-                    catch (NativeFailure nf) { Fail(nf.Code, nf.Message); return; }
-                    Reply(snap);
+                    catch (NativeFailure nf) { Fail(nf.Code, nf.Message); }
                     return;
                 }
                 if (method == "getBatchGuardStatus" || method == "disarmBatchGuard" || method == "cancelBatchGuard")
                 {
-                    if (!Guid.TryParse(p.GetProperty("guardId").GetString(), out var gid)) { Fail("INVALID_ARGUMENT", "bad guardId"); return; }
+                    if (!p.TryGetProperty("guardId", out var gidEl) || gidEl.ValueKind != JsonValueKind.String || !Guid.TryParse(gidEl.GetString(), out var gid)) { Fail("INVALID_ARGUMENT", "bad guardId"); return; }
                     BatchGuardSnapshot? snap;
                     if (method == "getBatchGuardStatus")
                     {
@@ -245,7 +356,8 @@ internal static class BatchGuardWireProbe
                     }
                     else if (method == "disarmBatchGuard")
                     {
-                        snap = guards.Disarm(gid.ToString("D"));
+                        try { snap = guards.Disarm(gid.ToString("D")); }
+                        catch (NativeFailure nf) { Fail(nf.Code, nf.Message); return; }
                         if (snap is null) { Reply(new { guardId = gid.ToString("D"), removed = false }); return; }
                     }
                     else
@@ -271,41 +383,54 @@ internal static class BatchGuardWireProbe
 
                 if (method == "getApp")
                 {
-                    conn.AppHandle = AppHandle;
-                    Reply(new { appHandle = AppHandle, name = "FixtureB", running = true, authorization = new { id = AppIdHex, name = "FixtureB", executablePath = "C:\\fixture\\FixtureB.exe", persistable = true } });
-                    return;
-                }
-                if (method == "listWindows")
-                {
-                    if (conn.AppHandle == null || paramsHandle(p) != AppHandle) { Fail("STALE_APP", "select app first"); return; }
-                    foreach (var h in new[] { WindowB, WindowDialogB, WindowUnrelated }) conn.ObservedWindows.Add(h);
-                    Reply(WindowRows());
+                    var selector = p.TryGetProperty("selector", out var selEl) && selEl.ValueKind == JsonValueKind.String ? selEl.GetString() ?? "" : "";
+                    var selectedApp = selector.IndexOf("AppA", StringComparison.OrdinalIgnoreCase) >= 0 ? AppHandleA : AppHandleB;
+                    lock (world)
+                    {
+                        conn.AppHandle = selectedApp;
+                        conn.ObservedWindows.Clear();
+                    }
+                    Reply(new { appHandle = selectedApp, name = AppNameFor(selectedApp), running = true, authorization = new { id = AppHexFor(selectedApp), name = AppNameFor(selectedApp), executablePath = AppExeFor(selectedApp), persistable = true } });
                     return;
                 }
 
-                var reqHandle = p.TryGetProperty("appHandle", out var ah) ? ah.GetString() : null;
-                if (conn.AppHandle == null || reqHandle != AppHandle) { Fail("STALE_APP", "appHandle not selected on this connection"); return; }
+                string? reqHandle = p.TryGetProperty("appHandle", out var ah) && ah.ValueKind == JsonValueKind.String ? ah.GetString() : null;
+                if (method == "listWindows")
+                {
+                    if (conn.AppHandle == null || reqHandle != conn.AppHandle) { Fail("STALE_APP", "select app first"); return; }
+                    foreach (var h in WindowsForApp(conn.AppHandle)) conn.ObservedWindows.Add(h);
+                    Reply(WindowRows(conn.AppHandle));
+                    return;
+                }
+
+                if (conn.AppHandle == null || reqHandle != conn.AppHandle) { Fail("STALE_APP", "appHandle not selected on this connection"); return; }
                 if (appRevoked) { Fail("APP_ACCESS_REVOKED", "APP_ACCESS_REVOKED: permission revoked"); return; }
-                var win = p.TryGetProperty("windowId", out var widEl) && widEl.ValueKind == JsonValueKind.String && long.TryParse(widEl.GetString(), out var widLong) ? (nint)widLong : WindowB;
-                if (win != WindowB && win != WindowDialogB && win != WindowUnrelated) { Fail("WINDOW_CHANGED", "WINDOW_CHANGED: unknown window"); return; }
+
+                nint? optWin;
+                try { optWin = BatchGuardTargets.OptionalWindowId(p); }
+                catch (NativeFailure nf) { Fail(nf.Code, nf.Message); return; }
+                if (optWin is not { } win) { Fail("INVALID_ARGUMENT", "INVALID_ARGUMENT: windowId is required and must be a positive integer string"); return; }
+                if (!WindowsForApp(conn.AppHandle).Contains(win) || (method != "getState" && !conn.ObservedWindows.Contains(win)))
+                { Fail("WINDOW_CHANGED", "WINDOW_CHANGED: target window is unknown or not observed on selected app"); return; }
 
                 if (method == "getState")
                 {
-                    if (locked != false) { Fail("SESSION_LOCKED", "SESSION_LOCKED: desktop locked or unknown"); return; }
-                    conn.ObservedWindows.Add(win);
+                    if (Volatile.Read(ref lockState) != 0) { Fail("SESSION_LOCKED", "SESSION_LOCKED: desktop locked or unknown"); return; }
                     string snapId, tree;
                     lock (world)
                     {
-                        treeReads.Add(new { treeReadAt = NowMs(), windowId = (long)win, conn = connKey });
-                        snapId = "snap-" + (++snapSeq);
-                        var body = method == "getState" && omitElement ? "label without pinned element" : "- [1/2/101] Edit value=\"" + texts[win] + "\"";
-                        tree = "window " + win + " " + body + (win == WindowB && !omitElement ? " labelB" : "");
+                        conn.ObservedWindows.Add(win);
+                        var tr = StampNow();
+                        conn.LastTreeReadAt = tr;
+                        treeReads.Add(new { treeReadAt = tr, windowId = (long)win, conn = connKey });
+                        snapId = "snap-" + (++snapSeq).ToString(CultureInfo.InvariantCulture);
+                        tree = BuildTreeLocked(win);
                     }
-                    Reply(new { appHandle = AppHandle, windowId = win.ToString(CultureInfo.InvariantCulture), focusedWindowId = (string?)null, snapshotId = snapId, tree, windows = WindowRows(), truncated = false });
+                    Reply(new { appHandle = conn.AppHandle, windowId = win.ToString(CultureInfo.InvariantCulture), focusedWindowId = (string?)null, snapshotId = snapId, tree, windows = WindowRows(conn.AppHandle), truncated = false });
                     return;
                 }
 
-                var isBusiness = BatchGuard.IsBusinessMethod(method, p.TryGetProperty("direction", out var dirEl) ? dirEl.GetString() : null);
+                var isBusiness = BatchGuard.IsBusinessMethod(method, p.TryGetProperty("direction", out var dirEl) && dirEl.ValueKind == JsonValueKind.String ? dirEl.GetString() : null);
                 if (!isBusiness)
                 {
                     if (method is "getHeldInputs" or "releaseHeldInputs") Reply(new { items = Array.Empty<object>() });
@@ -313,27 +438,38 @@ internal static class BatchGuardWireProbe
                     return;
                 }
 
-                var arrival = NowMs();
+                string? elementId = p.TryGetProperty("elementId", out var elIdEl) && elIdEl.ValueKind == JsonValueKind.String ? elIdEl.GetString() : null;
+                string? valueText = p.TryGetProperty("value", out var valEl) && valEl.ValueKind == JsonValueKind.String ? valEl.GetString() : null;
+                if (method == "setValue")
+                {
+                    if (elementId is null || valueText is null || !nodeVals[win].ContainsKey(elementId)) { Fail("ELEMENT_NOT_FOUND", "ELEMENT_NOT_FOUND: target elementId is not a known node of window"); return; }
+                }
+
+                double dispatchAt;
+                double? treeReadAt;
                 int myBIndex = 0;
                 lock (world)
                 {
+                    dispatchAt = StampNow();
+                    treeReadAt = conn.LastTreeReadAt;
                     if (win == WindowB) myBIndex = ++touchCallCounterOnB;
-                    businessArrivals.Add(new { atMs = arrival, windowId = (long)win, method, conn = connKey, bSequenceOnThisConn = myBIndex });
-                    if (locked != false) { }
+                    businessArrivals.Add(new { atMs = dispatchAt, dispatchAt, windowId = (long)win, method, conn = connKey, bSequenceOnThisConn = myBIndex });
                 }
-                if (locked != false) { Fail("SESSION_LOCKED", "SESSION_LOCKED: desktop locked or unknown"); return; }
+                if (Volatile.Read(ref lockState) != 0) { Fail("SESSION_LOCKED", "SESSION_LOCKED: desktop locked or unknown"); return; }
 
                 if (touchBeforeCallNumber > 0 && myBIndex == touchBeforeCallNumber && win == WindowB)
                 {
-                    // Step 2 intent and native arrival happen BEFORE this real touch delivery; BeforePerform runs after it.
                     await Task.Delay(touchDelayMs, CancellationToken.None);
-                    DeliverTouch((nint)touchWindow, NextStamp());
+                    ExternalTouch((nint)touchWindow);
                 }
 
                 if (busyCallsRemaining > 0)
                 {
-                    lock (world) busyCallsRemaining--;
-                    lock (world) vetoes.Add(new { atMs = NowMs(), windowId = (long)win, method, code = "USER_ACTIVE", busy = true });
+                    lock (world)
+                    {
+                        busyCallsRemaining--;
+                        vetoes.Add(new { atMs = StampNow(), clockDomain = ClockDomain, windowId = (long)win, method, code = "USER_ACTIVE", busy = true });
+                    }
                     Fail("USER_ACTIVE", "USER_ACTIVE: Recent user input on this PC. Action was not performed.");
                     return;
                 }
@@ -341,56 +477,56 @@ internal static class BatchGuardWireProbe
                 try { guards.BeforePerform(conn.ConnectionGuid, method, win, true, NowMs()); }
                 catch (NativeFailure nf)
                 {
-                    lock (world) vetoes.Add(new { atMs = NowMs(), windowId = (long)win, method, code = nf.Code, reason = nf.Message });
+                    lock (world) vetoes.Add(new { atMs = StampNow(), clockDomain = ClockDomain, windowId = (long)win, method, code = nf.Code, reason = nf.Message, busy = false });
                     Fail(nf.Code, nf.Message);
                     return;
                 }
 
-                if (actionDelayMs is > 0)
+                guards.EnterPerform(conn.ConnectionGuid, win);
+                try
                 {
-                    try { await Task.Delay(actionDelayMs.Value, cts.Token); }
-                    catch (OperationCanceledException)
+                    if (actionDelayMs is > 0)
                     {
-                        lock (world) vetoes.Add(new { atMs = NowMs(), windowId = (long)win, method, code = "NATIVE_CANCELLED", busy = false });
-                        Fail("NATIVE_CANCELLED", "NATIVE_CANCELLED: cancelled before native perform");
-                        return;
+                        try { await Task.Delay(actionDelayMs.Value, uncancellableActionDelay ? CancellationToken.None : cts.Token); }
+                        catch (OperationCanceledException)
+                        {
+                            lock (world) vetoes.Add(new { atMs = StampNow(), clockDomain = ClockDomain, windowId = (long)win, method, code = "NATIVE_CANCELLED", reason = "NATIVE_CANCELLED: cancelled before native perform", busy = false });
+                            Fail("NATIVE_CANCELLED", "NATIVE_CANCELLED: cancelled before native perform");
+                            return;
+                        }
                     }
-                }
 
-                var performedAt = NextStamp();
-                bool fgChanged = false;
-                lock (world)
-                {
-                    var fgBefore = fgRoot;
-                    if (method == "setValue" && p.TryGetProperty("value", out var vv)) texts[win] = vv.ValueKind == JsonValueKind.String ? vv.GetString()! : vv.GetRawText();
-                    else if (method == "typeText" && p.TryGetProperty("text", out var tt)) texts[win] += tt.GetString();
-                    deliveries.Add(new { seq = ++deliverySeq, performedAt, windowId = (long)win, method, conn = connKey, isPeer = false, actorKind = "agent-self-task" });
-                    guards.AfterPerform(conn.ConnectionGuid, win, processIdOf(win), performedAt);
-                    if (stealForegroundOnStep2 && win == WindowB) fgRoot = WindowB;
-                    fgChanged = fgBefore != fgRoot;
-                    if (touchAfterStep1Window is int tw && touchCallCounterOnB == 1 && win == WindowB)
+                    bool fgChanged, isPeer;
+                    lock (world)
                     {
-                        touchAfterStep1Window = null; // only once
-                        // Deliver inside lock directly on guards and independent ledger.
-                        var touchAt = NextStamp();
-                        guards.OnExternalInput((nint)tw, processIdOf((nint)tw), touchAt);
-                        interventions.Add(new { kind = "external-touch-delivered", eventAt = touchAt, windowHwnd = tw, actorKind = "external-input", delivered = true });
+                        var performedAt = StampNow();
+                        var fgBefore = fgRoot;
+                        if (method == "setValue" && elementId is not null && valueText is not null) nodeVals[win][elementId] = valueText;
+                        isPeer = !guards.IsOwnerConnection(conn.ConnectionGuid);
+                        if (stealForegroundOnStep2 && win == WindowB) fgRoot = WindowB;
+                        fgChanged = fgBefore != fgRoot;
+                        deliveries.Add(new { seq = ++deliverySeq, dispatchAt, performedAt, replyAt = performedAt, treeReadAt, windowId = (long)win, elementId, text = valueText, method, conn = connKey, isPeer, actorKind = isPeer ? "agent" : "agent-self-task", foregroundChanged = fgChanged, clockDomain = ClockDomain });
+                        guards.AfterPerform(conn.ConnectionGuid, win, pidOf(win), (long)performedAt);
+                        if (touchAfterStep1Window is int tw && touchCallCounterOnB == 1 && win == WindowB)
+                        {
+                            touchAfterStep1Window = null;
+                            DeliverTouchLocked((nint)tw);
+                        }
                     }
+                    Reply(new { dispatched = true, foregroundChanged = fgChanged, windowId = win.ToString(CultureInfo.InvariantCulture) });
                 }
-                Reply(new { dispatched = true, foregroundChanged = fgChanged, windowId = win.ToString(CultureInfo.InvariantCulture) });
+                finally { guards.ExitPerform(conn.ConnectionGuid, win); }
             }
+            catch (NativeFailure nf) { Fail(nf.Code, nf.Message); }
             catch (Exception ex)
             {
-                Fail("PROBE_INTERNAL", ex.GetType().Name + ": " + ex.Message + " @ " + (ex.StackTrace ?? "").Replace("\r", " ").Replace("\n", " | "));
+                Fail("PROBE_INTERNAL", ex.GetType().Name + ": " + ex.Message);
             }
-            finally { connActive.TryRemove(new KeyValuePair<string, CancellationTokenSource>(connKey, cts)); }
-        }
-
-        string? paramsHandle(JsonElement el) => el.ValueKind == JsonValueKind.Object && el.TryGetProperty("appHandle", out var h) ? h.GetString() : null;
-        void Send(object obj)
-        {
-            var line = JsonSerializer.Serialize(obj, WireJson.Options);
-            lock (writeGate) { Console.Out.WriteLine(line); Console.Out.Flush(); }
+            finally
+            {
+                cmap.TryRemove(id, out _);
+                if (cmap.IsEmpty) connCts.TryRemove(new KeyValuePair<string, ConcurrentDictionary<string, CancellationTokenSource>>(connKey, cmap));
+            }
         }
 
         var running = new List<Task>();
@@ -403,9 +539,16 @@ internal static class BatchGuardWireProbe
             rootEl = doc.RootElement.Clone();
             var conn = rootEl.GetProperty("conn").GetString()!;
             var payload = rootEl.GetProperty("payload").Clone();
+            if (payload.ValueKind == JsonValueKind.Object && payload.TryGetProperty("type", out _))
+            {
+                // Control frames (cancel/close) run inline so channel close effects precede subsequent requests deterministically.
+                await Handle(conn, payload);
+                continue;
+            }
             var task = Task.Run(() => Handle(conn, payload));
             lock (running) { running.RemoveAll(t => t.IsCompleted); running.Add(task); }
         }
+        foreach (var key in clients.Keys.ToArray()) CloseClient(key);
         Task[] pending; lock (running) pending = running.ToArray();
         await Task.WhenAll(pending);
     }
