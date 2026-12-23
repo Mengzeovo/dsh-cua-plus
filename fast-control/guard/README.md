@@ -1,82 +1,66 @@
 # 05 批内接管保护（fast-control/guard）
 
-本目录实现「受权批内最短路径」与四层让权保护。默认关闭，必须同时满足宿主配置 `fastGuardEnabled: true` 与单次任务显式 `optIn: { enabled: true, source: 'explicit-task-optin' }` 才会运行；任何守卫授权/状态不可用都拒绝执行，绝不无守卫降级。
+本目录实现「受权批内最短两步路径」的离线组件验证与四层让权保护。**生产提供方硬禁用**：05 末项要求安全未证明时保持禁用，故 `apply` 不读取 `fastGuardEnabled` 决定是否放行，而固定挂载 `enabled: false, nativeBridge: null`（`productionFastGuardInstallOptions()`）；禁用安装不注册任何 `tools.guard`、`tools/pre-execute`、`tools/result` 钩子或监听，不安装原生守卫桥，不创建连接，对普通用户原 CUA 管线零副作用，`cuaFastGuard.runTwoStep` 一律明确拒绝（`FAST_GUARD_DISABLED`）。只有隔离无桌面组件测试可显式 `installFastControlGuard(ctx, { enabled: true, nativeBridge })` 构造入口，且仍需单次任务 `optIn: { enabled: true, source: 'explicit-task-optin' }`。
 
 ## 公开入口与接缝
 
-- 插件配置：`upstream/computer-use/cua-windows/src/index.ts` 的 `Config.fastGuardEnabled`（默认 `false`；`apply` 内挂载 `ctx.cuaBatchGuard` 桥与 `ctx.cuaFastGuard` 服务）。
-- 任务服务：`ctx.cuaFastGuard.runTwoStep({ taskId, optIn, appHandle, windowId, steps: [step1, step2], waitBeforeSecond?, deadlineMs?, busyRetry?, agent, signal? })`。
+- 插件配置：`upstream/computer-use/cua-windows/src/index.ts` 的 `Config.fastGuardEnabled`（Schema 默认 `false` 保留兼容；即使设为 `true`，`apply` 仍只挂禁用服务且返回拒绝）。生产不挂载 `installBatchGuardBridge`，普通 CUA 不经过守卫桥。
+- 隔离组件测试入口：`installFastControlGuard(ctx, { enabled: true, nativeBridge, provenanceKind: 'offline-real-component' }).runTwoStep({ taskId, optIn, appHandle, windowId, steps: [step1, step2], waitBeforeSecond?, deadlineMs?, busyRetry?, agent, signal? })`。
   - 以**原 Agent**（校验 `agent.ctx` 与 `ctx.agents.list()` 身份）调用宿主 `tools.execute` 执行外层 `run_code`；程序内串行调用公开 `tools.cua` 子调用，走完整宿主 `access.run`/`inputGap`/原生管线。
-- 原生守卫桥：`ctx.cuaBatchGuard`（`upstream/computer-use/cua-windows/src/batch-guard-bridge.ts`）。懒创建独立控制连接（`recentActivityWindowMs: 'off'`，串行请求队列，绝不调用 `takeWindowActivity`）。
-- 原生线协议方法（`native/entry/DesktopExecutor.BatchGuard.cs`）：
-  - `armBatchGuard { appHandle, windowId, durationMs }`（严格 1000–120000ms，拒绝自报 `authorized` 等多余字段；原生反查当前存活连接中唯一 `getApp` 且已观察该 `windowId` 的连接作为 `OwnerConnection`，找不到 `GUARD_TARGET_UNAUTHORIZED`，多于一个 `GUARD_TARGET_AMBIGUOUS`；前台基线由原生自测而非入参自报）。
-  - `getBatchGuardStatus` / `disarmBatchGuard` / `cancelBatchGuard { guardId }`。
-  - 原生控制查询均为非破坏读/租约控制，不消费模型步前活动队列。
+- 原生守卫桥（仅隔离测试显式构造）：`upstream/computer-use/cua-windows/src/batch-guard-bridge.ts` 的 `installBatchGuardBridge`。懒创建独立控制连接（`recentActivityWindowMs: 'off'`，串行队列，绝不调用 `takeWindowActivity`）。
+- 原生线协议方法（`native/entry/DesktopExecutor.BatchGuard.cs`）：`armBatchGuard { appHandle, windowId, durationMs }`（1000–120000ms，拒绝多余字段；反查唯一已授权且已观察该窗口的连接，否则 `GUARD_TARGET_UNAUTHORIZED`/`GUARD_TARGET_AMBIGUOUS`）、`getBatchGuardStatus`/`disarmBatchGuard`/`cancelBatchGuard { guardId }`。
+- 原生普通路径零额外副作用：`desktop.GuardInputSink` 仅在存在活动租约时非空（`SyncGuardInputSink`），无租约时 `WindowInputMonitor` 保持原 `activity.HasInterests` 早退；`guardsField` 未创建时 `Perform` 直接走原 `operation.Perform()`，不创建 `BatchGuard`、不查 Win32 前台/PID。
 
 ## 四层保护位置
 
-1. **输入来源与归属锁存（原生 `BatchGuard.cs` + `WindowInputMonitor`/`DesktopActivity` 转发）**：
-   - 保护范围 = 窗口 `B` 本身或 `GA_ROOTOWNER` 属主链根窗口等于 `B`（归属对话框），且进程 PID 匹配；同 PID 无关弹窗与 A 窗口不在范围内。
-   - Raw Input 外部触碰在保护范围内立即锁存 `user-takeover`（`actorKind: 'external-input'`），不靠时间窗猜 actor；`schedule-only` 不进入原生外部输入通道。
-   - 其他连接的业务 `Perform` 成功后由 `AfterPerform` 锁存 `peer-agent`/`other-agent`/`agent`；本任务连接记 `self-dispatch`；本连接断开锁存 `connection-closed`。
-2. **宿主工具守卫（`service.mjs`）**：窄过滤 `ctx.tools.guard`、`ctx.on('tools/pre-execute')`（每次业务动作前查 `bridge.status`）、`ctx.on('tools/result')` 记录宿主真实 `error.info.code`/`dispatched`。
-   - 仅对当前任务 `outerCallId`（子调用 `rootCallId`）且 `exec.agent === t.agent`、`exec.name === 'cua'` 生效，不影响其他根调用或其他 Agent。
-   - 白名单仅 `setValue`、`invoke`、`typeText`、`pressKey`；拒绝前台提升、`paste`、`scroll`、`click`、`sendKeyEvent` 与 `useSystemInput: true`；`sendKeyEvent`/`toggleMouse` 的 `direction: 'up'` 释放与只读方法永不拦截。
-3. **原生 Perform 紧前最后防线（`DesktopExecutor.cs` -> `GuardPerformAsync` -> `BatchGuard.BeforePerform`）**：
-   - 位置在持有 desktop `queue`、完成 `inputGap` 与 `OperationPrepare` **之后**、`await operation.Perform()` **紧前**（真正覆盖 `intent < touch < dispatch` 窗口）。
-   - 核对锁存状态、`monitor-expired`、会话锁屏/未知、窗口实例令牌 `ReferenceEquals`（窗口重建检测）、前台根窗口与 arm 基线一致；命中抛 `BATCH_GUARD_STOPPED`，在副作用发生前拒绝。
-   - 首次停因锁存优先保留；正常结束/异常/取消后服务在管线静止后 `disarm` 租约，绝不遗留租约。
-4. **独立证据核验（`receipt-check.mjs`）**：
-   - 只认可信介入账本（`delivered === true`、有限 `eventAt`、原生 `actorKind` 为 `external-input`/`agent`、窗口在 `protectedWindowIds` 内）与独立投递账本 `deliveries`（排除 `isPeer`）。
-   - 校验：无送达触碰不得判 `user-takeover`；非目标触碰不得标 B 接管；首触时刻起业务副作用数必须为 0；独立副作用数必须等于报告 `businessDispatchedCount`；清理释放不得混入业务副作用；schedule-only 不算介入。
-   - `guardHookCoverageOk` 检查宿主 `tools/result` 钩子覆盖，未覆盖程序内调用时降级，绝不报 `verified-completed`。
+1. **输入来源与归属锁存（原生 `BatchGuard.cs`）**：保护范围 = B 或 `GA_ROOTOWNER` 根属主等于 B 且 PID 匹配；外部 Raw Input 触碰锁存 `user-takeover`；其他连接业务 `Perform` 成功后 `AfterPerform` 锁存 `peer-agent`/`other-agent`；本连接断开锁存 `connection-closed`。
+2. **宿主工具守卫（`service.mjs`，仅显式 enabled 时注册）**：窄过滤 `tools.guard`、`tools/pre-execute`（业务前查 `bridge.status`）、`tools/result` 账本；仅作用于本任务 `outerCallId`、`exec.agent === t.agent` 且 `exec.name === 'cua'` 的调用。白名单仅 `setValue`、`invoke`、`typeText`、`pressKey`；释放方向 `up` 与只读方法不拦截；拒绝系统输入升级与非白名单方法。
+3. **原生 Perform 紧前最后防线（`GuardPerformAsync` -> `BatchGuard.BeforePerform`）**：在 `inputGap` 与 `OperationPrepare` 之后、`operation.Perform()` 紧前核对锁存、`monitor-expired`、锁屏/未知、窗口实例 `ReferenceEquals`、前台根窗口等于基线；命中抛 `BATCH_GUARD_STOPPED`。租约用后即 `disarm`。
+4. **独立证据核验（`receipt-check.mjs`）**：核对真实送达介入账本与独立投递账本；线探针事件时间戳经 `NextStamp()` 保证严格单调，避免同毫秒时间戳把步骤 1 自身投递误判为触碰后副作用。
 
-## 任务参数与终态
+## 结果证据、前台与 BUSY 重试硬约束（本轮安全收口）
 
-- `steps` 恰好 2 步；`setValue`/`invoke` 必须提供 `elementId`（每次派发前重新 `getState` 取新 `snapshotId` 并核对 `[elementId]` 在新 tree 中，不使用调用方旧 `snapshotId`）；`typeText`/`pressKey` 严格 schema 不带 `snapshotId`（宿主 `dsh-cua` 仅快照类 schema 接受 `snapshotId`）。
-- 可选 `waitBeforeSecond: { containsText, timeoutMs: 50–10000, intervalMs: 20–1000 }` 条件等待；超时/中断在第 2 步业务派发前停止并标 `condition-timeout`。
-- 同窗口不同标签（`otherWindowId === windowId` 或 `topologyKind === 'browser-two-tabs'`）启动前以 `SAME_WINDOW_TAB_REFUSED` 拒绝。
-- `busyRetry: { maxRetries: 0–4, delayMs: 20–2000 }` 仅对 `USER_ACTIVE`/`INPUT_GAP_TIMEOUT`/`DESKTOP_QUEUE_TIMEOUT` 且明确 `dispatched: false` 的结果有界重试；已重试成功的早期 busy 不残留为终态 `input-busy`（以程序终态 `stopReason` 为准）。
-- `outcome` 六类：`verified-completed`、`not-executed`、`yielded`、`needs-confirmation`、`cancelled`、`dispatched-unknown`（超时/在途取消等结果未知单列，不自动重放）。
+- **禁止无条件校验**：`validateTaskInput` 要求每步提供非空 `verifyContains`（1–200 字），缺失/空串/空白以 `VERIFICATION_REQUIRED` 拒绝。
+- **禁止旧字符串冒充本轮结果**：派发前 `freshState()` 的树若已包含 `verifyContains`，以 `VERIFICATION_PREEXISTING` 在业务派发前停止（`dispatched: false`、业务零派发、不进入第 2 步，`businessDispatchedCount=0` 时终态 `not-executed`）。成功后复查必须满足「前置树不含且后置树含」。
+- **前台必须可证未变**：业务回执 `foregroundChanged` 必须严格为布尔 `false` 才能算 `lastVerifiedStepCandidate`；`true` 以 `foreground-changed`、缺失或 `null` 以 `foreground-unknown` 停止后续步骤，不拿 `null` 或缺字段当未变化。
+- **BUSY 不得仅凭文本包含重试**：PtcToolRegistry 对失败子调用只透传 `Error(message)`（丢结构化 `code`），故程序内只认消息**前缀**机器码（如 `USER_ACTIVE:`），且 `USER_ACTIVE`/`INPUT_GAP_TIMEOUT`/`DESKTOP_QUEUE_TIMEOUT` 必须带原生明确未执行字样 `was not performed`（或 `ABORTED_BEFORE_DISPATCH` / 本守卫 `BATCH_GUARD_STOPPED` 事前拒绝）才标 `dispatched: false` 并允许有界 `busyRetry`。其余一切业务失败（含仅正文提到 `USER_ACTIVE`、前缀 `USER_ACTIVE` 但无未发证明、超时/IO/连接错误、未知错误）一律记 `dispatched: null` 结果未知、**禁止补发**，终态 `dispatched-unknown` 且不列入 `notExecutedSteps`。
+- **持有型/复合输入**：`pressKey` 组合修饰键、多字符 `typeText` 等无法证明每个可中断点安全的路径在生产中**不开放**（生产整体硬禁用）；隔离测试仅作组件离线验证，不外推实机安全。
+- `steps` 恰好 2 步；`setValue`/`invoke` 每次派发前重读 `snapshotId` 并核对 `[elementId]` 在新树中；同窗口标签（`otherWindowId === windowId` 或 `topologyKind: 'browser-two-tabs'`）以 `SAME_WINDOW_TAB_REFUSED` 拒绝。
+- `outcome` 六类：`verified-completed`、`not-executed`、`yielded`、`needs-confirmation`、`cancelled`、`dispatched-unknown`。
 
-## 离线复验命令
+## 最短离线复跑指令（PowerShell，t05 工作树根目录）
 
-在 `t05` 工作树根目录用 PowerShell 执行（全部离线，不碰真实桌面/VM/模型）：
+全部离线：不启动 VM、不碰真实桌面/Raw Input 钩子、不发真实模型请求。缺 `DSH_NODE_EXECUTABLE` 或 `DSH_INSTALL_DIR` 时真实宿主集成测试自动 skip（不会从默认环境拉起 DSH 或真实设备）。不要在本任务中运行 `bench/cases/*.test.mjs`（v0.2.2 既有实机桌面用例，可能拉起 Edge）。
 
 ```powershell
-$env:DOTNET_ROOT = Join-Path $env:LOCALAPPDATA 'Microsoft/dotnet'
+$env:DOTNET_ROOT = Join-Path $env:LOCALAPPDATA 'Microsoft/dotnet'   # 若已在 PATH 且未装此处，可改用 PATH dotnet
 $dotnet = Join-Path $env:DOTNET_ROOT 'dotnet.exe'
-# 1) C# helper 与测试程序集离线构建
 & $dotnet build upstream/computer-use/cua-windows/native/entry/CuaWindows.csproj --source C:\offline-nonexistent-feed --ignore-failed-sources -p:NuGetAudit=false -p:EnableWindowsTargeting=true --nologo -v:q
 & $dotnet build upstream/computer-use/cua-windows/native/tests/Protocol.Tests.csproj --source C:\offline-nonexistent-feed --ignore-failed-sources -p:NuGetAudit=false --nologo -v:q
-# 2) 原生便携检查（须直接运行 .exe 并设 DOTNET_ROOT）
-& upstream/computer-use/cua-windows/native/.build/Protocol.Tests/bin/Debug/net10.0-windows10.0.19041/Protocol.Tests.exe
-# 3) 纯 JS 策略/服务单测 + 真实 DSH 宿主组件集成测试
-node --test bench/fast-control/guard/policy.test.mjs bench/fast-control/guard/service.test.mjs
-node --test bench/fast-control/guard/host-integration.test.mjs
-# 4) v0.2.2 冻结组件与 03 测试（只运行不改写）
-node --test bench/fast-control/interference/native-components.test.mjs
-node --test bench/fast-control/interference/*.test.mjs
+& upstream/computer-use/cua-windows/native/.build/Protocol.Tests/bin/Debug/net10.0-windows10.0.19041/Protocol.Tests.exe   # 期望 2655 项
+node bench/fast-control/guard/verify-ts-build.mjs                  # 实际打包 TS 插件入口并 node --check，期望 tsBuildOk=true
+node --test bench/fast-control/guard/*.test.mjs                    # 有 DSH 环境锚点时期望 33 项（15 单测 + 17 场景/18 测试）
+node --test bench/fast-control/interference/*.test.mjs             # 03 离线回归 + 冻结组件核验，期望 63 项
 ```
 
-说明：
-- `host-integration.test.mjs` 用 Node `child_process.spawn`（`stdio` 管道 + `ELECTRON_RUN_AS_NODE=1`）启动 `DSH_NODE_EXECUTABLE`（默认 `E:/DeepseekHarness/DeepSeek Harness.exe`）运行 `host-worker.mjs`（直接在 pwsh 用 `&` 调 Electron GUI 程序会捕获不到 stdout）。worker 内用 esbuild 将本地 TS 桥接/活动监控临时打包到 `os.tmpdir()` 并将 `@deepseek-ai/*`/`zod` 映射到宿主 ASAR 模块 URL，结束后删除临时包。
-- 原生线协议测试桩 `BatchGuardWireProbe.cs`（`--batch-guard-probe`）在 C# 内运行**真实的 `BatchGuard` 类**与 `guards.BeforePerform`/`AfterPerform`/`OnExternalInput`/`OnConnectionClosed`，并维护独立 `deliveries`/`interventions`/`schedules`/`vetoes` 账本与 `probe:clearLedger` 场景隔离方法；Plus 侧连接通过**真实 `NativeClient`**（经 `probe-router.mjs` stdio 多路复用）与**真实 DSH 宿主 Cordis/`ToolsService`/`NodePtcRuntime`/`PtcToolRegistry`/`installCua`/`ApplicationAccess`/`watchWindowActivity`** 通信。
+## 依赖解析与测试机制说明
 
-## 真实红 → 绿记录（离线真实组件）
+- **去本地绝对路径**：`host-worker.mjs` 与测试不硬编码 DSH 安装路径、Electron 路径或主仓路径。DSH 包与 Electron 只取自环境变量 `DSH_INSTALL_DIR`（校验 `@deepseek-ai/dsh` 包名）与 `DSH_NODE_EXECUTABLE`/`DSH_ELECTRON_EXECUTABLE`；`dotnet` 取 `DOTNET_ROOT`/`LOCALAPPDATA` 既有 SDK（无则回退 PATH `dotnet`）；`esbuild` 依次尝试 `T05_ESBUILD_BASE`、本工作树 `package.json` 依赖、由 `git rev-parse --path-format=absolute --git-common-dir` 推导的共享检出 `node_modules`（只读 `createRequire` 解析，严禁联网安装）。临时 esbuild 产物目录用完在 `finally` 删除。
+- 必须用 Node `child_process.spawn` + `ELECTRON_RUN_AS_NODE=1` 启动 Electron（pwsh `&` 直接调 GUI 子系统程序会丢 stdout）。worker 用 esbuild 打包本地 TS 桥到 `os.tmpdir()`，`@deepseek-ai/*`/`zod` 映射到宿主 ASAR 模块。
+- C# 线探针 `BatchGuardWireProbe.cs`（`--batch-guard-probe`）在进程内运行真实 `BatchGuard` 类并维护独立账本（`probe:clearLedger` 同步清空模拟窗口文本，保证每场景基线干净），Plus 侧经真实 `NativeClient`、真实 DSH Cordis/`ToolsService`/`NodePtcRuntime`/`PtcToolRegistry`/`installCua`/`ApplicationAccess`/`watchWindowActivity` 通信；`helperPath` 用不存在的 `Z:/offline-unused-helper.exe`，连接全部走探针通道，绝不启动真实 helper。
 
-1. 原生 `BatchGuardChecks` 先行编写，初次构建因 `BatchGuard.cs` 不存在报 `CS2001`（RED），实现后离线编译 0 警告 0 错误，`Protocol.Tests.exe` 通过 **2655** 项（基线 2579 + 新增 76）。
-2. 真实 DSH 宿主冒烟首次 `armBatchGuard` 返回 `PROBE_INTERNAL`（`BatchGuardSnapshot.BaselineForegroundRoot` 为 `nint`/`IntPtr`，`System.Text.Json` 默认无法序列化）——改为 `long` 后通过（RED → GREEN）。
-3. 真实宿主正常两步首次 `typeText` 报 `invalid arguments: params: Unrecognized key: "snapshotId"`——改为仅对 `setValue`/`invoke` 传 `snapshotId` 后，`verified-completed`、独立投递 2=报告 2（RED → GREEN）。
-4. 真实宿主全矩阵首轮 **14/17（RED）**：S4/S5 因测试辅助把 `delayedReady` 文本拼入输入框导致 `verifyContains` 过严（修正测试预期子串为 `_TWO_05`）；S8 暴露真实服务缺陷——busy 首试失败后重试成功仍被 `service.mjs` 用 `firstFailedAttempt` 判成 `input-busy`——修正为以程序终态 `program.stopReason`/未恢复步骤错误为准并补单测后，**17/17 场景、18/18 node:test 全过（GREEN）**。
+## 真实红 → 绿记录
 
-## 证据边界与放行立场（重要）
+1. 前任初版：原生 `BatchGuardChecks` 先行失败 `CS2001` 后实现转绿（`Protocol.Tests` 由 2579 增至 **2655** 项）；宿主冒烟修复 `IntPtr` 序列化、`snapshotId` schema 与 busy 残留 `input-busy` 后，初版 **17/17 场景**通过。
+2. 本轮收尾红 → 绿：新增 6 项直接安全约束测试先行失败（旧树已有 `verifyContains` 判成功、缺 `foregroundChanged`/`null` 判成功并放行第 2 步、`USER_ACTIVE` 无未发证明重试 5 次、正文提到 `USER_ACTIVE` 重试 4 次、空 `verifyContains` 被接受），实现后纯 Node 单测 **15/15** 转绿。另在真实宿主复跑中抓出探针同毫秒时钟碰撞导致 S5 `BUSINESS_SIDE_EFFECT_AT_OR_AFTER_TOUCH` 误报，改为严格单调事件时间戳后 **17/17 场景、18/18 node:test** 通过。
 
-- **已验证（离线）**：`provenance.kind = 'offline-real-component'` 证明原生状态机与钩子接线、Plus 桥接/服务/程序模板在真实 DSH 0.3.0-rc.4 宿主管线 + 真实 `NativeClient` + C# 探针中按预期工作；冻结文件 `WindowActivity.cs`/`OperationPrepare.cs`/`InputGap.cs` 与 v0.2.2（`e417c97`）字节一致（`native-components.test.mjs` 5/5）。
-- **未验证（真实权控接缝与实机条件）**：
-  1. 原生 Raw Input 真实钩子 → 编译后真实 `dsh-cua-windows.exe` helper → 真实 Win32 窗口/归属对话框的端到端链路（本工作树未在真桌面启动 helper，避免挂真实系统钩子）；
-  2. 真实人类键盘/鼠标介入、真实多 Agent 并发会话、真实权限弹窗/撤销交互（`APP_ACCESS_REVOKED` 在测试中由线探针原生返回，走真实 `dsh-cua` 错误传播链，未在真实 OS 权限库撤销）；
-  3. 真实模型调用 `run_code`/`tools.cua` 的消费行为（`agent/pre-step` 用宿主真实 waterfall 验证提醒生成且未被吞，但无真实模型消费）；
-  4. 未挂载 `cuaPrograms.releaseInputs` 的最小测试宿主中，必要释放清理如实记 `attempted: false`（业务账本零混入已验证）；
-  5. 独占 Win11 VM 验收（`verify-dsh-cua-plus`）与真实模型驱动的完整任务成功率/误让权率未测。
-- **06 放行结论**：本工作树**不宣称 05 验收通过，不放行 06**。在未取得安全实机接缝证据前按末条禁用处理：`fastGuardEnabled` 保持默认 `false`，`svc` 拒绝所有快速批任务。
+## 证据边界、剩余阻塞与审查遗留（不放行 06）
+
+- **已验证（离线 `offline-real-component`）**：`Protocol.Tests.exe` **2655** 项通过；guard 单测 15 项、真实 DSH 0.3.0-rc.4 宿主 + 真实 `NativeClient` + C# 探针 **17/17 场景（18/18 测试）**通过；03 离线回归（含冻结文件与 `e417c97` 字节一致性 `native-components` 检查）**63/63** 通过；TS 插件入口经既有 esbuild 实际打包 0 警告且语法校验通过。
+- **未验证 / 剩余阻塞（须另行许可，本轮未做）**：真实 Raw Input 钩子 → 编译发布后的真实 `dsh-cua-windows.exe` → 真实 Win32 窗口/归属对话框端到端链路未启动验证；真实人类硬件介入、真实多 Agent 并发会话、真实 OS 权限撤销、真实模型驱动 `run_code` 消费均未测；最小测试宿主未挂 `cuaPrograms.releaseInputs` 时必要释放仅记 `attempted: false`；未在独占 Win11 VM 做 `verify-dsh-cua-plus` 验收。
+- **留给后续审查的问题（按负责人要求不在本轮扩大范围）**：
+  1. `tools/result` 钩子覆盖目前只核对业务调用被观测数量与报告一致（`guardHookCoverageOk`），未逐条绑定子调用 `callId` 顺序与 `steps[].attempts` 的一一映射；
+  2. `condition-timeout`/`input-busy` 在已执行第 1 步后固定归为 `needs-confirmation`，是否细分用户可见恢复指引留后续规格审查；
+  3. 原生 `armBatchGuard` 线协议仍对持有该 helper 连接的客户端可达（生产 Plus 已不安装桥、不暴露路径），是否在原生配置层再加独立编译/配置开关留后续审查；
+  4. `pressKey` 非空 `modifiers` 尚未在 `sanitizeStepParams` 单独拒绝（生产整体禁用已兜底，隔离入口仍须注意）。
+- **06 放行结论**：**不宣称 05 验收通过，不放行 06**。生产 `apply` 硬禁用，不勾任何 05 工单验收项。

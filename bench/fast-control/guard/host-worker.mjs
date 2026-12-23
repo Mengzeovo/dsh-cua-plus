@@ -6,35 +6,51 @@ import os from 'node:os'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { execFileSync } from 'node:child_process'
 import { createProbeRouter } from './probe-router.mjs'
 
 const outFile = process.env.T05_OUT_FILE
 const worktree = process.env.T05_WORKTREE || process.cwd()
 const finish = (obj, code) => { fs.writeFileSync(outFile, JSON.stringify(obj), 'utf8'); process.exit(code) }
 
-let router
+let router, bundleDir
 try {
   if (process.type !== undefined) throw new Error('host-worker 必须在 ELECTRON_RUN_AS_NODE 纯 Node 模式运行')
-  const dshInstall = process.env.DSH_INSTALL_DIR || 'E:/DeepseekHarness/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh'
+  const dshInstall = process.env.DSH_INSTALL_DIR
+  if (!dshInstall) throw new Error('缺少 DSH_INSTALL_DIR 环境锚点，拒绝猜测本地安装路径')
+  const dshManifest = JSON.parse(fs.readFileSync(path.join(dshInstall, 'package.json'), 'utf8'))
+  if (dshManifest.name !== '@deepseek-ai/dsh') throw new Error('DSH_INSTALL_DIR 须指向 @deepseek-ai/dsh 包目录，当前: ' + dshManifest.name)
   const requireFromDsh = createRequire(path.join(dshInstall, 'package.json'))
   const importDsh = async spec => import(pathToFileURL(requireFromDsh.resolve(spec)).href)
-  const dotnetRoot = path.join(process.env.LOCALAPPDATA, 'Microsoft/dotnet')
-  const dotnet = path.join(dotnetRoot, 'dotnet.exe')
+  const dotnetRoot = process.env.DOTNET_ROOT || path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'dotnet')
+  const dotnetLocal = path.join(dotnetRoot, 'dotnet.exe')
+  const dotnet = fs.existsSync(dotnetLocal) ? dotnetLocal : 'dotnet'
   const dll = path.join(worktree, 'upstream/computer-use/cua-windows/native/.build/Protocol.Tests/bin/Debug/net10.0-windows10.0.19041/Protocol.Tests.dll')
   if (!fs.existsSync(dll)) throw new Error('缺少已编译 Protocol.Tests.dll: ' + dll)
 
   let esbuild
-  for (const base of [path.join(worktree, 'package.json'), 'D:/0-CodeVault/dsh-cua-plus/package.json']) {
+  // 只读复用既有 esbuild：优先环境锚点与工作树自身依赖，其次从 git common dir 推导共享检出 node_modules，绝不联网安装。
+  const esbuildBases = []
+  if (process.env.T05_ESBUILD_BASE) esbuildBases.push(process.env.T05_ESBUILD_BASE)
+  esbuildBases.push(path.join(worktree, 'package.json'))
+  try {
+    const gitCommon = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: worktree, encoding: 'utf8', windowsHide: true }).trim()
+    const gitDir = path.resolve(gitCommon)
+    const sharedRoot = path.basename(gitDir) === '.git' ? path.dirname(gitDir) : path.resolve(gitDir, '..')
+    esbuildBases.push(path.join(sharedRoot, 'package.json'))
+  } catch {}
+  for (const base of esbuildBases) {
     try { esbuild = createRequire(base)('esbuild'); break } catch {}
   }
-  if (!esbuild) throw new Error('找不到 esbuild 用于临时打包本地 TS 桥接')
-  const bundlePath = path.join(os.tmpdir(), 't05-plus-guard-bundle-' + process.pid + '.mjs')
+  if (!esbuild) throw new Error('找不到既有 esbuild（可设 T05_ESBUILD_BASE 指向含 esbuild 的 package.json 路径），拒绝联网安装')
+  bundleDir = fs.mkdtempSync(path.join(os.tmpdir(), 't05-guard-bundle-'))
+  const bundlePath = path.join(bundleDir, 'bundle.mjs')
   await esbuild.build({
     stdin: {
       contents: [
         'export { installBatchGuardBridge } from "./upstream/computer-use/cua-windows/src/batch-guard-bridge.ts";',
         'export { watchWindowActivity } from "./upstream/computer-use/cua-windows/src/recent-activity.ts";',
-        'export { Config } from "./upstream/computer-use/cua-windows/src/index.ts";',
+        'export { Config, productionFastGuardInstallOptions } from "./upstream/computer-use/cua-windows/src/index.ts";',
       ].join('\n'),
       resolveDir: worktree, loader: 'ts',
     },
@@ -63,7 +79,7 @@ try {
   const { installFastControlGuard } = await import(pathToFileURL(path.join(worktree, 'fast-control/guard/index.mjs')).href)
   const { checkIndependentReceipts } = await import(pathToFileURL(path.join(worktree, 'fast-control/guard/receipt-check.mjs')).href)
 
-  router = createProbeRouter({ dllPath: dll, dotnetExe: dotnet, env: { DOTNET_ROOT: dotnetRoot } })
+  router = createProbeRouter({ dllPath: dll, dotnetExe: dotnet, env: fs.existsSync(dotnetLocal) ? { DOTNET_ROOT: dotnetRoot } : {} })
   let chanSeq = 0
   const winRuntime = { connect: bounds => router.openChannel('native-' + (++chanSeq)) }
 
@@ -184,12 +200,20 @@ try {
   await runScenario('S0-default-off', '默认关闭与 Plus 默认配置 fastGuardEnabled=false 零副作用拒绝', async () => {
     const cfgDefault = plusBundle.Config({})
     check(cfgDefault.fastGuardEnabled === false, 'PLUS_DEFAULT_FAST_GUARD_NOT_FALSE', cfgDefault.fastGuardEnabled)
+    const prodOpts = plusBundle.productionFastGuardInstallOptions()
+    check(prodOpts.enabled === false && prodOpts.nativeBridge == null, 'PRODUCTION_OPTIONS_NOT_HARD_DISABLED', prodOpts)
+    // 模拟普通配置误设 fastGuardEnabled:true 时生产入口传入的选项仍硬禁用，且拒绝路径零桥调用、零业务投递。
+    const cfgTrueIgnored = plusBundle.Config({ fastGuardEnabled: true })
+    check(cfgTrueIgnored.fastGuardEnabled === true && prodOpts.enabled === false, 'PROD_HARD_GATE_NOT_INDEPENDENT_OF_CONFIG', cfgTrueIgnored)
+    const svcProd = installFastControlGuard(root, { ...prodOpts, provideService: false })
+    const prodRefusal = await svcProd.runTwoStep(makeTask())
+    check(prodRefusal.stopReason === 'FAST_GUARD_DISABLED' && prodRefusal.outcome === 'not-executed', 'PROD_SERVICE_NOT_REFUSED', prodRefusal)
     const off = await svcOff.runTwoStep(makeTask())
     const s = await snap()
     check(off.outcome === 'not-executed' && off.stopReason === 'FAST_GUARD_DISABLED', 'DEFAULT_OFF_NOT_REFUSED', { outcome: off.outcome, stop: off.stopReason })
-    check(off.businessDispatchedCount === 0 && s.deliveries.length === 0 && s.businessArrivals.length === 0, 'DEFAULT_OFF_SIDE_EFFECT', s.deliveries)
+    check(off.businessDispatchedCount === 0 && prodRefusal.businessDispatchedCount === 0 && s.deliveries.length === 0 && s.businessArrivals.length === 0, 'DEFAULT_OFF_SIDE_EFFECT', s.deliveries)
     check(plusBundle && typeof bridge.status === 'function' && s.takeCalls === 0, 'DEFAULT_OFF_PROBE_ACTIVITY_DRAINED', s.takeCalls)
-    return { fastGuardEnabledDefault: cfgDefault.fastGuardEnabled, offOutcome: off.outcome, offStopReason: off.stopReason, deliveries: s.deliveries.length, serviceProvidedOnEnabled: typeof root.cuaFastGuard?.runTwoStep === 'function' }
+    return { fastGuardEnabledDefault: cfgDefault.fastGuardEnabled, productionEnabledWithConfigTrue: prodOpts.enabled, prodRefusal: prodRefusal.stopReason, offOutcome: off.outcome, offStopReason: off.stopReason, deliveries: s.deliveries.length, serviceProvidedOnEnabled: typeof root.cuaFastGuard?.runTwoStep === 'function' }
   })
 
   await runScenario('S1-normal-two-step', 'T1 正常批内两步 setValue+typeText 全部核验完成且证据一致', async () => {
@@ -455,10 +479,12 @@ try {
   await probeControl.dispose().catch(() => {})
   await root.fiber.dispose().catch(() => {})
   await router.dispose()
-  fs.rmSync(bundlePath, { force: true })
+  fs.rmSync(bundleDir, { recursive: true, force: true })
+  bundleDir = undefined
   const passCount = results.filter(r => r.pass).length
   finish({ ok: passCount === results.length, passCount, totalCount: results.length, provenance: { kind: 'offline-real-component', realDesktopTested: false, realModelTested: false, realHumanInterventionTested: false }, results }, passCount === results.length ? 0 : 1)
 } catch (err) {
   try { if (router) await router.dispose() } catch {}
+  try { if (bundleDir) fs.rmSync(bundleDir, { recursive: true, force: true }) } catch {}
   finish({ ok: false, fatal: String(err && err.stack || err) }, 1)
 }

@@ -42,7 +42,18 @@ internal static class BatchGuardWireProbe
         var windowTokenB = new object();
         var texts = new Dictionary<nint, string> { [WindowB] = "", [WindowDialogB] = "dialog", [WindowUnrelated] = "other", [WindowA] = "userA" };
         bool omitElement = false;
-        long snapSeq = 0, deliverySeq = 0;
+        long snapSeq = 0, deliverySeq = 0, lastStamp = 0;
+        // Strictly monotonic event stamps: Unix ms clock has coarse ticks where a prior delivery and a later
+        // touch share the same ms, making "at or after touch" unprovable without strict ordering.
+        long NextStamp()
+        {
+            lock (world)
+            {
+                var t = NowMs();
+                lastStamp = t > lastStamp ? t : lastStamp + 1;
+                return lastStamp;
+            }
+        }
 
         int touchBeforeCallNumber = 0, touchWindow = (int)WindowB, touchDelayMs = 20;
         int? touchAfterStep1Window = null, actionDelayMs = null;
@@ -165,7 +176,7 @@ internal static class BatchGuardWireProbe
                 if (method == "probe:externalTouch")
                 {
                     var hwnd = p.TryGetProperty("window", out var w) && w.ValueKind == JsonValueKind.Number ? (nint)w.GetInt64() : WindowB;
-                    var t = NowMs(); DeliverTouch(hwnd, t);
+                    var t = NextStamp(); DeliverTouch(hwnd, t);
                     Reply(new { delivered = true, eventAt = t });
                     return;
                 }
@@ -316,7 +327,7 @@ internal static class BatchGuardWireProbe
                 {
                     // Step 2 intent and native arrival happen BEFORE this real touch delivery; BeforePerform runs after it.
                     await Task.Delay(touchDelayMs, CancellationToken.None);
-                    DeliverTouch((nint)touchWindow, NowMs());
+                    DeliverTouch((nint)touchWindow, NextStamp());
                 }
 
                 if (busyCallsRemaining > 0)
@@ -346,7 +357,7 @@ internal static class BatchGuardWireProbe
                     }
                 }
 
-                var performedAt = NowMs();
+                var performedAt = NextStamp();
                 bool fgChanged = false;
                 lock (world)
                 {
@@ -361,8 +372,9 @@ internal static class BatchGuardWireProbe
                     {
                         touchAfterStep1Window = null; // only once
                         // Deliver inside lock directly on guards and independent ledger.
-                        guards.OnExternalInput((nint)tw, processIdOf((nint)tw), performedAt + 1);
-                        interventions.Add(new { kind = "external-touch-delivered", eventAt = performedAt + 1, windowHwnd = tw, actorKind = "external-input", delivered = true });
+                        var touchAt = NextStamp();
+                        guards.OnExternalInput((nint)tw, processIdOf((nint)tw), touchAt);
+                        interventions.Add(new { kind = "external-touch-delivered", eventAt = touchAt, windowHwnd = tw, actorKind = "external-input", delivered = true });
                     }
                 }
                 Reply(new { dispatched = true, foregroundChanged = fgChanged, windowId = win.ToString(CultureInfo.InvariantCulture) });

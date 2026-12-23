@@ -55,9 +55,15 @@ internal sealed partial class DesktopExecutor
         if (matches.Count != 1)
             throw new NativeFailure("GUARD_TARGET_AMBIGUOUS", "Selected appHandle and windowId match more than one live connection");
         matches[0].Window.RequireControl();
-        return Guards.Arm(new BatchGuardSpec(matches[0].State.Connection, arm.AppHandle, matches[0].Window.Id,
+        var snapshot = Guards.Arm(new BatchGuardSpec(matches[0].State.Connection, arm.AppHandle, matches[0].Window.Id,
             matches[0].Window.ProcessId, matches[0].Window, arm.DurationMs, 0));
+        SyncGuardInputSink();
+        return snapshot;
     }
+
+    // Only attach the raw-input guard sink while a live lease exists; ordinary users keep guardSink == null.
+    private void SyncGuardInputSink() =>
+        desktop.GuardInputSink = guardsField is { HasActiveLeases: true } active ? active.OnExternalInput : null;
 
     private object GetBatchGuardStatusParam(JsonElement parameters)
     {
@@ -68,13 +74,16 @@ internal sealed partial class DesktopExecutor
     private object DisarmBatchGuardParam(JsonElement parameters)
     {
         var (id, _) = ParseGuardControl(parameters, cancel: false);
-        return (object?)Guards.Disarm(id.ToString("D")) ?? new { guardId = id.ToString("D"), removed = false };
+        var result = (object?)Guards.Disarm(id.ToString("D")) ?? new { guardId = id.ToString("D"), removed = false };
+        SyncGuardInputSink();
+        return result;
     }
 
     private object CancelBatchGuardParam(JsonElement parameters)
     {
         var (id, p) = ParseGuardControl(parameters, cancel: true);
         Guards.Cancel(id, p.GetProperty("reason").GetString()!, p.GetProperty("category").GetString()!, "task-control");
+        SyncGuardInputSink();
         return Guards.Status(id.ToString("D"))!;
     }
 
@@ -102,13 +111,18 @@ internal sealed partial class DesktopExecutor
 
     private async Task<object> GuardPerformAsync(ClientState state, NativeRequest request, ResolvedOperation operation)
     {
+        if (guardsField is not { } guard) return await operation.Perform();
         var direction = OptionalString(request.Params, "direction");
         var business = BatchGuard.IsBusinessMethod(request.Method, direction);
-        Guards.BeforePerform(state.Connection, request.Method, WindowId(request.Params), business, InputClock());
+        try { guard.BeforePerform(state.Connection, request.Method, WindowId(request.Params), business, InputClock()); }
+        finally { SyncGuardInputSink(); }
         var result = await operation.Perform();
         if (business && WindowId(request.Params) is { } hwnd && WasDispatched(result)
             && Win32.GetWindowThreadProcessId(hwnd, out var pid) != 0)
-            Guards.AfterPerform(state.Connection, hwnd, pid, InputClock());
+        {
+            guard.AfterPerform(state.Connection, hwnd, pid, InputClock());
+            SyncGuardInputSink();
+        }
         return result;
     }
 

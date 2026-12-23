@@ -82,7 +82,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     internal void Connect(ClientState state, NativeConfig config)
     {
         clients[state.Connection] = state;
-        desktop.GuardInputSink = Guards.OnExternalInput;
+        SyncGuardInputSink();
         activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
     }
 
@@ -156,7 +156,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var current = site.Window.Geometry(site.App, context);
                 OperationPrepare.RequireUnchanged(prepared.Pixels, prepared.Dpi, current.Pixels, current.Dpi);
             },
-            operation => GuardPerformAsync(state, request, operation));
+            operation => guardsField is null ? operation.Perform() : GuardPerformAsync(state, request, operation));
     }
 
     // Each case makes every check that can refuse the operation before it acts, and returns the step that acts. A read
@@ -490,6 +490,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     {
         clients.TryRemove(state.Connection, out _);
         guardsField?.OnConnectionClosed(state.Connection);
+        SyncGuardInputSink();
         activity.Disconnect(state.Connection);
         await inputs.ReleaseOnDisconnect(state.Connection, queue, graceMs, sta.Invoke);
         try
