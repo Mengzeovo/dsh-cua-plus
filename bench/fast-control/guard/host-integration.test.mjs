@@ -1,6 +1,6 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,10 +15,24 @@ test('05 批内接管保护：真实 DSH PTC/CUA 宿主 + 真实 NativeClient + 
   const dshInstall = process.env.DSH_INSTALL_DIR
   if (!electron || !dshInstall) return t.skip('缺少 DSH_NODE_EXECUTABLE 或 DSH_INSTALL_DIR 环境锚点：拒绝默认启动 DSH/Electron 或任何真实设备')
   if (!fs.existsSync(electron)) return t.skip('DSH_NODE_EXECUTABLE 不存在：' + electron)
+  // 干净检出前置：先离线构建测试探针 Protocol.Tests.csproj（不引入日常配置，不联网，失败给出清晰构建输出）。
+  const localDotnetRoot = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'dotnet')
+  const dotnetRoot = process.env.DOTNET_ROOT || (fs.existsSync(path.join(localDotnetRoot, 'dotnet.exe')) ? localDotnetRoot : '')
+  const dotnet = dotnetRoot ? path.join(dotnetRoot, 'dotnet.exe') : 'dotnet'
+  const testCsproj = path.join(worktree, 'upstream/computer-use/cua-windows/native/tests/Protocol.Tests.csproj')
+  const build = spawnSync(dotnet, [
+    'build', testCsproj, '--source', 'C:\\offline-nonexistent-feed', '--ignore-failed-sources',
+    '-p:NuGetAudit=false', '--nologo', '-v:q',
+  ], {
+    cwd: worktree, encoding: 'utf8', timeout: 120_000, windowsHide: true,
+    env: { ...process.env, ...(dotnetRoot ? { DOTNET_ROOT: dotnetRoot } : {}), DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' },
+  })
+  assert.equal(build.status, 0, '离线自动构建测试探针 Protocol.Tests.csproj 失败（可用 README 构建命令先构建）:\n' + (build.stdout || '').slice(-2000) + '\n' + (build.stderr || '').slice(-2000))
+
   const outFile = path.join(os.tmpdir(), 't05-host-integration-' + process.pid + '-' + Date.now() + '.json')
   const child = spawn(electron, ['--expose-internals', path.join(worktree, 'bench/fast-control/guard/host-worker.mjs')], {
     cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
-    env: { ...process.env, ELECTRON_RUN_AS_NODE: '1', DSH_INSTALL_DIR: dshInstall, T05_WORKTREE: worktree, T05_OUT_FILE: outFile },
+    env: { ...process.env, ...(dotnetRoot ? { DOTNET_ROOT: dotnetRoot } : {}), ELECTRON_RUN_AS_NODE: '1', DSH_INSTALL_DIR: dshInstall, T05_WORKTREE: worktree, T05_OUT_FILE: outFile },
   })
   let stdoutTail = '', stderrTail = ''
   child.stdout.on('data', d => { stdoutTail = (stdoutTail + String(d)).slice(-2000) })

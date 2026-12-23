@@ -13,7 +13,18 @@ export function createProbeRouter({ dllPath, dotnetExe, env = {} }) {
   const channels = new Map()
   let buf = ''
   let closed = false
-  const exitPromise = new Promise(resolve => child.once('exit', (code, signal) => { closed = true; resolve({ code, signal }) }))
+  let exitResolve
+  const exitPromise = new Promise(resolve => { exitResolve = resolve })
+  const onExit = (code, signal) => {
+    if (closed) return
+    closed = true
+    for (const entry of channels.values()) {
+      if (!entry.closed) { entry.closed = true; try { entry.stdout.push(null) } catch {} entry.closeResolve() }
+    }
+    exitResolve({ code, signal })
+  }
+  child.once('exit', onExit)
+  child.once('error', err => { stderr += ' router child error: ' + String(err?.message ?? err); onExit(null, null) })
 
   function deliver(connKey, payload) {
     const entry = channels.get(connKey)
@@ -34,11 +45,34 @@ export function createProbeRouter({ dllPath, dotnetExe, env = {} }) {
   })
 
   function openChannel(connKey) {
-    if (channels.has(connKey)) throw new Error('duplicate logical connection key: ' + connKey)
+    if (closed) throw new Error('probe router child already exited')
+    const existing = channels.get(connKey)
+    if (existing && !existing.closed) throw new Error('duplicate logical connection key: ' + connKey)
+    if (existing && existing.closed) channels.delete(connKey)
     const stdout = new PassThrough()
     let pending = ''
+    const entry = {
+      stdin: null, stdout, closed: false, closeResolve: null,
+      done: exitPromise.then(() => undefined),
+      close() {
+        if (entry.closed) return
+        entry.closed = true
+        if (!closed) {
+          try { if (child.stdin.writable) child.stdin.write(JSON.stringify({ conn: connKey, payload: { type: 'close' } }) + '\n') } catch {}
+        }
+        if (channels.get(connKey) === entry) channels.delete(connKey)
+        try { stdout.push(null) } catch {}
+        entry.closeResolve()
+      },
+      async waitForClose() { await closedPromise },
+    }
+    let closeResolve
+    const closedPromise = new Promise(r => { closeResolve = r })
+    entry.closeResolve = closeResolve
     const stdin = new Writable({
       write(chunk, _enc, cb) {
+        if (entry.closed) { cb(); return }
+        if (closed || !child.stdin.writable) { cb(new Error('probe router child stdin closed')); return }
         pending += chunk.toString('utf8')
         let i
         while ((i = pending.indexOf('\n')) >= 0) {
@@ -53,22 +87,9 @@ export function createProbeRouter({ dllPath, dotnetExe, env = {} }) {
         }
         cb()
       },
-      final(cb) { cb() },
+      final(cb) { cb() }, // 共享探针进程的 stdin 绝不在单连接关闭时结束
     })
-    let closeResolve
-    const closedPromise = new Promise(r => { closeResolve = r })
-    const entry = {
-      stdin, stdout, closed: false,
-      done: exitPromise.then(() => { closeResolve(); return undefined }),
-      close() {
-        if (entry.closed) return
-        entry.closed = true
-        try { child.stdin.write(JSON.stringify({ conn: connKey, payload: { type: 'close' } }) + '\n') } catch {}
-        stdout.push(null)
-        closeResolve()
-      },
-      async waitForClose() { await closedPromise },
-    }
+    entry.stdin = stdin
     channels.set(connKey, entry)
     return entry
   }
@@ -77,10 +98,9 @@ export function createProbeRouter({ dllPath, dotnetExe, env = {} }) {
     child,
     openChannel,
     closeChannel(key) { channels.get(key)?.close(); channels.delete(key) },
+    channelCount: () => channels.size,
     async dispose() {
-      for (const e of channels.values()) {
-        if (!e.closed) { e.closed = true; try { e.stdout.push(null) } catch {} }
-      }
+      for (const e of [...channels.values()]) { if (!e.closed) e.close() }
       if (!closed) {
         try { child.stdin.end() } catch {}
         const timer = setTimeout(() => { try { child.kill() } catch {} }, 3000)

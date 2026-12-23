@@ -132,12 +132,13 @@ internal static class BatchGuardWireProbe
             }).ToArray();
         }
 
-        object TopologySnapshot() => new
+        // Dictionary keys bypass PropertyNamingPolicy so single-letter roles serialize exactly as "B" and "A".
+        Dictionary<string, object?> TopologySnapshot() => new(StringComparer.Ordinal)
         {
-            B = new { hwnd = (long)WindowB, windowId = ((long)WindowB).ToString(CultureInfo.InvariantCulture) },
-            dialogB = new { hwnd = (long)WindowDialogB, windowId = ((long)WindowDialogB).ToString(CultureInfo.InvariantCulture), ownerHwnd = (long)WindowB },
-            A = new { hwnd = (long)WindowA, windowId = ((long)WindowA).ToString(CultureInfo.InvariantCulture) },
-            unrelatedPopup = new { hwnd = (long)WindowUnrelated, windowId = ((long)WindowUnrelated).ToString(CultureInfo.InvariantCulture), ownerHwnd = (long)WindowUnrelated },
+            ["B"] = new { hwnd = (long)WindowB, windowId = ((long)WindowB).ToString(CultureInfo.InvariantCulture) },
+            ["dialogB"] = new { hwnd = (long)WindowDialogB, windowId = ((long)WindowDialogB).ToString(CultureInfo.InvariantCulture), ownerHwnd = (long)WindowB },
+            ["A"] = new { hwnd = (long)WindowA, windowId = ((long)WindowA).ToString(CultureInfo.InvariantCulture) },
+            ["unrelatedPopup"] = new { hwnd = (long)WindowUnrelated, windowId = ((long)WindowUnrelated).ToString(CultureInfo.InvariantCulture), ownerHwnd = (long)WindowUnrelated },
         };
 
         void CloseClient(string connKey)

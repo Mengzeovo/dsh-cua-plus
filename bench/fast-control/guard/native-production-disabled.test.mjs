@@ -98,6 +98,21 @@ function withoutHarnessBranches(src) {
   return out.join('\n')
 }
 
+test('生产 TS 入口与真实打包零守卫：无 fastGuardEnabled 伪配置、无 cuaFastGuard 服务、静态与打包双证及自证反例', () => {
+  const src = readRel('upstream/computer-use/cua-windows/src/index.ts')
+  for (const token of ['fastGuardEnabled', 'cuaFastGuard', 'fast-control/guard', 'installFastControlGuard', 'installBatchGuardBridge', 'productionFastGuardInstallOptions', 'batch-guard-bridge']) {
+    assert.equal(src.includes(token), false, '生产 src/index.ts 不得引用守卫/伪配置/服务标记: ' + token)
+  }
+  const r = spawnSync(process.execPath, [path.join(worktree, 'bench/fast-control/guard/verify-ts-build.mjs')], { cwd: worktree, encoding: 'utf8', timeout: 60_000, windowsHide: true })
+  assert.equal(r.status, 0, 'verify-ts-build 失败: ' + r.stdout + '\n' + r.stderr)
+  const line = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop()
+  const summary = JSON.parse(line)
+  assert.equal(summary.guardBundled, false)
+  assert.equal(summary.productionGuardExcluded, true, JSON.stringify(summary))
+  assert.equal(summary.detectorSelfTestOk, true)
+  assert.equal(summary.harnessBuildOk, true); assert.equal(summary.harnessHasGuardEntry, true)
+})
+
 test('生产分支源码零回归：剥离测试常量块后 DesktopExecutor/输入监控与 v0.2.2 基线源码一致', () => {
   for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs']) {
     const rel = nativeRel + '/entry/' + f
