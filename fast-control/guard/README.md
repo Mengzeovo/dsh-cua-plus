@@ -103,7 +103,7 @@ node --test bench/fast-control/guard/*.test.mjs
 node --test bench/fast-control/interference/*.test.mjs
 ```
 
-`verify-ts-build.mjs` 输出 JSON 字段：`tsBuildOk`（生产 bundle 0 警告 + `node --check` 通过）、`guardBundled: false`、`productionGuardExcluded`（11 个守卫/伪配置/桥标记零命中，含 `GUARD05_RESULT=`、`installFastControlGuard`、`cuaFastGuard`、`fastGuardEnabled`、`BatchGuard`、`armBatchGuard` 等）、`detectorSelfTestOk`（对每个禁用标记逐一注入文本自证检测器非恒真）、`productionBridgeExcluded`、`harnessBuildOk`（测试 harness 入口 esbuild stdin 单独打包通过）、`harnessHasGuardEntry`（确认 harness 产物确实含守卫与桥，证明分离有效）。临时打包目录在 `finally` 删除。
+`verify-ts-build.mjs` 输出 JSON 字段：`tsBuildOk`（生产 bundle 0 警告 + `node --check` 通过）、`guardBundled: false`、`productionGuardExcluded`（10 个守卫/伪配置/桥标记零命中，含 `GUARD05_RESULT=`、`installFastControlGuard`、`cuaFastGuard`、`fastGuardEnabled`、`BatchGuard`、`armBatchGuard` 等）、`detectorSelfTestOk`（对每个禁用标记逐一注入文本自证检测器非恒真）、`productionBridgeExcluded`、`harnessBuildOk`（测试 harness 入口 esbuild stdin 单独打包通过）、`harnessHasGuardEntry`（确认 harness 产物确实含守卫与桥，证明分离有效）。临时打包目录在 `finally` 删除。
 
 ## 8. 测试机制与本轮红 → 绿记录
 
