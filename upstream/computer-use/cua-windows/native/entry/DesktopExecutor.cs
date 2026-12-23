@@ -79,12 +79,17 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     private static PointerSite? ElementSite(AppState app, ElementReference element, PointerGesture gesture) =>
         element.ObservedCenter is { } center ? new(app, element.Window, null, new(element.Window.Id, center.X, center.Y, gesture)) : null;
 
+#if CUA_BATCH_GUARD_HARNESS
     internal void Connect(ClientState state, NativeConfig config)
     {
+        activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
         clients[state.Connection] = state;
         SyncGuardInputSink();
-        activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
     }
+#else
+    internal void Connect(ClientState state, NativeConfig config) =>
+        activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
+#endif
 
     /// <summary>Runs one request. Every operation takes the same steps: it resolves, a request that asked for it
     /// sends its <c>prepare</c> frame, and then the resolved step acts.</summary>
@@ -92,10 +97,12 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
         Action<NativeFailure> reportFailure)
     {
         cancellation.ThrowIfCancellationRequested();
+#if CUA_BATCH_GUARD_HARNESS
         if (request.Method == "armBatchGuard") return ArmBatchGuard(request.Params);
         if (request.Method == "getBatchGuardStatus") return GetBatchGuardStatusParam(request.Params);
         if (request.Method == "disarmBatchGuard") return DisarmBatchGuardParam(request.Params);
         if (request.Method == "cancelBatchGuard") return CancelBatchGuardParam(request.Params);
+#endif
         if (request.Method == "takeWindowActivity")
         {
             var key = OptionalString(request.Params, "readKey");
@@ -156,7 +163,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var current = site.Window.Geometry(site.App, context);
                 OperationPrepare.RequireUnchanged(prepared.Pixels, prepared.Dpi, current.Pixels, current.Dpi);
             },
+#if CUA_BATCH_GUARD_HARNESS
             operation => guardsField is null ? operation.Perform() : GuardPerformAsync(state, request, operation));
+#else
+            operation => operation.Perform());
+#endif
     }
 
     // Each case makes every check that can refuse the operation before it acts, and returns the step that acts. A read
@@ -488,9 +499,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
 
     internal async Task ReleaseConnection(ClientState state, int graceMs)
     {
+#if CUA_BATCH_GUARD_HARNESS
         clients.TryRemove(state.Connection, out _);
         guardsField?.OnConnectionClosed(state.Connection);
         SyncGuardInputSink();
+#endif
         activity.Disconnect(state.Connection);
         await inputs.ReleaseOnDisconnect(state.Connection, queue, graceMs, sta.Invoke);
         try

@@ -1,4 +1,5 @@
-// Narrow batch-guard request and last-moment dispatch hooks. Adds no desktop input route of its own.
+// Narrow batch-guard request and last-moment dispatch hooks. Test-harness build only; excluded from production helper.
+#if CUA_BATCH_GUARD_HARNESS
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
@@ -130,3 +131,4 @@ internal sealed partial class DesktopExecutor
         ? ar.Dispatched
         : result.GetType().GetProperty("dispatched")?.GetValue(result) is not false;
 }
+#endif // CUA_BATCH_GUARD_HARNESS

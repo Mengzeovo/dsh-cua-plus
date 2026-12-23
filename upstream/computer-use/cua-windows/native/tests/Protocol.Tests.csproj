@@ -8,6 +8,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- 离线测试专用编译常量：仅在测试程序集定义，生产 CuaWindows.csproj 与 build.mjs 均不包含；不能由请求/配置/环境变量开启。 -->
+    <DefineConstants>$(DefineConstants);CUA_BATCH_GUARD_HARNESS</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 

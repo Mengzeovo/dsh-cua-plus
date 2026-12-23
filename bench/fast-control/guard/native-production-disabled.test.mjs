@@ -1,0 +1,108 @@
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { fileURLToPath } from 'node:url'
+
+const worktree = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
+const nativeRel = 'upstream/computer-use/cua-windows/native'
+const readRel = rel => fs.readFileSync(path.join(worktree, rel), 'utf8')
+
+function containsToken(buf, token) {
+  return buf.includes(Buffer.from(token, 'utf8')) || buf.includes(Buffer.from(token, 'utf16le'))
+}
+
+const FORBIDDEN_TOKENS = ['armBatchGuard', 'getBatchGuardStatus', 'disarmBatchGuard', 'cancelBatchGuard', 'BatchGuard', 'GuardInputSink']
+
+function assertNoGuardSurface(binary) {
+  for (const token of FORBIDDEN_TOKENS) {
+    assert.equal(containsToken(binary, token), false, '生产二进制不应包含守卫端点/类型字符串: ' + token)
+  }
+  // 对照组：正常 CUA 方法字符串必须存在，防止二进制损坏或检查空转。
+  assert.ok(containsToken(binary, 'pressKey') && containsToken(binary, 'getState'), '生产二进制缺少常规 CUA 方法名，对照检查失败')
+}
+
+test('原生生产硬关闭：csproj 与构建脚本不定义 CUA_BATCH_GUARD_HARNESS，且无请求/配置/环境变量运行时开关', () => {
+  const prodCsproj = readRel(nativeRel + '/entry/CuaWindows.csproj')
+  assert.equal(/DefineConstants/i.test(prodCsproj), false, '生产 csproj 不得设置 DefineConstants')
+  const buildScript = readRel('scripts/build.mjs')
+  assert.equal(/CUA_BATCH_GUARD_HARNESS|DefineConstants/.test(buildScript), false, 'build.mjs 不得传守卫编译常量')
+  const testCsproj = readRel(nativeRel + '/tests/Protocol.Tests.csproj')
+  assert.ok(testCsproj.includes('CUA_BATCH_GUARD_HARNESS'), '测试工程须显式定义测试常量以保留真实 BatchGuard 测试')
+
+  for (const rel of ['BatchGuard.cs', 'DesktopExecutor.BatchGuard.cs']) {
+    const txt = readRel(nativeRel + '/entry/' + rel)
+    assert.ok(txt.includes('#if CUA_BATCH_GUARD_HARNESS') && txt.trimEnd().endsWith('#endif // CUA_BATCH_GUARD_HARNESS'), rel + ' 整体须受构建常量保护')
+  }
+  for (const rel of ['DesktopExecutor.cs', 'DesktopExecutor.BatchGuard.cs', 'BatchGuard.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs']) {
+    assert.equal(readRel(nativeRel + '/entry/' + rel).includes('GetEnvironmentVariable'), false, rel + ' 不得有环境变量旁路')
+  }
+  const de = readRel(nativeRel + '/entry/DesktopExecutor.cs')
+  const execIdx = de.indexOf('if (request.Method == "armBatchGuard")')
+  const beforeExec = de.slice(0, execIdx)
+  assert.ok(beforeExec.slice(-80).includes('#if CUA_BATCH_GUARD_HARNESS'), 'Execute 控制分派须紧贴 #if 块内')
+  assert.ok(de.includes('operation => operation.Perform()'), '生产 Perform 回调须保留原直达路径')
+  assert.ok(de.includes('clients[state.Connection]'), 'harness 分支保留连接表供审阅')
+  // clients 连接表读写只能出现在 #if CUA_BATCH_GUARD_HARNESS 块内
+  const noHarness = de.replace(/#if CUA_BATCH_GUARD_HARNESS[\s\S]*?#endif/g, '')
+  assert.equal(noHarness.includes('clients['), false, '非 harness 编译路径不得读写 clients 连接表')
+  assert.equal(noHarness.includes('clients.'), false, '非 harness 编译路径不得调用 clients 字典方法')
+  assert.equal(noHarness.includes('SyncGuardInputSink'), false, '非 harness 编译路径不得引用守卫汇')
+})
+
+test('原生生产二进制：离线构建 CuaWindows.csproj 后产物不含守卫端点/类型元数据字符串且检测器自证有效', { timeout: 120_000 }, () => {
+  const localRoot = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'dotnet')
+  const dotnetRoot = process.env.DOTNET_ROOT || localRoot
+  const localDotnet = path.join(dotnetRoot, 'dotnet.exe')
+  const dotnet = fs.existsSync(localDotnet) ? localDotnet : 'dotnet'
+  const csproj = path.join(worktree, nativeRel, 'entry/CuaWindows.csproj')
+  const b = spawnSync(dotnet, [
+    'build', csproj, '--source', 'C:\\offline-nonexistent-feed', '--ignore-failed-sources',
+    '-p:NuGetAudit=false', '-p:EnableWindowsTargeting=true', '--nologo', '-v:q',
+  ], { cwd: worktree, encoding: 'utf8', timeout: 90_000, windowsHide: true, env: { ...process.env, DOTNET_ROOT: dotnetRoot, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' } })
+  assert.equal(b.status, 0, '生产 CuaWindows.csproj 离线构建失败:\n' + (b.stdout || '') + '\n' + (b.stderr || ''))
+
+  const binRoot = path.join(worktree, nativeRel, '.build/CuaWindows/bin')
+  const artifacts = []
+  const walk = dir => {
+    if (!fs.existsSync(dir)) return
+    for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+      const p = path.join(dir, e.name)
+      if (e.isDirectory()) walk(p)
+      else if (e.name === 'dsh-cua-windows.exe' || e.name === 'dsh-cua-windows.dll') artifacts.push(p)
+    }
+  }
+  walk(binRoot)
+  assert.ok(artifacts.length > 0, '未找到生产 dsh-cua-windows 构建产物')
+  for (const file of artifacts) {
+    const buf = fs.readFileSync(file)
+    assertNoGuardSurface(buf)
+    // 检测器自证：注入端点字符串后必须被识别为违规（非恒真测试）
+    assert.throws(() => assertNoGuardSurface(Buffer.concat([buf, Buffer.from('armBatchGuard', 'utf8')])), /不应包含守卫/)
+  }
+})
+
+function withoutHarnessBranches(src) {
+  // 仅支持本仓库使用的单层 #if CUA_BATCH_GUARD_HARNESS / #else / #endif；取生产（未定义常量）分支
+  const out = []
+  let inIf = false
+  let inElse = false
+  for (const rawLine of src.replace(/\r\n/g, '\n').split('\n')) {
+    const t = rawLine.trim()
+    if (t === '#if CUA_BATCH_GUARD_HARNESS') { inIf = true; inElse = false; continue }
+    if (t === '#else' && inIf && !inElse) { inElse = true; continue }
+    if (t === '#endif' && inIf) { inIf = false; inElse = false; continue }
+    if (!inIf || inElse) out.push(rawLine)
+  }
+  return out.join('\n')
+}
+
+test('生产分支源码零回归：剥离测试常量块后 DesktopExecutor/输入监控与 v0.2.2 基线源码一致', () => {
+  for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs']) {
+    const rel = nativeRel + '/entry/' + f
+    const prodSrc = withoutHarnessBranches(fs.readFileSync(path.join(worktree, rel), 'utf8'))
+    const baseSrc = execFileSync('git', ['show', 'c93a15f:' + rel], { cwd: worktree, maxBuffer: 16 * 1024 * 1024 }).toString('utf8').replace(/\r\n/g, '\n')
+    assert.equal(prodSrc, baseSrc, f + ' 剥离测试常量块后必须与 v0.2.2 基线 c93a15f 源码一致')
+  }
+})
