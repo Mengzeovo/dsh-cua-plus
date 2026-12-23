@@ -1,4 +1,4 @@
-// 离线核验 TS 插件实际打包：复用既有 esbuild（git common dir 推导共享只读依赖，缺失时不联网安装）。
+// 离线核验 TS 实际打包：生产 src/index.ts 完全不含守卫代码/伪配置/服务；离线 harness 入口单独打包可编译。
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -15,6 +15,12 @@ let esbuild = null
 for (const b of bases) { try { esbuild = createRequire(b)('esbuild'); break } catch {} }
 if (!esbuild) { console.error('找不到既有 esbuild；可设置 T05_ESBUILD_BASE。拒绝联网安装。'); process.exit(2) }
 
+const FORBIDDEN_PROD_TOKENS = [
+  'GUARD05_RESULT=', 'GUARD05_PREFLIGHT=', 'cuaFastGuard', 'fastGuardEnabled',
+  'installFastControlGuard', 'installBatchGuardBridge', 'productionFastGuardInstallOptions', 'BatchGuard', 'armBatchGuard', 'cuaBatchGuard',
+]
+const findForbidden = text => FORBIDDEN_PROD_TOKENS.filter(tok => text.includes(tok))
+
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't05-ts-build-'))
 try {
   const outfile = path.join(dir, 'windows.js')
@@ -27,15 +33,44 @@ try {
   })
   const text = fs.readFileSync(outfile, 'utf8')
   const check = spawnSync(process.execPath, ['--check', outfile], { encoding: 'utf8' })
+
+  // 检测器自证：逐个注入禁用标记，必须全部识别，防恒真检查。
+  const detectorSelfTestOk = FORBIDDEN_PROD_TOKENS.every(tok => findForbidden(text + '\n' + tok).includes(tok))
+  const foundInProd = findForbidden(text)
+
+  // 离线 harness 单独打包：验证测试入口自身可编译且含守卫与原生桥（与生产完全分离）。
+  const harnessOut = path.join(dir, 'harness.mjs')
+  const harnessRes = await esbuild.build({
+    stdin: {
+      contents: [
+        'export { installFastControlGuard } from "./fast-control/guard/index.mjs";',
+        'export { installBatchGuardBridge } from "./upstream/computer-use/cua-windows/src/batch-guard-bridge.ts";',
+      ].join('\n'),
+      resolveDir: worktree, loader: 'js',
+    },
+    outfile: harnessOut, bundle: true, platform: 'node', format: 'esm', target: 'node22', sourcemap: false,
+    external: ['@deepseek-ai/*', 'zod'],
+    tsconfigRaw: { compilerOptions: { target: 'es2024', useDefineForClassFields: true, verbatimModuleSyntax: false } },
+    logLevel: 'warning',
+  })
+  const harnessCheck = spawnSync(process.execPath, ['--check', harnessOut], { encoding: 'utf8' })
+  const harnessText = fs.readFileSync(harnessOut, 'utf8')
+
   const summary = {
     tsBuildOk: check.status === 0 && res.warnings.length === 0,
     bytes: Buffer.byteLength(text), warnings: res.warnings.length, syntaxExit: check.status,
-    guardBundled: text.includes('GUARD05_RESULT='),
-    productionHardDisableBundled: text.includes('productionFastGuardInstallOptions'),
+    guardBundled: foundInProd.includes('GUARD05_RESULT='),
+    productionGuardExcluded: foundInProd.length === 0,
+    foundInProd,
+    detectorSelfTestOk,
     productionBridgeExcluded: !text.includes('installBatchGuardBridge'),
+    harnessBuildOk: harnessCheck.status === 0 && harnessRes.warnings.length === 0,
+    harnessHasGuardEntry: harnessText.includes('GUARD05_RESULT=') && harnessText.includes('installBatchGuardBridge'),
   }
   console.log(JSON.stringify(summary))
-  process.exitCode = summary.tsBuildOk && summary.guardBundled && summary.productionHardDisableBundled && summary.productionBridgeExcluded ? 0 : 1
+  const ok = summary.tsBuildOk && summary.productionGuardExcluded && summary.detectorSelfTestOk
+    && summary.productionBridgeExcluded && summary.harnessBuildOk && summary.harnessHasGuardEntry
+  process.exitCode = ok ? 0 : 1
 } finally {
   fs.rmSync(dir, { recursive: true, force: true })
 }

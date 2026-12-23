@@ -5,6 +5,19 @@ import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 
+function assertGuardSinkWiring(src) {
+  assert.ok(src.includes('desktop.GuardInputSink = guardsField is { HasActiveLeases: true } ? OnGuardRawInput : null'), 'GuardInputSink 必须绑定包装方法而非直接暴露 OnExternalInput')
+  const wIdx = src.indexOf('private void OnGuardRawInput')
+  assert.ok(wIdx > 0 && src.slice(wIdx, wIdx + 400).includes('finally') && src.slice(wIdx, wIdx + 400).includes('SyncGuardInputSink()'), 'OnGuardRawInput 必须在 finally 中同步清空已失效输入汇')
+  assert.ok(src.includes('guard.EnterProtectedPerform('), '测试分支必须调用同一锁内最后核验+占用的 EnterProtectedPerform')
+  assert.ok(src.includes('guard.CaptureRequestGuard('), '测试分支必须捕获请求开始时的受保护租约代际')
+  assert.ok(/catch\s*\{[^}]*SyncGuardInputSink\(\);[^}]*throw;/.test(src), 'EnterProtectedPerform/BeforePerform 抛错路径必须同步输入汇后重抛')
+  assert.ok(!src.includes('guard.BeforePerform('), '测试分支不得再走分离的 BeforePerform+EnterPerform 间隙路径')
+  const enterIdx = src.indexOf('guard.EnterProtectedPerform(')
+  const tail = src.slice(Math.max(0, enterIdx - 300), enterIdx + 1200)
+  assert.ok(tail.includes('finally') && tail.includes('guard.ExitPerform(handle)') && tail.includes('SyncGuardInputSink()'), '占用句柄必须在 finally 中释放并同步输入汇')
+}
+
 const worktree = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const nativeRel = 'upstream/computer-use/cua-windows/native'
 const readRel = rel => fs.readFileSync(path.join(worktree, rel), 'utf8')
@@ -97,6 +110,28 @@ function withoutHarnessBranches(src) {
   }
   return out.join('\n')
 }
+
+test('生产 TS 入口与真实打包零守卫：无 fastGuardEnabled 伪配置、无 cuaFastGuard 服务、静态与打包双证及自证反例', () => {
+  const src = readRel('upstream/computer-use/cua-windows/src/index.ts')
+  for (const token of ['fastGuardEnabled', 'cuaFastGuard', 'fast-control/guard', 'installFastControlGuard', 'installBatchGuardBridge', 'productionFastGuardInstallOptions', 'batch-guard-bridge']) {
+    assert.equal(src.includes(token), false, '生产 src/index.ts 不得引用守卫/伪配置/服务标记: ' + token)
+  }
+  const r = spawnSync(process.execPath, [path.join(worktree, 'bench/fast-control/guard/verify-ts-build.mjs')], { cwd: worktree, encoding: 'utf8', timeout: 60_000, windowsHide: true })
+  assert.equal(r.status, 0, 'verify-ts-build 失败: ' + r.stdout + '\n' + r.stderr)
+  const line = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop()
+  const summary = JSON.parse(line)
+  assert.equal(summary.guardBundled, false)
+  assert.equal(summary.productionGuardExcluded, true, JSON.stringify(summary))
+  assert.equal(summary.detectorSelfTestOk, true)
+  assert.equal(summary.harnessBuildOk, true); assert.equal(summary.harnessHasGuardEntry, true)
+})
+
+test('测试分支 DesktopExecutor.BatchGuard 接线：输入汇经同步包装并在最后租约锁存/拒绝时清空，原子进入与退出配对', () => {
+  const src = readRel('upstream/computer-use/cua-windows/native/entry/DesktopExecutor.BatchGuard.cs')
+  assertGuardSinkWiring(src)
+  assert.throws(() => assertGuardSinkWiring(src.replace('desktop.GuardInputSink = guardsField is { HasActiveLeases: true } ? OnGuardRawInput : null', 'desktop.GuardInputSink = guardsField is { HasActiveLeases: true } active ? active.OnExternalInput : null')), '自证：把包装换回裸 OnExternalInput 必须被抓')
+  assert.throws(() => assertGuardSinkWiring(src.replace('guard.EnterProtectedPerform(', 'guard.BeforePerform(')), '自证：退回分离 BeforePerform 路径必须被抓')
+})
 
 test('生产分支源码零回归：剥离测试常量块后 DesktopExecutor/输入监控与 v0.2.2 基线源码一致', () => {
   for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs']) {

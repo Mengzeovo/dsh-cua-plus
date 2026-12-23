@@ -51,41 +51,52 @@ internal sealed partial class DesktopExecutor
             if (!window.IsCurrent) continue;
             matches.Add((client, window));
         }
-        if (matches.Count == 0)
-            throw new NativeFailure("GUARD_TARGET_UNAUTHORIZED", "No live authorized connection on this appHandle has observed the selected window");
-        if (matches.Count != 1)
-            throw new NativeFailure("GUARD_TARGET_AMBIGUOUS", "Selected appHandle and windowId match more than one live connection");
-        matches[0].Window.RequireControl();
-        var snapshot = Guards.Arm(new BatchGuardSpec(matches[0].State.Connection, arm.AppHandle, matches[0].Window.Id,
-            matches[0].Window.ProcessId, matches[0].Window, arm.DurationMs, 0));
+        var selected = BatchGuardTargets.SelectUniqueAuthorized(matches);
+        selected.Window.RequireControl();
+        var snapshot = Guards.Arm(new BatchGuardSpec(selected.State.Connection, arm.AppHandle, selected.Window.Id,
+            selected.Window.ProcessId, selected.Window, arm.DurationMs, 0));
         SyncGuardInputSink();
         return snapshot;
     }
 
     // Only attach the raw-input guard sink while a live lease exists; ordinary users keep guardSink == null.
+    // Always go through OnGuardRawInput wrapper: the final raw input that trips the last lease synchronously detaches the sink.
     private void SyncGuardInputSink() =>
-        desktop.GuardInputSink = guardsField is { HasActiveLeases: true } active ? active.OnExternalInput : null;
+        desktop.GuardInputSink = guardsField is { HasActiveLeases: true } ? OnGuardRawInput : null;
+
+    private void OnGuardRawInput(nint rootWindow, uint processId, long atMs)
+    {
+        try { guardsField?.OnExternalInput(rootWindow, processId, atMs); }
+        finally { SyncGuardInputSink(); }
+    }
 
     private object GetBatchGuardStatusParam(JsonElement parameters)
     {
         var (id, _) = ParseGuardControl(parameters, cancel: false);
-        return Guards.Status(id.ToString("D")) ?? throw new NativeFailure("GUARD_NOT_FOUND", "Guard lease was not found");
+        try { return Guards.Status(id.ToString("D")) ?? throw new NativeFailure("GUARD_NOT_FOUND", "Guard lease was not found"); }
+        finally { SyncGuardInputSink(); }
     }
 
     private object DisarmBatchGuardParam(JsonElement parameters)
     {
         var (id, _) = ParseGuardControl(parameters, cancel: false);
-        var result = (object?)Guards.Disarm(id.ToString("D")) ?? new { guardId = id.ToString("D"), removed = false };
-        SyncGuardInputSink();
-        return result;
+        try
+        {
+            var result = (object?)Guards.Disarm(id.ToString("D")) ?? new { guardId = id.ToString("D"), removed = false };
+            return result;
+        }
+        finally { SyncGuardInputSink(); }
     }
 
     private object CancelBatchGuardParam(JsonElement parameters)
     {
         var (id, p) = ParseGuardControl(parameters, cancel: true);
-        Guards.Cancel(id, p.GetProperty("reason").GetString()!, p.GetProperty("category").GetString()!, "task-control");
-        SyncGuardInputSink();
-        return Guards.Status(id.ToString("D"))!;
+        try
+        {
+            Guards.Cancel(id, p.GetProperty("reason").GetString()!, p.GetProperty("category").GetString()!, "task-control");
+            return Guards.Status(id.ToString("D"))!;
+        }
+        finally { SyncGuardInputSink(); }
     }
 
     private static (Guid Id, JsonElement Params) ParseGuardControl(JsonElement value, bool cancel)
@@ -115,16 +126,38 @@ internal sealed partial class DesktopExecutor
         if (guardsField is not { } guard) return await operation.Perform();
         var direction = OptionalString(request.Params, "direction");
         var business = BatchGuard.IsBusinessMethod(request.Method, direction);
-        try { guard.BeforePerform(state.Connection, request.Method, WindowId(request.Params), business, InputClock()); }
-        finally { SyncGuardInputSink(); }
-        var result = await operation.Perform();
-        if (business && WindowId(request.Params) is { } hwnd && WasDispatched(result)
-            && Win32.GetWindowThreadProcessId(hwnd, out var pid) != 0)
+        var targetWindow = BatchGuardTargets.OptionalWindowId(request.Params);
+        var capturedGuardId = guard.CaptureRequestGuard(state.Connection, targetWindow);
+        BatchGuardPerformHandle handle;
+        try
         {
-            guard.AfterPerform(state.Connection, hwnd, pid, InputClock());
+            handle = guard.EnterProtectedPerform(state.Connection, request.Method, targetWindow, business, InputClock(), capturedGuardId);
+        }
+        catch
+        {
+            SyncGuardInputSink(); // EnterProtectedPerform may have tripped the last lease before throwing.
+            throw;
+        }
+        SyncGuardInputSink();
+        if (!business)
+        {
+            try { return await operation.Perform(); }
+            finally { guard.ExitPerform(handle); SyncGuardInputSink(); }
+        }
+        try
+        {
+            var result = await operation.Perform();
+            if (WasDispatched(result) && targetWindow is { } trackedWindow && Win32.GetWindowThreadProcessId(trackedWindow, out var pid) != 0)
+            {
+                guard.AfterPerform(state.Connection, trackedWindow, pid, InputClock());
+            }
+            return result;
+        }
+        finally
+        {
+            guard.ExitPerform(handle);
             SyncGuardInputSink();
         }
-        return result;
     }
 
     private static bool WasDispatched(object result) => result is ActionResult ar
