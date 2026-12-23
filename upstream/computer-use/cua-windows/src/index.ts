@@ -10,6 +10,7 @@ import { WindowsNativeRuntime } from './native-runtime.ts'
 import { windowsGuidance } from './guidance.ts'
 import { InputGapConfig } from './input-gap.ts'
 import { watchWindowActivity } from './recent-activity.ts'
+import { installFastControlGuard } from '../../../../fast-control/guard/index.mjs'
 import { windowsHost, prepareWsl, retainWslHelper } from './windows-host.ts'
 
 const CAPABILITIES: CuaStartupCapabilities = {
@@ -43,6 +44,8 @@ export interface Config extends CuaConfig {
   pollIntervalMs: number
   /** Maximum distinct UIA notifications per diff read. The Windows helper defaults to 50. */
   maxDiffNotifications?: number
+  /** Reserved flag. Production apply always mounts the fast guard disabled regardless of this value until real-machine acceptance. */
+  fastGuardEnabled: boolean
 }
 
 /** Validate platform configuration before locating and launching the helper. */
@@ -60,6 +63,7 @@ export const Config = Schema.object({
   windowsPowerShellPath: Schema.string().min(1).default('powershell.exe'),
   pollIntervalMs: Schema.number().step(1).min(1).max(2 ** 31 - 1).default(25),
   maxDiffNotifications: Schema.number().step(1).min(1).max(2 ** 31 - 1),
+  fastGuardEnabled: Schema.boolean().default(false),
   textEventIntervalMs: CuaConfigFields.textEventIntervalMs.default(0),
   maxRequestBytes: CuaConfigFields.maxRequestBytes.max(2 ** 31 - 1),
   maxResponseBytes: CuaConfigFields.maxResponseBytes.max(2 ** 31 - 1),
@@ -72,6 +76,14 @@ export const Config = Schema.object({
  * @param config - Validated helper override, operation bounds, and application grants.
  * @returns Completion after preparation and reversible registrations.
  */
+/**
+ * Production wiring options for 05: hard-disabled even if a user config sets fastGuardEnabled: true.
+ * No native bridge is passed, so disabled installation registers zero hooks and opens zero connections.
+ */
+export function productionFastGuardInstallOptions(): { enabled: false; nativeBridge: null } {
+  return { enabled: false, nativeBridge: null }
+}
+
 export async function apply(ctx: Context, config: Config): Promise<void> {
   const host = windowsHost()
   if (config.helperPath !== undefined && !isAbsolute(config.helperPath)) throw new Error('Windows CUA helperPath must be absolute')
@@ -109,4 +121,6 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     disposeNative: () => runtime.dispose(), heldInputState: true,
     permissionParameters: (_method, permission) => ({ permission }),
   })
+  // 05 生产硬禁用：fastGuardEnabled=true 也不开放生产快速批，不安装守卫桥或钩子，普通 CUA 管线行为不变。
+  installFastControlGuard(ctx, productionFastGuardInstallOptions())
 }
