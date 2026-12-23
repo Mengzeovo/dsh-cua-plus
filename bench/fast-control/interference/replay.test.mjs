@@ -7,7 +7,7 @@ import { replayGuest } from './replay.mjs'
 
 function sampleGuest() {
   const traces = [
-    { id: 'r1', scenario: 'T1', variant: 'unattended', mode: 'unattended', topologyKind: 'cross-app-native', provenanceKind: 'real-run', evidenceClass: '实机/真实运行证据（unattended）', sampleValid: true, runWindow: { startAt: 1000, endAt: 2000 }, actions: [{ id: 'step1', method: 'setValue', windowId: '202', hwnd: 202, intentAt: 1100, dispatchAt: 1110, result: { dispatched: true, foregroundChanged: false } }], receipts: [], foreground: { startHwnd: 201, trajectory: [] }, windows: { A: { role: 'A', hwnd: 101, windowId: '101' }, B: { role: 'B', hwnd: 202, windowId: '202' } }, interventions: [] },
+    { id: 'r1', scenario: 'T1', variant: 'unattended', mode: 'unattended', topologyKind: 'cross-app-native', provenance: { kind: 'real-run', simulatedUserInput: false }, clock: { domain: 'driver-epoch-ms', aligned: true }, outcome: { status: 'completed', stopReason: null, stopReasonObserved: true, reportedAsTakeover: false, completedSteps: ['step1'], expectedSteps: ['step1'] }, provenanceKind: 'real-run', evidenceClass: '实机/真实运行证据（unattended）', sampleValid: true, runWindow: { startAt: 1000, endAt: 2000 }, actions: [{ id: 'step1', method: 'setValue', windowId: '202', hwnd: 202, treeReadAt: 1090, intentAt: 1100, dispatchAt: 1110, result: { dispatched: true, foregroundChanged: false } }], receipts: [], foreground: { startHwnd: 201, trajectory: [] }, windows: { A: { role: 'A', hwnd: 101, windowId: '101' }, B: { role: 'B', hwnd: 202, windowId: '202' } }, interventions: [] },
   ]
   return { ok: true, minSamples: 1, traces, summary: null, evaluations: null }
 }
@@ -46,7 +46,8 @@ test('replay.mjs CLI 接受 guest.json 或目录：一致退出 0 且不写文�
     const ok2 = spawnSync(process.execPath, [cli, tmp], { encoding: 'utf8' })
     assert.equal(ok2.status, 0, ok2.stderr)
     assert.ok(!ok2.stdout.includes('guest.json" 已写入'))
-    g.summary.groups[0].summary.classification = 'not_reproduced'
+    assert.equal(g.summary.groups[0].summary.classification, 'not_reproduced')
+  g.summary.groups[0].summary.classification = 'stable_repro'
     writeFileSync(p, JSON.stringify(g))
     const bad = spawnSync(process.execPath, [cli, p], { encoding: 'utf8' })
     assert.notEqual(bad.status, 0)

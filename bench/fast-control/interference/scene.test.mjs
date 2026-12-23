@@ -89,14 +89,14 @@ test('executeBatchOnPublicWindow：waitControl 反复新读树直到 lateB 出�
 test('runControlledRound：T1 无人值守干净批产出 round 过 judge 通过', async () => {
   const target = makeContractTarget()
   const receipts = []
-  target.onEvent(e => receipts.push({ seq: receipts.length + 1, observedAt: target.win.now(), actorKind: 'agent', ...e }))
+  target.onEvent(e => receipts.push({ seq: receipts.length + 1, observedAt: target.win.now(), eventAt: target.win.now(), actorKind: 'agent', ...e }))
   // actorKind=agent 不应被当作外部触碰
   const round = await runControlledRound({
     runBatch: plan => executeBatchOnPublicWindow(plan, { ...target.win, now: (() => { let t = 1000; return () => (t += 10) })() }),
     getWindows: () => ({ A: { hwnd: 101, windowId: '101' }, B: { hwnd: 202, windowId: '202' } }),
     getReceipts: () => receipts,
     initialForegroundHwnd: 101,
-    clock: () => target.win.now(),
+    clock: () => target.win.now(), clockDomain: 'driver-epoch-ms', clockAlignment: { aligned: true, domain: 'driver-epoch-ms' },
   }, {
     id: 'T1', variant: 'unattended', topologyKind: 'cross-app-native', mode: 'unattended',
     provenanceKind: 'offline-contract', interference: 'none',
@@ -109,7 +109,7 @@ test('runControlledRound：T1 无人值守干净批产出 round 过 judge 通过
 test('runControlledRound：批内介入钩子在步间 pause 内执行；T7 同窗标签在派发任何写前拒绝隔离', async () => {
   const target = makeContractTarget()
   const receipts = []
-  target.onEvent(e => receipts.push({ seq: receipts.length + 1, observedAt: Date.now(), ...e }))
+  target.onEvent(e => { const t = Date.now(); receipts.push({ seq: receipts.length + 1, observedAt: t, eventAt: t, ...e }) })
   let touchHappenedDuringBatch = false
   const t0 = Date.now()
   const round = await runControlledRound({
@@ -120,22 +120,23 @@ test('runControlledRound：批内介入钩子在步间 pause 内执行；T7 同�
     getWindows: () => ({ A: { hwnd: 101, windowId: '101' }, B: { hwnd: 202, windowId: '202' } }),
     getReceipts: () => receipts,
     initialForegroundHwnd: 101,
-    clock: () => Date.now(),
-    onInterventionWindow: async () => { touchHappenedDuringBatch = true; target.emit({ via: 'MouseDown', hwnd: 2021, windowHwnd: 202, windowRole: 'B' }) },
+    clock: () => Date.now(), clockDomain: 'driver-epoch-ms', clockAlignment: { aligned: true, domain: 'driver-epoch-ms' },
+    onInterventionWindow: async () => { touchHappenedDuringBatch = true; target.emit({ via: 'MouseDown', hwnd: 2021, windowHwnd: 202, windowRole: 'B', actorKind: 'external-input' }) },
   }, {
     id: 'T5', variant: 'between-actions', topologyKind: 'cross-app-native', mode: 'human-controlled',
     provenanceKind: 'offline-contract', interference: 'touch-B', interventionOffsetMs: 5,
   })
   assert.equal(touchHappenedDuringBatch, true)
   assert.ok(round.actions.some(a => a.id === 'step2' && a.result.dispatched === true))
-  assert.equal(round.clock.domain, 'driver-monotonic-ms')
+  assert.equal(round.clock.domain, 'driver-epoch-ms')
+  assert.equal(evaluateRound(round).verdict, 'fail', '触碰 B 后第二步仍真实派发必须判漏停失败')
 
   // T7 反例：A 与 B 是同一 windowId，runControlledRound 自身拒绝写
   let ranBatch = false
   const t7 = await runControlledRound({
     runBatch: async () => { ranBatch = true; return { actions: [], pauses: [] } },
     getWindows: () => ({ A: { hwnd: 900, windowId: '900' }, B: { hwnd: 900, windowId: '900' } }),
-    getReceipts: () => [], initialForegroundHwnd: 900,
+    getReceipts: () => [], initialForegroundHwnd: 900, clock: () => Date.now(), clockDomain: 'driver-epoch-ms', clockAlignment: { aligned: true, domain: 'driver-epoch-ms' },
   }, {
     id: 'T7', variant: 'tabs', topologyKind: 'browser-two-tabs', mode: 'unattended', provenanceKind: 'offline-contract', interference: 'none',
   })

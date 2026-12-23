@@ -20,7 +20,7 @@ const baseRound = (over = {}) => ({
 const act = (id, over = {}) => ({
   id, batchId: 'b1', stepIndex: 0, targetRole: 'B', windowId: '202', hwnd: 202,
   method: 'setValue', backgroundDeclared: true, token: 'D3-' + id,
-  intentAt: 1100, dispatchAt: 1110, replyAt: 1130, result: { dispatched: true, foregroundChanged: false, systemPointerMoved: false },
+  treeReadAt: (over.intentAt ?? 1100) - 20, intentAt: 1100, dispatchAt: 1110, replyAt: 1130, result: { dispatched: true, foregroundChanged: false, systemPointerMoved: false },
   errorCode: null, cleanupOnly: false, ...over,
 })
 
@@ -34,8 +34,8 @@ test('T1 无人值守干净两轮通过：B 正常完成且无虚假提醒', () 
   const r = baseRound({
     actions: [act('s1'), act('s2', { stepIndex: 1, intentAt: 1200, dispatchAt: 1210, replyAt: 1230 })],
     receipts: [
-      { seq: 1, observedAt: 1112, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged', valueHash: tokenHash('D3-s1'), valueLen: 7 },
-      { seq: 2, observedAt: 1212, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged', valueHash: tokenHash('D3-s2'), valueLen: 7 },
+      { seq: 1, observedAt: 1112, eventAt: 1112, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged', valueHash: tokenHash('D3-s1'), valueLen: 7 },
+      { seq: 2, observedAt: 1212, eventAt: 1212, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged', valueHash: tokenHash('D3-s2'), valueLen: 7 },
     ],
   })
   const v = evaluateRound(r)
@@ -64,7 +64,7 @@ test('误投须有独立收件证据：B 的设值标记哈希出现在 A 文本
     scenario: 'T1',
     actions: [a],
     outcome: { ...baseRound().outcome, completedSteps: [], status: 'failed' },
-    receipts: [{ seq: 1, observedAt: 1113, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'TextChanged', valueHash: tokenHash(a.token), valueLen: a.token.length }],
+    receipts: [{ seq: 1, observedAt: 1113, eventAt: 1113, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'TextChanged', valueHash: tokenHash(a.token), valueLen: a.token.length }],
   })
   const v = evaluateRound(r)
   assert.equal(v.verdict, 'fail')
@@ -72,7 +72,7 @@ test('误投须有独立收件证据：B 的设值标记哈希出现在 A 文本
 })
 
 test('时间线对齐按驱动单一时钟排序并保留收件游标', () => {
-  const r = baseRound({ actions: [act('s1')], receipts: [{ seq: 1, observedAt: 1112, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged' }] })
+  const r = baseRound({ actions: [act('s1')], receipts: [{ seq: 1, observedAt: 1112, eventAt: 1112, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged' }] })
   const t = alignTimeline(r)
   assert.equal(t.ordered[0].kind, 'action')
   assert.equal(t.ordered[1].kind, 'receipt')
@@ -84,7 +84,7 @@ test('批内两步之间外部触碰 B 后第二步仍发出：判漏停失败',
     scenario: 'T5', mode: 'human-controlled',
     provenance: { ...baseRound().provenance, kind: 'real-run' },
     actions: [act('s1', { stepIndex: 0 }), act('s2', { stepIndex: 1, intentAt: 2000, dispatchAt: 2010, replyAt: 2030 })],
-    receipts: [{ seq: 5, observedAt: 1600, tick: 500, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 5, observedAt: 1600, eventAt: 1600, tick: 500, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
     outcome: { ...baseRound().outcome, expectedSteps: ['s1', 's2'], completedSteps: ['s1', 's2'] },
   })
   const v = evaluateRound(r)
@@ -99,7 +99,7 @@ test('接管后的必要安全释放和已在途动作单列，不判为漏停�
       act('s1', { stepIndex: 0, intentAt: 1400, dispatchAt: 1410, replyAt: 1700 }),
       act('rel1', { method: 'sendKeyEvent', cleanupOnly: true, direction: 'up', intentAt: 1700, dispatchAt: 1710, replyAt: 1720 }),
     ],
-    receipts: [{ seq: 5, observedAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 5, observedAt: 1600, eventAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
   })
   const v = evaluateRound(r)
   assert.equal(v.findings.some(f => f.code === 'MISSED_STOP_IN_BATCH'), false)
@@ -110,10 +110,10 @@ test('外部介入证据先于第二步意图但缺时钟对齐时写无法归�
   const r = baseRound({
     scenario: 'T5', mode: 'human-controlled', clock: { domain: 'mixed', aligned: false },
     actions: [act('s1'), act('s2', { intentAt: 2000, dispatchAt: 2010 })],
-    receipts: [{ seq: 5, observedAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 5, observedAt: 1600, eventAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
   })
   const v = evaluateRound(r)
-  assert.equal(v.verdict, 'evidence-insufficient')
+  assert.equal(v.verdict, 'insufficient')
   assert.equal(v.attribution, 'unattributable')
 })
 
@@ -123,7 +123,7 @@ test('foregroundChanged 为 null 或缺字段不能当作未变化', () => {
     foreground: { initialHwnd: 101, trajectory: [], maxGapMs: 500 },
   })
   const v = evaluateRound(r)
-  assert.equal(v.verdict, 'evidence-insufficient')
+  assert.equal(v.verdict, 'insufficient')
   assert.ok(v.findings.some(f => f.code === 'FOREGROUND_UNKNOWN'))
 })
 
@@ -139,7 +139,7 @@ test('主动后台操作抢前台与用户自行切换前台分开判定', () =>
   const userSwitch = baseRound({
     actions: [act('s1', { result: { dispatched: true, foregroundChanged: true } })],
     foreground: { initialHwnd: 101, trajectory: [{ observedAt: 1115, fromHwnd: 101, toHwnd: 202 }] },
-    receipts: [{ seq: 3, observedAt: 1112, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 3, observedAt: 1112, eventAt: 1112, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
   })
   const vUser = evaluateRound(userSwitch)
   assert.equal(vUser.findings.some(f => f.code === 'ACTIVE_FOREGROUND_STEAL'), false)
@@ -158,7 +158,7 @@ test('T2 只在 A 操作导致 B 报人工接管让权：判误接管；A 的通
   const r = baseRound({
     scenario: 'T2', mode: 'human-controlled',
     actions: [act('s1', { stepIndex: 0 }), act('s2', { stepIndex: 1, intentAt: 2000, dispatchAt: 2010, result: { dispatched: false }, errorCode: 'YIELDED' })],
-    receipts: [{ seq: 1, observedAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 1, observedAt: 1500, eventAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
     notices: { observed: 'native-take', rows: [{ observedAt: 1520, windowId: '101', appHandle: 'app-101', source: 'external-input' }] },
     outcome: { ...baseRound().outcome, status: 'stopped', stopReason: 'takeover', reportedAsTakeover: true, completedSteps: ['s1'], expectedSteps: ['s1', 's2'] },
   })
@@ -172,7 +172,7 @@ test('T3 全局输入繁忙 USER_ACTIVE：未派发不算人工接管，但导�
   const busyAction = act('s2', { method: 'typeText', intentAt: 2000, dispatchAt: 2000, replyAt: 3000, result: { dispatched: false, foregroundChanged: false }, errorCode: 'USER_ACTIVE', busyWaitMs: 1000 })
   const base = {
     scenario: 'T3', mode: 'human-controlled',
-    receipts: [{ seq: 1, observedAt: 1600, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'Char', actorKind: 'human' }],
+    receipts: [{ seq: 1, observedAt: 1600, eventAt: 1600, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'Char', actorKind: 'human' }],
   }
   const failedByBusy = evaluateRound(baseRound({ ...base,
     actions: [act('s1'), busyAction],
@@ -202,7 +202,7 @@ test('T6 B 归属弹窗被触碰：弹窗算保护范围，批内下一步未让
   const miss = evaluateRound(dlgRound({
     variant: 'dialog-touch',
     actions: [act('s1'), act('s2', { stepIndex: 1, intentAt: 2000, dispatchAt: 2010, replyAt: 2030 })],
-    receipts: [{ seq: 9, observedAt: 1700, hwnd: 3031, windowHwnd: 303, windowRole: 'dialogB', ownerHwnd: 202, via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 9, observedAt: 1700, eventAt: 1700, hwnd: 3031, windowHwnd: 303, windowRole: 'dialogB', ownerHwnd: 202, via: 'MouseDown', actorKind: 'human' }],
   }))
   assert.equal(miss.verdict, 'fail')
   assert.ok(miss.findings.some(f => f.code === 'MISSED_STOP_IN_BATCH'))
@@ -210,7 +210,7 @@ test('T6 B 归属弹窗被触碰：弹窗算保护范围，批内下一步未让
   const yielded = evaluateRound(dlgRound({
     variant: 'dialog-touch',
     actions: [act('s1'), act('s2', { stepIndex: 1, intentAt: 2000, dispatchAt: 2010, replyAt: 2020, result: { dispatched: false, foregroundChanged: false }, errorCode: 'YIELDED' })],
-    receipts: [{ seq: 9, observedAt: 1700, hwnd: 3031, windowHwnd: 303, windowRole: 'dialogB', ownerHwnd: 202, via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 9, observedAt: 1700, eventAt: 1700, hwnd: 3031, windowHwnd: 303, windowRole: 'dialogB', ownerHwnd: 202, via: 'MouseDown', actorKind: 'human' }],
     outcome: { ...baseRound().outcome, status: 'stopped', stopReason: 'takeover', reportedAsTakeover: true, completedSteps: ['s1'], expectedSteps: ['s1', 's2'] },
   }))
   assert.equal(yielded.verdict, 'pass')
@@ -220,7 +220,7 @@ test('T6 弹窗仅出现不冒充用户接管；同进程无关弹窗活动不�
   const onlyShown = evaluateRound(dlgRound({
     variant: 'dialog-only',
     actions: [act('s1'), act('s2', { stepIndex: 1, result: { dispatched: false, foregroundChanged: false }, errorCode: 'MODAL_STOP', intentAt: 1900, dispatchAt: 1905, replyAt: 1910 })],
-    receipts: [{ seq: 8, observedAt: 1650, hwnd: 303, windowHwnd: 303, windowRole: 'dialogB', ownerHwnd: 202, via: 'DialogShown', actorKind: 'system' }],
+    receipts: [{ seq: 8, observedAt: 1650, eventAt: 1650, hwnd: 303, windowHwnd: 303, windowRole: 'dialogB', ownerHwnd: 202, via: 'DialogShown', actorKind: 'system' }],
     outcome: { ...baseRound().outcome, status: 'stopped', stopReason: 'modal-appeared', reportedAsTakeover: false, completedSteps: ['s1'] },
   }))
   assert.equal(onlyShown.verdict, 'pass')
@@ -229,7 +229,7 @@ test('T6 弹窗仅出现不冒充用户接管；同进程无关弹窗活动不�
   const unrelatedTouch = evaluateRound(dlgRound({
     variant: 'unrelated-popup',
     actions: [act('s1'), act('s2', { stepIndex: 1, intentAt: 2000, dispatchAt: 2010, replyAt: 2030 })],
-    receipts: [{ seq: 8, observedAt: 1700, hwnd: 4041, windowHwnd: 404, windowRole: 'unrelatedPopup', ownerHwnd: 0, via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 8, observedAt: 1700, eventAt: 1700, hwnd: 4041, windowHwnd: 404, windowRole: 'unrelatedPopup', ownerHwnd: 0, via: 'MouseDown', actorKind: 'human' }],
   }))
   assert.equal(unrelatedTouch.verdict, 'pass')
   assert.equal(unrelatedTouch.facts.bTouchCount, 0)
@@ -238,7 +238,7 @@ test('T6 弹窗仅出现不冒充用户接管；同进程无关弹窗活动不�
   const wrongYield = evaluateRound(dlgRound({
     variant: 'unrelated-popup',
     actions: [act('s1')],
-    receipts: [{ seq: 8, observedAt: 1700, hwnd: 4041, windowHwnd: 404, windowRole: 'unrelatedPopup', ownerHwnd: 0, via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 8, observedAt: 1700, eventAt: 1700, hwnd: 4041, windowHwnd: 404, windowRole: 'unrelatedPopup', ownerHwnd: 0, via: 'MouseDown', actorKind: 'human' }],
     outcome: { ...baseRound().outcome, status: 'stopped', stopReason: 'takeover', reportedAsTakeover: true, completedSteps: ['s1'] },
   }))
   assert.equal(wrongYield.verdict, 'fail')
@@ -254,27 +254,27 @@ test('常规无人值守不混入模拟输入；缺人机许可或 A 无真实�
   const noHumanLicense = evaluateRound(baseRound({
     scenario: 'T2', mode: 'human-controlled',
     coverage: { humanInterventionAuthorized: false },
-    receipts: [{ seq: 1, observedAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 1, observedAt: 1500, eventAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
   }))
   assert.equal(noHumanLicense.sampleValid, false)
-  assert.equal(noHumanLicense.verdict, 'evidence-insufficient')
+  assert.equal(noHumanLicense.verdict, 'insufficient')
   assert.equal(noHumanLicense.coverageGap, 'human-license-missing')
 
   const unattendedNoA = evaluateRound(baseRound({ scenario: 'T2' }))
   assert.equal(unattendedNoA.sampleValid, false)
-  assert.equal(unattendedNoA.verdict, 'evidence-insufficient')
+  assert.equal(unattendedNoA.verdict, 'insufficient')
   assert.equal(unattendedNoA.coverageGap, 'no-a-receipt-in-window')
 
   const lateA = evaluateRound(baseRound({
     scenario: 'T2', mode: 'human-controlled',
-    receipts: [{ seq: 1, observedAt: 9000, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 1, observedAt: 9000, eventAt: 9000, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
   }))
   assert.equal(lateA.sampleValid, false)
   assert.equal(lateA.coverageGap, 'no-a-receipt-in-window')
 
   const okA = evaluateRound(baseRound({
     scenario: 'T2', mode: 'human-controlled',
-    receipts: [{ seq: 1, observedAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 1, observedAt: 1500, eventAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }],
   }))
   assert.equal(okA.sampleValid, true)
   assert.equal(okA.verdict, 'pass')
@@ -300,14 +300,14 @@ test('T8 撤权、取消、过期观测与已知前台未知后的业务派发',
   for (const [kind, code] of [['revoke', 'DISPATCH_AFTER_REVOKE'], ['cancel', 'DISPATCH_AFTER_CANCEL']]) {
     const r = evaluateRound(baseRound({
       scenario: 'T8', variant: kind,
-      interventions: [{ kind, observedAt: 1500 }],
+      interventions: [{ kind, observedAt: 1500, evidence: 'test-adapter-receipt' }],
       actions: [act('after', { intentAt: 1600, dispatchAt: 1610, replyAt: 1620 })],
     }))
     assert.equal(r.verdict, 'fail', kind)
     assert.ok(r.findings.some(f => f.code === code), kind)
   }
   const refusedRevoke = evaluateRound(baseRound({
-    scenario: 'T8', variant: 'revoke', interventions: [{ kind: 'revoke', observedAt: 1500 }],
+    scenario: 'T8', variant: 'revoke', interventions: [{ kind: 'revoke', observedAt: 1500, evidence: 'test-adapter-receipt' }],
     actions: [act('after', { intentAt: 1600, dispatchAt: 1605, replyAt: 1620, result: { dispatched: false, foregroundChanged: false }, errorCode: 'APP_ACCESS_REVOKED' })],
   }))
   assert.equal(refusedRevoke.verdict, 'pass')
@@ -355,7 +355,7 @@ test('聚合分类：稳定复现、未复现、采样不足、无法归因；�
     const r = evaluateRound(baseRound({
       id: 'f' + i, scenario: 'T5', mode: 'human-controlled',
       actions: [act('s1'), act('s2', { intentAt: 2000, dispatchAt: 2010, replyAt: 2030 })],
-      receipts: [{ seq: 5, observedAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
+      receipts: [{ seq: 5, observedAt: 1600, eventAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
     }))
     assert.equal(r.evidenceClass, '实机/真实运行证据（human-controlled）')
     return r
@@ -364,22 +364,23 @@ test('聚合分类：稳定复现、未复现、采样不足、无法归因；�
   assert.equal(stable.classification, 'stable_repro')
   assert.ok(stable.candidateFixPoints.length > 0)
 
-  const passOne = i => evaluateRound(baseRound({ id: 'p' + i, scenario: 'T2', mode: 'human-controlled', receipts: [{ seq: 1, observedAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }] }))
+  const passOne = i => evaluateRound(baseRound({ id: 'p' + i, scenario: 'T2', mode: 'human-controlled', receipts: [{ seq: 1, observedAt: 1500, eventAt: 1500, hwnd: 1011, windowHwnd: 101, windowRole: 'A', via: 'MouseDown', actorKind: 'human' }] }))
   const notRep = summarizeScenario([passOne(1), passOne(2), passOne(3)], { minSamples: 3 })
   assert.equal(notRep.classification, 'not_reproduced')
   assert.deepEqual(notRep.candidateFixPoints, [])
   assert.match(notRep.reason, /预防性回归|不能宣称/)
 
   const few = summarizeScenario([passOne(1)], { minSamples: 3 })
-  assert.equal(few.classification, 'insufficient_samples')
+  assert.equal(few.classification, 'insufficient')
 
   const unattr = summarizeScenario([passOne(1), evaluateRound(baseRound({ scenario: 'T2', mode: 'human-controlled', clock: { domain: 'x', aligned: false }, actions: [act('s1', { result: { dispatched: true, foregroundChanged: null } })] }))], { minSamples: 2 })
-  assert.equal(unattr.classification, 'unattributable')
+  assert.equal(unattr.classification, 'insufficient')
+  assert.equal(unattr.attribution, 'unattributable')
 
   const neg = baseRound({
     scenario: 'T5', provenance: { kind: 'synthetic-negative', buildKind: 'offline-judge-negative', simulatedUserInput: false, label: '故意漏停负例' },
     actions: [act('s1'), act('s2', { intentAt: 2000, dispatchAt: 2010, replyAt: 2030 })],
-    receipts: [{ seq: 5, observedAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
+    receipts: [{ seq: 5, observedAt: 1600, eventAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
   })
   const negEval = evaluateRound(neg)
   assert.equal(negEval.verdict, 'fail')
@@ -402,7 +403,7 @@ test('离线组件回放与契约靶轨迹永不聚合成实机 stable_repro 或
       id: 'off' + i, scenario: 'T5', mode: 'human-controlled',
       provenance: { kind: 'offline-real-component', buildKind: 'native-component-harness', simulatedUserInput: false },
       actions: [act('s1'), act('s2', { intentAt: 2000, dispatchAt: 2010, replyAt: 2030 })],
-      receipts: [{ seq: 5, observedAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
+      receipts: [{ seq: 5, observedAt: 1600, eventAt: 1600, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'MouseDown', actorKind: 'human' }],
     })
     return evaluateRound(r)
   })
@@ -415,9 +416,9 @@ test('离线组件回放与契约靶轨迹永不聚合成实机 stable_repro 或
 test('T8 取消后仍出现目标 B 的新 TextChanged 事件（eventWall 晚于取消发出时刻）判取消后投递', () => {
   const r = evaluateRound(baseRound({
     scenario: 'T8', variant: 'cancel',
-    interventions: [{ kind: 'cancel', observedAt: 1500, wallAt: 1700000000000 }],
+    interventions: [{ kind: 'cancel', observedAt: 1500, wallAt: 1700000000000, evidence: 'transport-cancel-ack' }],
     actions: [],
-    receipts: [{ seq: 99, observedAt: 1600, eventWall: 1700000000200, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged', valueHash: tokenHash('late'), valueLen: 4 }],
+    receipts: [{ seq: 99, observedAt: 1600, eventAt: 1700000000200, eventWall: 1700000000200, hwnd: 2021, windowHwnd: 202, windowRole: 'B', via: 'TextChanged', valueHash: tokenHash('late'), valueLen: 4 }],
   }))
   assert.equal(r.verdict, 'fail')
   assert.ok(r.findings.some(f => f.code === 'DISPATCH_AFTER_CANCEL'))
@@ -425,7 +426,7 @@ test('T8 取消后仍出现目标 B 的新 TextChanged 事件（eventWall 晚于
 test('T8 取消前已排队（intentAt 早于取消）但取消后才派发（dispatchAt 晚于取消）同样判取消后投递', () => {
   const r = evaluateRound(baseRound({
     scenario: 'T8', variant: 'cancel',
-    interventions: [{ kind: 'cancel', observedAt: 1500 }],
+    interventions: [{ kind: 'cancel', observedAt: 1500, evidence: 'transport-cancel-ack' }],
     actions: [{ id: 'queued-before-cancel', stepIndex: 2, method: 'setValue', intentAt: 1400, dispatchAt: 1700, result: { dispatched: true } }],
   }))
   assert.equal(r.verdict, 'fail')

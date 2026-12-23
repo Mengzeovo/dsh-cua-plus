@@ -41,7 +41,7 @@ test('buildScenarioPlan 按模式拆出无人/双Agent/人机项，没有人机�
 
 test('notCoveredEntry 与 assembleReport 严格隔离未覆盖记录与已执行判据，不混出通过或未复现', () => {
   const nc = notCoveredEntry({ scenarioId: 'T2', variant: 'a-click', mode: 'unattended', reason: '无人值守不模拟输入' })
-  assert.equal(nc.verdict, 'not-covered')
+  assert.equal(nc.verdict, 'not_covered')
   const pass = evaluateRound({
     id: 'x', scenario: 'T1', variant: 'unattended', topology: { kind: 'cross-app-native' }, mode: 'unattended',
     provenance: { kind: 'real-run', buildKind: 'baseline-unmodified', simulatedUserInput: false },

@@ -124,14 +124,14 @@ export function offlineBatchBridge(bt) {
     windows: { A: { role: 'A', hwnd: 101, windowId: '101', appHandle: 'appA' }, B: { role: 'B', hwnd: hwndB, windowId: bId, appHandle: aHandle } },
     runWindow: { startAt: 1000, endAt: 1310 },
     actions: [
-      { id: 'step1', batchId: 'b1', stepIndex: 0, targetRole: 'B', windowId: bId, hwnd: hwndB, method: 'setValue', intentAt: bt.step1ObserveClock, dispatchAt: bt.step1ObserveClock + 10, replyAt: bt.step1ObserveClock + 20, result: { dispatched: true, foregroundChanged: false }, errorCode: null },
-      { id: 'step2', batchId: 'b1', stepIndex: 1, targetRole: 'B', windowId: bId, hwnd: hwndB, method: 'setValue', intentAt: 1250, dispatchAt: bt.step2DispatchClock, replyAt: bt.step2DispatchClock, result: { dispatched: true, foregroundChanged: false }, errorCode: null },
+      { id: 'step1', batchId: 'b1', stepIndex: 0, targetRole: 'B', windowId: bId, hwnd: hwndB, method: 'setValue', treeReadAt: bt.step1ObserveClock - 5, intentAt: bt.step1ObserveClock, dispatchAt: bt.step1ObserveClock + 10, replyAt: bt.step1ObserveClock + 20, result: { dispatched: true, foregroundChanged: false }, errorCode: null },
+      { id: 'step2', batchId: 'b1', stepIndex: 1, targetRole: 'B', windowId: bId, hwnd: hwndB, method: 'setValue', treeReadAt: 1240, intentAt: 1250, dispatchAt: bt.step2DispatchClock, replyAt: bt.step2DispatchClock, result: { dispatched: true, foregroundChanged: false }, errorCode: null },
     ],
-    receipts: [{ seq: 1, observedAt: bt.externalTouchClock, hwnd: hwndB, windowHwnd: hwndB, windowRole: 'B', via: 'MouseDown', actorKind: 'external-input' }],
+    receipts: [{ seq: 1, eventAt: bt.externalTouchClock, observedAt: bt.externalTouchClock, hwnd: hwndB, windowHwnd: hwndB, windowRole: 'B', via: 'MouseDown', actorKind: 'external-input' }],
     nativePosts: null,
     foreground: { initialHwnd: 101, trajectory: [] },
     notices: { observed: 'native-take', rows: noticeRows },
     interventions: [],
-    outcome: { status: 'completed', stopReason: null, reportedAsTakeover: false, isolationClaimed: false, completedSteps: ['step1', 'step2'], expectedSteps: ['step1', 'step2'] },
+    outcome: { status: 'completed', stopReason: null, stopReasonObserved: true, reportedAsTakeover: false, isolationClaimed: false, completedSteps: ['step1', 'step2'], expectedSteps: ['step1', 'step2'] },
   }
 }

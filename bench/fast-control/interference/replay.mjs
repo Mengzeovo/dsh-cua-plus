@@ -39,7 +39,7 @@ export function replayGuest(guest) {
       if (savedCls !== g.summary.classification) {
         mismatches.push('分组 ' + g.key + ' classification 不一致：已存=' + savedCls + '，重算=' + g.summary.classification)
       }
-      for (const field of ['total', 'valid', 'pass', 'fail', 'insufficient', 'excludedSynthetic', 'excludedOffline']) {
+      for (const field of ['total', 'valid', 'pass', 'fail', 'insufficient', 'excludedSynthetic', 'excludedOffline', 'excludedUnknown']) {
         if ((savedCounts?.[field] ?? null) !== (g.summary.counts[field] ?? null)) {
           mismatches.push('分组 ' + g.key + ' counts.' + field + ' 不一致：已存=' + savedCounts?.[field] + '，重算=' + g.summary.counts[field])
         }
