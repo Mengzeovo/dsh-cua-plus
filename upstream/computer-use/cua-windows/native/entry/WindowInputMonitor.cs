@@ -30,16 +30,16 @@ internal static class WindowInputMonitor
         return root != 0 && Win32.GetWindowThreadProcessId(root, out var process) != 0 ? (root, process) : default;
     }
 
-    internal static void Keyboard(WindowActivity activity, long time)
+    internal static void Keyboard(WindowActivity activity, long time, Action<nint, uint, long>? guardSink = null)
     {
-        if (!activity.HasInterests) return;
+        if (!activity.HasInterests && guardSink is null) return;
         var thread = new Win32.GuiThreadInfo { Size = (uint)Marshal.SizeOf<Win32.GuiThreadInfo>() };
-        if (Win32.GetGUIThreadInfo(0, ref thread)) Record(activity, thread.Focus, time);
+        if (Win32.GetGUIThreadInfo(0, ref thread)) Record(activity, thread.Focus, time, guardSink);
     }
 
-    internal static void Mouse(WindowActivity activity, RawMouseButtons buttons, long time)
+    internal static void Mouse(WindowActivity activity, RawMouseButtons buttons, long time, Action<nint, uint, long>? guardSink = null)
     {
-        if ((buttons & (Press | Scroll)) == 0 || !activity.HasInterests) return;
+        if ((buttons & (Press | Scroll)) == 0 || (!activity.HasInterests && guardSink is null)) return;
         var thread = new Win32.GuiThreadInfo { Size = (uint)Marshal.SizeOf<Win32.GuiThreadInfo>() };
         if (!Win32.GetGUIThreadInfo(0, ref thread)) return;
         var position = GetMessagePos();
@@ -51,13 +51,16 @@ internal static class WindowInputMonitor
             if (route == RouteFocus) target = thread.Focus;
             else if (route != RoutePointer) return;
         }
-        Record(activity, target, time);
+        Record(activity, target, time, guardSink);
     }
 
-    private static void Record(WindowActivity activity, nint target, long time)
+    private static void Record(WindowActivity activity, nint target, long time, Action<nint, uint, long>? guardSink = null)
     {
         var root = Win32.GetAncestor(target, RootAncestor);
         if (root != 0 && Win32.GetWindowThreadProcessId(root, out var process) != 0)
+        {
+            guardSink?.Invoke(root, process, time);
             activity.External(root, process, time);
+        }
     }
 }

@@ -7,6 +7,12 @@ using DeepSeek.Cua.Protocol;
 using DeepSeek.Cua.Windows;
 using Json.Schema;
 
+if (args.Length == 1 && args[0] == "--batch-guard-probe")
+{
+    await DeepSeek.Cua.Windows.BatchGuardWireProbe.RunAsync();
+    return;
+}
+
 if (args.Length == 3 && args[0] == "--shared-job-child")
 {
     if (args[1] == "join") SharedJob.JoinCurrentProcess(args[2]);
@@ -114,6 +120,7 @@ foreach (var invalid in new[] { "null", "false", "0", "-1", "1.5", "2147483648",
 }
 handshakeConfig["inputGap"] = validGap;
 await ActivityChecks.Run(Check);
+BatchGuardChecks.Run(Check, Refuses);
 NotificationChecks.Run(Check);
 await NotificationCleanupChecks.Run(Check);
 AccessibilityTraversalChecks.Run(Check);

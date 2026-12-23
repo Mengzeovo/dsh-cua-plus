@@ -19,6 +19,7 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
     private bool unreadable;
     private readonly bool registered;
     private readonly WindowActivity activity;
+    internal Action<nint, uint, long>? GuardInputSink;
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Device { internal ushort Page, Usage; internal uint Flags; internal nint Target; }
@@ -93,9 +94,9 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
                 if (packet.Header.Type == 1)
                 {
                     Interlocked.Exchange(ref lastKeyboardInput, Math.Max(lastKeyboardInput, time));
-                    WindowInputMonitor.Keyboard(activity, time);
+                    WindowInputMonitor.Keyboard(activity, time, GuardInputSink);
                 }
-                else WindowInputMonitor.Mouse(activity, packet.Data.Buttons, time);
+                else WindowInputMonitor.Mouse(activity, packet.Data.Buttons, time, GuardInputSink);
             }
         }
         base.WndProc(ref message);

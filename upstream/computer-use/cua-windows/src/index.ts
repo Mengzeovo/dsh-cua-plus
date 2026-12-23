@@ -10,6 +10,8 @@ import { WindowsNativeRuntime } from './native-runtime.ts'
 import { windowsGuidance } from './guidance.ts'
 import { InputGapConfig } from './input-gap.ts'
 import { watchWindowActivity } from './recent-activity.ts'
+import { installBatchGuardBridge } from './batch-guard-bridge.ts'
+import { installFastControlGuard } from '../../../../fast-control/guard/index.mjs'
 import { windowsHost, prepareWsl, retainWslHelper } from './windows-host.ts'
 
 const CAPABILITIES: CuaStartupCapabilities = {
@@ -43,6 +45,8 @@ export interface Config extends CuaConfig {
   pollIntervalMs: number
   /** Maximum distinct UIA notifications per diff read. The Windows helper defaults to 50. */
   maxDiffNotifications?: number
+  /** Opt-in host gate for the in-batch fast guard task service. Default false: service refuses all tasks. */
+  fastGuardEnabled: boolean
 }
 
 /** Validate platform configuration before locating and launching the helper. */
@@ -60,6 +64,7 @@ export const Config = Schema.object({
   windowsPowerShellPath: Schema.string().min(1).default('powershell.exe'),
   pollIntervalMs: Schema.number().step(1).min(1).max(2 ** 31 - 1).default(25),
   maxDiffNotifications: Schema.number().step(1).min(1).max(2 ** 31 - 1),
+  fastGuardEnabled: Schema.boolean().default(false),
   textEventIntervalMs: CuaConfigFields.textEventIntervalMs.default(0),
   maxRequestBytes: CuaConfigFields.maxRequestBytes.max(2 ** 31 - 1),
   maxResponseBytes: CuaConfigFields.maxResponseBytes.max(2 ** 31 - 1),
@@ -98,7 +103,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const helperPath = await prepared
   controller.signal.throwIfAborted()
   const runtime = new WindowsNativeRuntime(ctx, config.pollIntervalMs, host === 'wsl' ? 'stdio' : 'pipe')
-  installCua(ctx, config, {
+  const nativeConfig = installCua(ctx, config, {
     helperPath,
     ...config.recentActivityWindowMs === 'off'
       ? { createChannel: (_owner, native) => runtime.connect({ ...native, inputGap: config.inputGap,
@@ -108,5 +113,11 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     capabilities: CAPABILITIES,
     disposeNative: () => runtime.dispose(), heldInputState: true,
     permissionParameters: (_method, permission) => ({ permission }),
+  })
+  const guardBridge = installBatchGuardBridge(ctx, config, nativeConfig, runtime)
+  installFastControlGuard(ctx, {
+    enabled: config.fastGuardEnabled === true,
+    nativeBridge: guardBridge,
+    transportLabel: 'dsh-cua-plus BatchGuard native lease + host PTC tools.cua',
   })
 }

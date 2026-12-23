@@ -1,0 +1,222 @@
+// Pure in-batch takeover guard checks: deterministic clock/window hooks, no desktop calls.
+using System.Text.Json;
+using DeepSeek.Cua.Protocol;
+
+namespace DeepSeek.Cua.Windows;
+
+internal static class BatchGuardChecks
+{
+    internal static void Run(Action<bool, string> check, Action<Action, string> refuses)
+    {
+        var now = 10_000L;
+        bool? locked = false;
+        nint foreground = 201;
+        var tokens = new Dictionary<nint, object?> { [101] = new object(), [202] = new object() };
+        var owners = new Dictionary<nint, nint> { [101] = 101, [202] = 202, [203] = 202, [301] = 301 };
+        var ownerConn = Guid.Parse("11111111-1111-1111-1111-111111111111");
+        var peerConn = Guid.Parse("22222222-2222-2222-2222-222222222222");
+        BatchGuard NewGuard() => new(new BatchGuardHooks(() => now, () => locked, () => foreground,
+            h => owners.GetValueOrDefault(h, h), (conn, app, h) => tokens.GetValueOrDefault(h)));
+        BatchGuardSpec Spec() => new(ownerConn, "appB", 202, 50, tokens[202]!, 30_000, foreground);
+
+        void RefuseCode(Action act, string expected, string label)
+        {
+            try { act(); check(false, label + " (expected " + expected + ")"); }
+            catch (NativeFailure e) { check(e.Code == expected, label + " (got " + e.Code + ": " + e.Message + ")"); }
+        }
+        {
+        }
+        Action Before(BatchGuard g, Guid conn, string method, nint? window = 202, string? direction = null) =>
+            () => g.BeforePerform(conn, method, window, BatchGuard.IsBusinessMethod(method, direction), now);
+
+        // 1. Arm validation and defaults.
+        {
+            var g = NewGuard();
+            RefuseCode(() => g.Arm(Spec() with { AppHandle = "" }), "INVALID_ARGUMENT", "Empty appHandle refused");
+            RefuseCode(() => g.Arm(Spec() with { Window = 0 }), "INVALID_ARGUMENT", "Zero window refused");
+            RefuseCode(() => g.Arm(Spec() with { ProcessId = 0 }), "INVALID_ARGUMENT", "Zero process refused");
+            RefuseCode(() => g.Arm(Spec() with { DurationMs = 999 }), "INVALID_ARGUMENT", "Too short duration refused");
+            RefuseCode(() => g.Arm(Spec() with { DurationMs = 120_001 }), "INVALID_ARGUMENT", "Too long duration refused");
+            foreground = 0;
+            RefuseCode(() => g.Arm(Spec()), "GUARD_FOREGROUND_UNKNOWN", "Zero baseline foreground refused");
+            foreground = 201; locked = true;
+            RefuseCode(() => g.Arm(Spec()), "SESSION_LOCKED", "Locked session cannot arm guard");
+            locked = null;
+            RefuseCode(() => g.Arm(Spec()), "SESSION_LOCKED", "Unknown session state cannot arm guard");
+            locked = false;
+            var s = g.Arm(Spec());
+            check(s.WindowId == "202" && s.Active && !s.Stopped, "Arm returns active binding for exact window");
+            check(s.BaselineForegroundRoot == 201, "Arm binds baseline foreground root");
+            RefuseCode(() => g.Arm(Spec()), "GUARD_TARGET_ALREADY_GUARDED", "Concurrent lease on same target refused");
+            var dis = g.Disarm(s.GuardId);
+            check(dis is { Stopped: false } && g.Status(s.GuardId) is null, "Disarm returns final status and removes lease");
+            check(g.Status("missing") is null && g.Disarm("missing") is null, "Unknown guard status/disarm return null");
+        }
+
+        // 2. Protected scope = B plus owned dialogs, excluding A and same-process unrelated windows.
+        {
+            var g = NewGuard();
+            var s = g.Arm(Spec());
+            g.OnExternalInput(101, 40, now + 10); // A window (different pid).
+            g.OnExternalInput(301, 50, now + 20); // Same PID unrelated popup (rootOwner != B).
+            check(g.Status(s.GuardId) is { Stopped: false }, "A and same-process unrelated popup input do not trip B guard");
+            check(g.Status(s.GuardId)!.Events.Count(e => e.Kind == "external-input") == 0, "Non-target input does not fill guard event buffer");
+            now += 100;
+            Before(g, ownerConn, "setValue")();
+            // Owned dialog (rootOwner 203 -> 202) touched by external user input.
+            now += 50;
+            g.OnExternalInput(203, 50, now);
+            var afterDialog = g.Status(s.GuardId)!;
+            check(afterDialog.Stopped && afterDialog.StopReason == "user-takeover" && afterDialog.StopCategory == "takeover" && afterDialog.ActorKind == "external-input",
+                "Owned dialog external touch latches user takeover with native actor kind");
+            Before(g, ownerConn, "getState")();
+            Before(g, ownerConn, "sendKeyEvent", 202, "up")();
+            Before(g, ownerConn, "toggleMouse", 202, "up")();
+            try { Before(g, ownerConn, "setValue")(); check(false, "Step 2 after dialog touch must be vetoed"); }
+            catch (NativeFailure e) { check(e.Code == "BATCH_GUARD_STOPPED" && e.Message.StartsWith("user-takeover"), "Veto carries stable reason code"); }
+            try { Before(g, ownerConn, "pressKey")(); check(false, "pressKey after takeover must be vetoed"); }
+            catch (NativeFailure e) { check(e.Code == "BATCH_GUARD_STOPPED", "pressKey also vetoed"); }
+            // Non-owner business request on B is not this task's call.
+            Before(g, peerConn, "setValue")();
+            // Non-target window on same connection not blocked by this lease.
+            Before(g, ownerConn, "setValue", 101)();
+            check(afterDialog.Events.Single(e => e.Kind == "stop").Detail.Contains("user-takeover"), "Stop event records first reason once");
+        }
+
+        // 3. intent < touch < dispatch: intent formed before touch, touch lands before perform check, side effect never runs.
+        {
+            var g = NewGuard();
+            var s = g.Arm(Spec());
+            var intents = new List<(string id, long intentAt)> { ("step1", now), ("step2", now + 20) };
+            var sideEffects = new List<string>();
+            void ExecuteBusiness(string id, long dispatchAt)
+            {
+                now = dispatchAt;
+                g.BeforePerform(ownerConn, "setValue", 202, true, now);
+                sideEffects.Add(id); // Stands in for actual native Perform side effect.
+                g.AfterPerform(ownerConn, 202, 50, now);
+            }
+            ExecuteBusiness("step1", now + 10);
+            var touchAt = now + 40;
+            now = touchAt;
+            g.OnExternalInput(202, 50, now);
+            now = touchAt + 50;
+            check(intents[1].intentAt < touchAt && now > touchAt, "Counterexample has intent < touch < attempted dispatch");
+            try { ExecuteBusiness("step2", now); check(false, "Step 2 must not reach side effect after intervening touch"); }
+            catch (NativeFailure e) { check(e.Code == "BATCH_GUARD_STOPPED", "Step 2 vetoed at native perform boundary"); }
+            check(sideEffects.SequenceEqual(new[] { "step1" }), "Independent side-effect ledger has only step 1, zero step 2 deliveries");
+            // Later touches must not rewrite first stop reason.
+            g.AfterPerform(peerConn, 202, 50, now + 5);
+            check(g.Status(s.GuardId)!.StopReason == "user-takeover", "First stop reason is preserved over later events");
+        }
+
+        // 4. Other agent vs self vs A activity independent criteria.
+        {
+            var g = NewGuard();
+            var s = g.Arm(Spec());
+            g.AfterPerform(peerConn, 101, 40, now + 10);
+            check(!g.Status(s.GuardId)!.Stopped, "Peer agent acting only on A does not stop B guard");
+            g.AfterPerform(peerConn, 203, 50, now + 20); // Peer on B dialog.
+            var st = g.Status(s.GuardId)!;
+            check(st.Stopped && st.StopReason == "peer-agent" && st.StopCategory == "other-agent" && st.ActorKind == "agent",
+                "Peer agent dispatch on B dialog latches peer-agent with agent actor kind");
+            RefuseCode(Before(g, ownerConn, "invoke"), "BATCH_GUARD_STOPPED", "Step vetoed after peer agent on dialog");
+        }
+
+        // 5. Self dispatches never self-trip; global busy is not native takeover and does not clear protection.
+        {
+            var g = NewGuard();
+            var s = g.Arm(Spec());
+            for (var i = 0; i < 20; i++) g.AfterPerform(ownerConn, 202, 50, now + i);
+            check(!g.Status(s.GuardId)!.Stopped, "Own Agent connection dispatches do not trip own guard");
+            check(g.Status(s.GuardId)!.Events.Count(e => e.Kind == "self-dispatch") == 20, "Self dispatches recorded distinctly");
+        }
+
+        // 6. Session lock/unknown, window rebuild, foreground change/unknown, expiry, disconnect, cancel latch.
+        {
+            foreach (var isNull in new[] { false, true })
+            {
+                locked = false; foreground = 201; var g = NewGuard();
+                var s = g.Arm(Spec());
+                locked = isNull ? null : true;
+                RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Session lock/unknown vetoes business");
+                check(g.Status(s.GuardId)!.StopReason == (isNull ? "session-unknown" : "session-locked"), "Session stop reason distinguishes unknown vs locked");
+                locked = false; g.Disarm(s.GuardId);
+            }
+            {
+                locked = false; foreground = 201; var g = NewGuard();
+                var s = g.Arm(Spec());
+                tokens[202] = new object(); // Rebuilt window instance with same HWND.
+                RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Window rebuild vetoes old instance binding");
+                check(g.Status(s.GuardId)!.StopReason == "window-changed", "Window rebuild stop reason");
+                tokens[202] = s; // restore below explicitly
+                tokens[202] = new object();
+                g.Disarm(s.GuardId);
+            }
+            {
+                var original = tokens[202]!; var g = NewGuard(); var s = g.Arm(Spec());
+                tokens[202] = null;
+                RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Destroyed HWND vetoes");
+                check(g.Status(s.GuardId)!.StopReason == "window-changed", "Destroyed window reason");
+                tokens[202] = original; g.Disarm(s.GuardId);
+            }
+            foreach (var fgAfter in new nint[] { 0, 555 })
+            {
+                foreground = 201; var g = NewGuard(); var s = g.Arm(Spec());
+                foreground = fgAfter;
+                RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Foreground unknown/changed vetoes");
+                check(g.Status(s.GuardId)!.StopReason == (fgAfter == 0 ? "foreground-unknown" : "foreground-changed"), "Foreground reason matches observation");
+                foreground = 201; // Returning to original foreground does NOT auto-clear latch.
+                RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Foreground recovery does not auto-resume");
+                foreground = 201; g.Disarm(s.GuardId);
+            }
+            {
+                foreground = 201; var g = NewGuard(); var s = g.Arm(Spec() with { DurationMs = 1000 });
+                now += 1000;
+                RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Expired monitor vetoes");
+                check(g.Status(s.GuardId)!.StopReason == "monitor-expired", "Expiry stop reason");
+            }
+            {
+                var g = NewGuard(); var s = g.Arm(Spec());
+                g.OnConnectionClosed(ownerConn);
+                check(g.Status(s.GuardId) is { Stopped: true, StopReason: "connection-closed", StopCategory: "disconnected" }, "Owner connection close latches disconnected stop");
+                RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Disconnected guard vetoes");
+            }
+            {
+                var g = NewGuard(); var s = g.Arm(Spec());
+                var gid = Guid.Parse(s.GuardId);
+                g.Cancel(gid, "grant-revoked", "revoked", "user");
+                g.Cancel(gid, "task-cancelled", "cancelled", "user");
+                check(g.Status(s.GuardId) is { Stopped: true, StopReason: "grant-revoked", StopCategory: "revoked" }, "Revoke latch keeps first reason over later cancel");
+                RefuseCode(Before(g, ownerConn, "invoke"), "BATCH_GUARD_STOPPED", "Revoked guard vetoes");
+                Before(g, ownerConn, "releaseHeldInputs")();
+            }
+        }
+
+        // 7. Strict wire arm params parsing (no self-reported baseline or extra fields).
+        {
+            var ok = BatchGuard.ParseArmParams(JsonDocument.Parse("{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":30000}").RootElement);
+            check(ok.AppHandle == "appB" && ok.Window == 202 && ok.DurationMs == 30000, "Valid arm params parsed");
+            foreach (var bad in new[] {
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":30000,\"authorized\":true}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":30000,\"baselineForegroundRoot\":\"1\"}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"abc\",\"durationMs\":30000}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"0\",\"durationMs\":30000}",
+                "{\"appHandle\":\"\",\"windowId\":\"202\",\"durationMs\":30000}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":100}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\"}",
+                "[]"
+            }) RefuseCode(() => BatchGuard.ParseArmParams(JsonDocument.Parse(bad).RootElement), "INVALID_ARGUMENT", "Invalid arm wire params refused: " + bad);
+        }
+
+        // 8. Business classifier excludes releases and reads, includes all input/foreground actions.
+        {
+            check(!BatchGuard.IsBusinessMethod("sendKeyEvent", "up") && !BatchGuard.IsBusinessMethod("toggleMouse", "up"), "Release events are not business input");
+            check(BatchGuard.IsBusinessMethod("sendKeyEvent", "down") && BatchGuard.IsBusinessMethod("toggleMouse", "down"), "Down events are business input");
+            foreach (var m in new[] { "getState", "listWindows", "listActions", "screenshot", "getHeldInputs", "releaseHeldInputs" })
+                check(!BatchGuard.IsBusinessMethod(m, null), m + " is not business input");
+            foreach (var m in new[] { "setValue", "invoke", "pressKey", "typeText", "click", "paste", "scroll", "drag", "activate", "show", "launchApp" })
+                check(BatchGuard.IsBusinessMethod(m, null), m + " is business input");
+        }
+    }
+}
