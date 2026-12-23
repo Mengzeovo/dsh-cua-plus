@@ -142,32 +142,43 @@ test('D 独立判读：3 个本轮 PDF 身份/完整性/格式/唯一性/页面�
   }
 })
 
-test('证据充分性：核对协议封存、任务卡哈希、版本、Plus 提交、唯一提供方、模型档位、清理与实测来源', () => {
-  const token = 'r-ev001'
-  const fx = docFixture(token)
-  const card = makeTaskCard('D0', {
-    roundToken: token, docNumbers: fx.docNumbers, downloadDir: 'C:/tmp/' + token,
-    expectedDocs: fx.expectedDocs, pageUrls: fx.expectedDocs.map(d => d.pageUrl), indexUrl: 'http://127.0.0.1:18080/?token=' + token,
-  })
+test('证据充分性：核对协议封存、任务卡哈希、slot 绑定、版本、Plus 提交、模型/预算/crossCheck、清理与实测来源', () => {
   const protocol = sealProtocol(createProtocol({
     model: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
-    costCap: { maxTotalTokens: 50000 }, pairsPerScenario: 1,
+    costCap: { maxTotalTokens: 50000, approvedBudget: true }, pairsPerScenario: 1,
   }))
+  const slot = protocol.slots.find(s => s.scenario === 'D0' && s.round === 1 && s.side === 'baseline')
+  const token = slot.roundToken
+  const fx = docFixture(token)
+  const card = makeTaskCard('D0', {
+    roundToken: token, docNumbers: fx.docNumbers, downloadDir: 'C:/Example/tmp/' + token,
+    expectedDocs: fx.expectedDocs, pageUrls: fx.expectedDocs.map(d => d.pageUrl), indexUrl: 'http://127.0.0.1:18080/?token=' + token,
+  })
   const identity = {
-    dshVersion: '0.3.0-rc.4',
-    plusVersion: '0.2.2',
+    side: 'baseline', dshVersion: '0.3.0-rc.4', plusVersion: '0.2.2',
     plusCommit: 'e417c971cffff76ce776121b6bb4977cb0375591',
     provider: {
-      entryId: 'cua-plus-windows', uniqueServer: true, helperPath: 'C:/lab/plus/dsh-cua-windows.exe', expectedHelperPath: 'C:/lab/plus/dsh-cua-windows.exe',
+      entryId: 'cua-plus-windows', uniqueServer: true, helperPath: 'C:/Example/plus/dsh-cua-windows.exe', expectedHelperPath: 'C:/Example/plus/dsh-cua-windows.exe',
       systemInput: false, sessionLocked: false, windowsProviderCount: 1,
     },
     model: { provider: 'deepseek-official', model: 'deepseek-flash', reasoningEffort: 'low' },
   }
   const receipt = {
-    provenance: 'measured', roundStartedAtMs: T0, files: fx.files, preexisting: [], pageEvents: fx.pageEvents,
+    provenance: 'measured', round: 1, slot: slot.slot, pairKey: slot.pairKey, positionInPair: slot.positionInPair,
+    protocolSha256: protocol.seal.sha256, cardSha256: card.cardSha256,
+    roundStartedAtMs: T0, files: fx.files, preexisting: [], pageEvents: fx.pageEvents,
     cleanup: { cleaned: true, remaining: [] }, stoppedBy: null,
   }
-  const ok = assessEvidence({ card, receipt, identity, protocol })
+  const timing = {
+    sessionId: 'sess-ev1', crossCheck: { ok: true, sessionIdMatch: true, reasonMatch: true }, steps: [],
+    models: {
+      observed: [{ provider: 'deepseek-official', model: 'deepseek-flash' }], observedEfforts: ['low'],
+      main: { responses: 1, failedAttempts: 0, totalAttempts: 1, usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 }, usageComplete: true },
+      mainAuxRequests: 1,
+    },
+  }
+  const baseArgs = { card, receipt, identity, protocol, timing, sessionEvidence: { present: true } }
+  const ok = assessEvidence(baseArgs)
   assert.equal(ok.result.pass, true)
   assert.equal(ok.evidenceComplete, true, JSON.stringify(ok.evidenceChecks))
   assert.equal(ok.provenance, 'measured')
@@ -189,9 +200,11 @@ test('证据充分性：核对协议封存、任务卡哈希、版本、Plus 提
     ['清理 remaining 缺字段（未核实剩余项）', r => { delete r.receipt.cleanup.remaining }, 'evidenceComplete'],
     ['清理 remaining 非空', r => { r.receipt.cleanup.remaining = ['leftover-pid'] }, 'evidenceComplete'],
     ['卡片被篡改', r => { r.card.prompt = r.card.prompt + '改动'; }, 'evidenceComplete'],
+    ['crossCheck 未过', r => { r.timing.crossCheck.ok = false }, 'evidenceComplete'],
+    ['超预算', r => { r.timing.models.main.usage.totalTokens = 99999 }, 'evidenceComplete'],
   ]
   for (const [name, mut, field] of mutations) {
-    const args = structuredClone({ card, receipt, identity, protocol })
+    const args = structuredClone(baseArgs)
     mut(args)
     const r = assessEvidence(args)
     assert.equal(r[field], false, name + ' 应导致 ' + field + ' = false')
@@ -199,7 +212,7 @@ test('证据充分性：核对协议封存、任务卡哈希、版本、Plus 提
   }
 
   // 结果判读失败但证据充分：属于明确未通过/超时，不混为证据不足
-  const failedResult = assessEvidence({ card, receipt: { ...structuredClone(receipt), files: fx.files.slice(0, 2), stoppedBy: 'timeout' }, identity, protocol })
+  const failedResult = assessEvidence({ ...baseArgs, receipt: { ...structuredClone(receipt), files: fx.files.slice(0, 2), stoppedBy: 'timeout' } })
   assert.equal(failedResult.result.pass, false)
   assert.equal(failedResult.evidenceComplete, true)
   assert.equal(failedResult.taskSuccess, false)

@@ -14,14 +14,25 @@ const protocol = sealProtocol(createProtocol({
 }))
 const pHash = protocol.seal.sha256
 
-const mkRun = (over = {}) => ({
-  scenario: 'D1', side: 'baseline', round: 1, plusCommit: BASE_COMMIT,
-  provenance: 'measured', protocolSha256: pHash,
-  evidenceComplete: true, taskSuccess: true, resultPass: true, timedOut: false, validity: 'valid',
-  endToEndMs: 1000, completeInstructionMsList: [100, 200],
-  mainAuxRequests: 20, totalRequestsComplete: true, totalRequests: 20,
-  ...over,
-})
+const mkRun = (over = {}) => {
+  const merged = {
+    scenario: 'D1', side: 'baseline', round: 1, plusCommit: BASE_COMMIT,
+    provenance: 'measured', protocolSha256: pHash,
+    evidenceComplete: true, taskSuccess: true, resultPass: true, timedOut: false, validity: 'valid',
+    endToEndMs: 1000, completeInstructionMsList: [100, 200],
+    mainAuxRequests: 20, totalRequestsComplete: true, totalRequests: 20,
+    ...over,
+  }
+  const s = protocol.slots.find(x => x.scenario === merged.scenario && x.round === merged.round && x.side === merged.side)
+  return {
+    ...merged,
+    slot: 'slot' in over ? over.slot : s?.slot,
+    pairKey: 'pairKey' in over ? over.pairKey : (s?.pairKey ?? (merged.scenario + '-r' + merged.round)),
+    positionInPair: 'positionInPair' in over ? over.positionInPair : s?.positionInPair,
+    roundToken: s?.roundToken ?? ('rt-' + merged.round),
+    taskBindingSha256: 'taskBindingSha256' in over ? over.taskBindingSha256 : 'a'.repeat(64),
+  }
+}
 
 test('最近秩分位数：取 ceil(p*n)-1，不预取整、偶数样本不取中间两值平均', () => {
   assert.equal(nearestRank([30, 10, 20, 40], 0.5), 20)

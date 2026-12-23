@@ -14,7 +14,7 @@ export function nearestRank(values, p) {
 const rate = (a, b) => b > 0 ? a / b : null
 const red = (base, cand) => (Number.isFinite(base) && base > 0 && Number.isFinite(cand)) ? 1 - cand / base : null
 
-function checkRounds(runs, { checkSide = null, checkCommit = null, protocolSha = null } = {}) {
+function checkRounds(runs, { checkSide = null, checkCommit = null, protocolSha = null, protocol = null } = {}) {
   const seenRounds = new Set()
   const seenSlots = new Set()
   for (const r of runs) {
@@ -34,6 +34,16 @@ function checkRounds(runs, { checkSide = null, checkCommit = null, protocolSha =
       if (r.side !== checkSide) throw new Error('混侧运行记录：期望 side=' + checkSide + '，收到 ' + r.side)
       if (r.plusCommit !== checkCommit) throw new Error('Plus 修订与预登记不符：期望 ' + checkCommit + '，收到 ' + r.plusCommit)
       if (r.protocolSha256 !== protocolSha) throw new Error('两侧运行协议哈希不一致，或运行使用了不同封存协议')
+      if (typeof r.slot !== 'string' || !r.slot) throw new Error('无效配对：运行记录缺预登记 slot')
+      if (typeof r.pairKey !== 'string' || !r.pairKey) throw new Error('无效配对：运行记录缺 pairKey')
+      if (!Number.isSafeInteger(r.positionInPair) || r.positionInPair < 1) throw new Error('无效配对：运行记录缺 positionInPair 位置')
+      if (protocol) {
+        const s = protocol.slots.find(x => x.slot === r.slot)
+        if (!s) throw new Error('无效配对：slot 不属于封存预登记 ' + r.slot)
+        if (s.scenario !== r.scenario || s.round !== r.round || s.side !== r.side || s.pairKey !== r.pairKey || s.positionInPair !== r.positionInPair) {
+          throw new Error('无效配对：运行 slot/轮次/pairKey/位置与封存预登记不符 ' + r.slot)
+        }
+      }
     }
   }
 }
@@ -60,6 +70,7 @@ export function summarizeRuns(runs, { expectedProvenance = 'measured' } = {}) {
     const evidenceInsufficient = list.filter(r => r.validity === 'evidence_insufficient').length
     const successEnd = okRuns.filter(r => Number.isFinite(r.endToEndMs)).map(r => r.endToEndMs)
     const instSamples = okRuns.flatMap(r => Array.isArray(r.completeInstructionMsList) ? r.completeInstructionMsList.filter(Number.isFinite) : [])
+    const knownModelSamples = list.flatMap(r => Array.isArray(r.knownModelMsList ?? r.completeInstructionMsList) ? (r.knownModelMsList ?? r.completeInstructionMsList).filter(Number.isFinite) : [])
     const reqSamples = okRuns.map(r => r.mainAuxRequests).filter(v => Number.isFinite(v))
     out[sc] = {
       started,
@@ -80,6 +91,11 @@ export function summarizeRuns(runs, { expectedProvenance = 'measured' } = {}) {
         p50: nearestRank(instSamples, 0.5), p95: nearestRank(instSamples, 0.95),
         basis: '成功轮内每步 completeInstructionMs（步骤开始到完整可用指令时延，单位毫秒，不是请求次数）',
       },
+      knownModelMsAllRuns: {
+        unit: 'ms', n: knownModelSamples.length,
+        p50: nearestRank(knownModelSamples, 0.5), p95: nearestRank(knownModelSamples, 0.95),
+        basis: '全部已启动轮（含失败步）的已知模型耗时 knownModelMs，缺已知值记缺不补齐',
+      },
       mainAuxRequests: {
         unit: '次/轮', n: reqSamples.length,
         p50: nearestRank(reqSamples, 0.5),
@@ -99,8 +115,8 @@ export function compareScenarios(baselineRuns, candidateRuns, { protocol, scenar
   verifyProtocol(protocol)
   assert.ok(protocol.candidateCommit, '双侧同期对照要求协议预登记 candidateCommit')
   const pHash = protocol.seal.sha256
-  checkRounds(baselineRuns, { checkSide: 'baseline', checkCommit: protocol.baseline.plusCommit, protocolSha: pHash })
-  checkRounds(candidateRuns, { checkSide: 'candidate', checkCommit: protocol.candidateCommit, protocolSha: pHash })
+  checkRounds(baselineRuns, { checkSide: 'baseline', checkCommit: protocol.baseline.plusCommit, protocolSha: pHash, protocol })
+  checkRounds(candidateRuns, { checkSide: 'candidate', checkCommit: protocol.candidateCommit, protocolSha: pHash, protocol })
 
   const out = {
     protocolSha256: pHash,
@@ -121,6 +137,22 @@ export function compareScenarios(baselineRuns, candidateRuns, { protocol, scenar
       throw new Error(`无效配对：场景 ${sc} 两侧轮次集合不一致（存在缺对侧轮或多余轮）`)
     }
     const rounds = [...bByRound.keys()].sort((a, b) => a - b)
+    for (const k of rounds) {
+      const b = bByRound.get(k), cc = cByRound.get(k)
+      if (b.pairKey !== cc.pairKey || b.slot === cc.slot) throw new Error('无效配对：同一轮两侧 pairKey 或 slot 身份矛盾')
+      if (new Set([b.positionInPair, cc.positionInPair]).size !== 2) throw new Error('无效配对：同一 pairKey 两侧 positionInPair 位置须为 1 和 2')
+      if (typeof b.taskBindingSha256 !== 'string' || !b.taskBindingSha256 || b.taskBindingSha256 !== cc.taskBindingSha256 || (b.roundToken !== undefined && b.roundToken !== cc.roundToken)) {
+        throw new Error('无效配对：两侧任务卡参数绑定 taskBindingSha256/roundToken 不一致')
+      }
+    }
+    const expectedBSlots = protocol.slots.filter(s => s.scenario === sc && s.side === 'baseline')
+    const expectedCSlots = protocol.slots.filter(s => s.scenario === sc && s.side === 'candidate')
+    const bSlotsSeen = new Set(bRuns.map(r => r.slot))
+    const cSlotsSeen = new Set(cRuns.map(r => r.slot))
+    const missingBaselineSlots = expectedBSlots.map(s => s.slot).filter(x => !bSlotsSeen.has(x))
+    const missingCandidateSlots = expectedCSlots.map(s => s.slot).filter(x => !cSlotsSeen.has(x))
+    const coverageComplete = missingBaselineSlots.length === 0 && missingCandidateSlots.length === 0 &&
+      bRuns.length === expectedBSlots.length && cRuns.length === expectedCSlots.length
     const bSum = summarizeRuns(bRuns)[sc]
     const cSum = summarizeRuns(cRuns)[sc]
 
@@ -155,13 +187,16 @@ export function compareScenarios(baselineRuns, candidateRuns, { protocol, scenar
     const totRed = totalReqComplete ? red(bTotMed, cTotMed) : null
 
     // 达标判定：总请求不全时 requestMeets70 必须为 null（不可判达标），绝不拿部分主辅计数冒充总请求达标
-    const requestMeets70 = (totalReqComplete && mainAuxRed !== null) ? mainAuxRed >= 0.70 : null
+    const requestMeets70 = (totalReqComplete && totRed !== null && Number.isFinite(totRed)) ? totRed >= 0.70 : null
     const notLower = (bSum.completionRate !== null && cSum.completionRate !== null) ? cSum.completionRate >= bSum.completionRate : null
     const minPairReq = protocol.targets?.minPairsPerScenario ?? 30
     const enoughPairs = bothSuccess.length >= minPairReq
     const undecidable = []
     if (pairRed === null) undecidable.push('端到端分母缺失或为 0 / 缺双方成功对')
-    if (requestMeets70 === null) undecidable.push('总请求遥测不全、专用模型请求未知或主辅次数缺失，不可判请求次数达标')
+    if (requestMeets70 === null) undecidable.push('总请求遥测不全、专用模型请求未知或次数缺失，不可判总请求次数降幅达标')
+    if (!enoughPairs) undecidable.push('双方成功配对数 ' + bothSuccess.length + ' 少于建议/预登记门槛 ' + minPairReq)
+    if (!coverageComplete) undecidable.push('双方存在漏跑的预登记轮次/slot，预登记覆盖不完整')
+    if (notLower !== true) undecidable.push('候选任务成功率低于旧版或无法核对，正确性/成功率退化不得判速度通过')
 
     out.scenarios[sc] = {
       baseline: bSum,
@@ -172,6 +207,9 @@ export function compareScenarios(baselineRuns, candidateRuns, { protocol, scenar
         bothSuccessPairs: bothSuccess.length,
         minPairRequired: minPairReq,
         enoughPairs,
+        coverageComplete,
+        missingBaselineSlots,
+        missingCandidateSlots,
       },
       bothSuccessEndToEnd: { unit: 'ms', n: bothSuccess.length, baselineMedianMs: bPairMed, candidateMedianMs: cPairMed },
       modelInstructionMs: {
@@ -194,10 +232,10 @@ export function compareScenarios(baselineRuns, candidateRuns, { protocol, scenar
         endToEndReduction: pairRed,
         endToEndMeets70: pairRed === null ? null : pairRed >= 0.70,
         modelInstructionMsReduction: instRed,
-        requestReduction: mainAuxRed,
+        requestReduction: totRed,
         requestMeets70,
-        advisoryVerdict: (pairRed === null || requestMeets70 === null) ? '证据不足'
-          : ((pairRed >= 0.70 && requestMeets70 === true) ? '通过' : '未通过'),
+        advisoryVerdict: ((pairRed !== null && pairRed < 0.70) || requestMeets70 === false) ? '未通过'
+          : (undecidable.length ? '证据不足' : '通过'),
         undecidableReason: undecidable.length ? undecidable.join('；') : null,
       },
       correctness: {
@@ -206,7 +244,8 @@ export function compareScenarios(baselineRuns, candidateRuns, { protocol, scenar
         notLower,
       },
       coverage: {
-        status: enoughPairs ? '通过' : '证据不足',
+        status: (enoughPairs && coverageComplete && notLower === true) ? '通过' : '证据不足',
+        coverageComplete,
         bothSuccessPairs: bothSuccess.length,
         requiredPairs: minPairReq,
         taskSuccessNotLower: notLower,

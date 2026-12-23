@@ -133,3 +133,17 @@ export function makeTaskCard(kind, context = {}) {
     constraints: { allowedBrowserWindow: '本轮独立浏览器窗口', downloadDir, timeoutMs: context.timeoutMs ?? 1200000 },
   })
 }
+
+// 两侧共享任务卡语义绑定摘要：排除本机动态端口/目录，只绑定任务类型、封存 roundToken 与目标身份/期望值。
+export function taskBindingHash(card) {
+  if (!card || typeof card !== 'object') throw new Error('taskBindingHash 需要任务卡')
+  const binding = {
+    kind: card.kind,
+    roundToken: card.roundToken ?? null,
+    windowTitle: card.kind === 'F' ? (card.windowTitle ?? null) : null,
+    docNumbers: card.kind !== 'F' ? (card.docNumbers ?? null) : null,
+    fields: card.expected?.fields ?? null,
+    docs: Array.isArray(card.expected?.docs) ? card.expected.docs.map(d => ({ docNo: d.docNo, sha256: d.sha256, size: d.size })) : null,
+  }
+  return sha256Text(canonicalJson(binding))
+}
