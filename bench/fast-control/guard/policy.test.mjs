@@ -10,7 +10,7 @@ const baseInput = () => ({
   appHandle: 'appB', windowId: '202',
   steps: [
     { method: 'setValue', params: { elementId: '1/2/101', value: 'v1' }, verifyContains: 'v1' },
-    { method: 'invoke', params: { elementId: '1/2/102' } },
+    { method: 'invoke', params: { elementId: '1/2/102' }, verifyContains: 'BTN_DONE_05' },
   ],
 })
 
@@ -41,6 +41,16 @@ test('纯策略：正常两步规范化剥离 snapshotId/useSystemInput 并保�
   assert.equal(v.value.steps[0].params.snapshotId, undefined)
   assert.equal(v.value.guardDurationMs > v.value.deadlineMs, true)
   assert.throws(() => { v.value.steps[0].method = 'activate' })
+})
+
+test('纯策略：缺少或空白 verifyContains 一律拒绝，不允许无条件当成功', () => {
+  const missing = baseInput(); delete missing.steps[0].verifyContains
+  assert.equal(validateTaskInput(missing).ok, false)
+  assert.equal(validateTaskInput(missing).code, 'VERIFICATION_REQUIRED')
+  const empty = baseInput(); empty.steps[1].verifyContains = ''
+  assert.equal(validateTaskInput(empty).code, 'VERIFICATION_REQUIRED')
+  const blank = baseInput(); blank.steps[0].verifyContains = '   '
+  assert.equal(validateTaskInput(blank).code, 'VERIFICATION_REQUIRED')
 })
 
 test('程序生成：注入字符串只作为 JSON 字面量，不产生可执行代码且语法有效', () => {

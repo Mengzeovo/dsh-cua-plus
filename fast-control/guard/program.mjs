@@ -51,7 +51,8 @@ const BUSY = new Set(__BUSY_JSON__);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const taskStart = Date.now();
 const obsLog = [];
-const codeFrom = e => { const m = String(e && e.message ? e.message : e); for (const c of KNOWN) if (m.includes(c)) return c; if (/aborted|cancelled/i.test(m)) return 'ABORTED'; return 'UNKNOWN_ERROR'; };
+const codeFrom = e => { const m = String(e && e.message ? e.message : e); const s = m.startsWith('Error: ') ? m.slice(7) : m; for (const c of KNOWN) if (s.startsWith(c + ':')) return c; if (/tool call aborted before dispatch|ABORTED_BEFORE_DISPATCH/i.test(s)) return 'ABORTED_BEFORE_DISPATCH'; if (/aborted|cancelled/i.test(s)) return 'ABORTED'; return 'UNKNOWN_ERROR'; };
+const classifyDispatchFailure = e => { const m = String(e && e.message ? e.message : e); const code = codeFrom(e); const notPerformed = code === 'ABORTED_BEFORE_DISPATCH' || code === 'BATCH_GUARD_STOPPED' || (BUSY.has(code) && /was not performed/i.test(m)); return { code, busy: notPerformed && BUSY.has(code), dispatched: notPerformed ? false : null }; };
 const treeOf = s => (s && typeof s.tree === 'string' ? s.tree : '');
 async function freshState() {
   const st = await tools.cua({ method: 'getState', params: { appHandle: SPEC.appHandle, windowId: SPEC.windowId, showDiff: false } });
@@ -62,43 +63,57 @@ async function freshState() {
   if (!st || String(st.windowId) !== SPEC.windowId || !snap) return { ok: false, code: 'OBSERVATION_MISMATCH', at };
   return { ok: true, tree, snapshotId: snap, at };
 }
+function stopAttempt(rec, a, extra) {
+  rec.attempts.push(Object.assign({ attempt: a, intentAt: null, dispatched: false }, extra));
+  rec.stoppedEarly = true; rec.stopCode = extra.errorCode || 'stopped';
+  return rec;
+}
 async function runStep(idx) {
   const step = SPEC.steps[idx];
-  const rec = { step: idx + 1, method: step.method, attempts: [], verified: false, lastVerifiedStepCandidate: false, stoppedEarly: false, skippedBeforeDispatch: false };
+  const rec = { step: idx + 1, method: step.method, attempts: [], verified: false, lastVerifiedStepCandidate: false, stoppedEarly: false, skippedBeforeDispatch: false, stopCode: null };
   for (let a = 0; a <= SPEC.busyRetry.maxRetries; a++) {
-    if (Date.now() - taskStart >= SPEC.deadlineMs) { rec.attempts.push({ attempt: a, intentAt: Date.now(), dispatched: false, errorCode: 'TASK_DEADLINE_EXCEEDED' }); rec.stoppedEarly = true; return rec; }
+    if (Date.now() - taskStart >= SPEC.deadlineMs) return stopAttempt(rec, a, { errorCode: 'TASK_DEADLINE_EXCEEDED' });
     let fresh;
     try { fresh = await freshState(); }
-    catch (e) { const c = codeFrom(e); rec.attempts.push({ attempt: a, treeReadAt: Date.now(), dispatched: false, errorCode: c, stage: 'pre-observe' }); rec.stoppedEarly = true; return rec; }
-    if (!fresh.ok) { rec.attempts.push({ attempt: a, treeReadAt: fresh.at, dispatched: false, errorCode: fresh.code, stage: 'pre-observe' }); rec.stoppedEarly = true; return rec; }
+    catch (e) { return stopAttempt(rec, a, { treeReadAt: Date.now(), errorCode: codeFrom(e), stage: 'pre-observe' }); }
+    if (!fresh.ok) return stopAttempt(rec, a, { treeReadAt: fresh.at, errorCode: fresh.code, stage: 'pre-observe' });
     if (step.params.elementId && !fresh.tree.includes('[' + step.params.elementId + ']')) {
-      rec.attempts.push({ attempt: a, treeReadAt: fresh.at, intentAt: null, dispatched: false, errorCode: 'ELEMENT_NOT_IN_FRESH_OBSERVATION', elementVerifiedInTree: false });
-      rec.staleObservationRefused = true; rec.stoppedEarly = true; return rec;
+      rec.staleObservationRefused = true;
+      return stopAttempt(rec, a, { treeReadAt: fresh.at, errorCode: 'ELEMENT_NOT_IN_FRESH_OBSERVATION', elementVerifiedInTree: false });
     }
+    if (typeof step.verifyContains !== 'string' || step.verifyContains.trim().length === 0)
+      return stopAttempt(rec, a, { treeReadAt: fresh.at, errorCode: 'VERIFICATION_REQUIRED', verificationIndependent: false });
+    if (fresh.tree.includes(step.verifyContains))
+      return stopAttempt(rec, a, { treeReadAt: fresh.at, errorCode: 'VERIFICATION_PREEXISTING', verificationIndependent: false });
     const params = Object.assign({}, step.params, { appHandle: SPEC.appHandle, windowId: SPEC.windowId });
     if (step.method === 'setValue' || step.method === 'invoke') params.snapshotId = fresh.snapshotId;
     const intentAt = Date.now();
-    let res = null, errCode = null;
+    let res = null, failure = null, errCode = null;
     let errMsg = null;
-    try { res = await tools.cua({ method: step.method, params }); } catch (e) { errCode = codeFrom(e); errMsg = String(e && e.message ? e.message : e).slice(0, 240); }
+    try { res = await tools.cua({ method: step.method, params }); } catch (e) { failure = classifyDispatchFailure(e); errCode = failure.code; errMsg = String(e && e.message ? e.message : e).slice(0, 240); }
     const replyAt = Date.now();
     if (errCode === null) {
       const dispatched = res && res.dispatched === false ? false : true;
       const fc = res && typeof res.foregroundChanged === 'boolean' ? res.foregroundChanged : null;
       rec.attempts.push({ attempt: a, treeReadAt: fresh.at, intentAt, replyAt, dispatched, foregroundChanged: fc, errorCode: null, snapshotId: fresh.snapshotId });
-      if (!dispatched) { rec.stoppedEarly = true; return rec; }
+      if (!dispatched) { rec.stoppedEarly = true; rec.stopCode = 'not-dispatched'; return rec; }
       let verified = false, verifyCode = null;
-      try { const post = await freshState(); verified = !step.verifyContains || post.tree.includes(step.verifyContains); }
+      try { const post = await freshState(); verified = post.tree.includes(step.verifyContains) && !fresh.tree.includes(step.verifyContains); }
       catch (e) { verifyCode = codeFrom(e); }
-      rec.verified = verified; rec.lastVerifiedStepCandidate = verified && fc !== true; rec.verifyErrorCode = verifyCode;
-      if (fc === true || !verified) { rec.stoppedEarly = true; return rec; }
+      rec.verified = verified;
+      rec.lastVerifiedStepCandidate = verified && fc === false;
+      rec.verifyErrorCode = verifyCode;
+      if (!rec.lastVerifiedStepCandidate) {
+        rec.stoppedEarly = true;
+        rec.stopCode = fc === true ? 'foreground-changed' : (fc === null ? 'foreground-unknown' : (verifyCode || 'verification-failed'));
+        return rec;
+      }
       return rec;
     }
-    const busy = BUSY.has(errCode);
-    const unknownOutcome = errCode === 'NATIVE_TIMEOUT' || errCode === 'NATIVE_CANCELLED' || errCode === 'NATIVE_CLEANUP';
-    rec.attempts.push({ attempt: a, treeReadAt: fresh.at, intentAt, replyAt, dispatched: unknownOutcome ? null : false, errorCode: errCode, errorMessage: errMsg, busy, unknownOutcome });
-    if (busy && a < SPEC.busyRetry.maxRetries && Date.now() - taskStart < SPEC.deadlineMs) { await sleep(SPEC.busyRetry.delayMs); continue; }
-    rec.stoppedEarly = true; return rec;
+    const disp = failure.dispatched;
+    rec.attempts.push({ attempt: a, treeReadAt: fresh.at, intentAt, replyAt, dispatched: disp, errorCode: errCode, errorMessage: errMsg, busy: failure.busy, unknownOutcome: disp === null });
+    if (disp === false && failure.busy && a < SPEC.busyRetry.maxRetries && Date.now() - taskStart < SPEC.deadlineMs) { await sleep(SPEC.busyRetry.delayMs); continue; }
+    rec.stoppedEarly = true; rec.stopCode = errCode; return rec;
   }
   return rec;
 }
@@ -123,16 +138,11 @@ try {
     if (!summary.stopReason) { const r2 = await runStep(1); summary.steps.push(r2); }
     else summary.steps.push({ step: 2, method: SPEC.steps[1].method, attempts: [], verified: false, stoppedEarly: false, skippedBeforeDispatch: true });
   } else {
-    const last = r1.attempts[r1.attempts.length - 1] || {};
     summary.steps.push({ step: 2, method: SPEC.steps[1].method, attempts: [], verified: false, stoppedEarly: false, skippedBeforeDispatch: true });
-    if (last.errorCode) summary.stopReason = last.errorCode;
-    else if (!r1.verified) summary.stopReason = 'verification-failed';
+    if (r1.stopCode) summary.stopReason = r1.stopCode;
   }
   const r2 = summary.steps[1];
-  if (r2 && r2.attempts.length && !summary.stopReason) {
-    const last = r2.attempts[r2.attempts.length - 1];
-    if (!r2.lastVerifiedStepCandidate) summary.stopReason = last.errorCode || (r2.verified ? 'foreground-changed' : 'verification-failed');
-  }
+  if (r2 && r2.attempts.length && !summary.stopReason && r2.stopCode) summary.stopReason = r2.stopCode;
 } catch (fatal) { summary.stopReason = summary.stopReason || codeFrom(fatal); }
 summary.treeReads = obsLog.slice(-80);
 const line = 'GUARD05_RESULT=' + JSON.stringify(summary);

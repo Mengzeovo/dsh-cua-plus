@@ -2,7 +2,7 @@
 import { randomUUID } from 'node:crypto'
 import {
   BUSINESS_ALLOWED_METHODS, BUSY_CODES, OUTCOME_LABELS, READ_METHODS, RELEASE_METHODS,
-  extractErrorCode, isReleaseAction, isTaskBusinessMethod, resolveTerminalState, validateTaskInput,
+  classifyToolFailure, extractErrorCode, isReleaseAction, isTaskBusinessMethod, resolveTerminalState, validateTaskInput,
 } from './policy.mjs'
 import { PROGRAM_MARKERS, buildPreflightProgram, buildTwoStepProgram } from './program.mjs'
 
@@ -66,7 +66,7 @@ export function installFastControlGuard(ctx, options = {}) {
     realHumanInterventionTested: false,
   })
   const active = new Map()
-  const tools = typeof ctx.get === 'function' ? ctx.get('tools') : tools
+  const tools = typeof ctx.get === 'function' ? ctx.get('tools') : undefined
   if (!tools || typeof tools.execute !== 'function') throw new Error('cuaFastGuard 需要宿主 tools 服务')
 
   const taskFor = exec => {
@@ -80,6 +80,7 @@ export function installFastControlGuard(ctx, options = {}) {
   })
 
   const disposers = []
+  if (enabled) {
   if (typeof tools?.guard === 'function') {
     disposers.push(tools.guard(exec => {
       const t = taskFor(exec)
@@ -154,7 +155,8 @@ export function installFastControlGuard(ctx, options = {}) {
           atMs: Date.now(),
           isError: Boolean(result.isError),
           errorCode: result.isError ? (result.error?.info?.code ?? extractErrorCode(result.error?.message)) : null,
-          dispatched: !result.isError && result.value && typeof result.value === 'object' ? (result.value.dispatched !== false) : (!result.isError),
+          dispatched: result.isError ? (classifyToolFailure({ message: result.error?.message, code: result.error?.info?.code }).definitelyNotDispatched ? false : null)
+            : (result.value && typeof result.value === 'object' ? result.value.dispatched === true : false),
           foregroundChanged: !result.isError && result.value && typeof result.value === 'object' && typeof result.value.foregroundChanged === 'boolean'
             ? result.value.foregroundChanged : null,
         })
@@ -167,10 +169,11 @@ export function installFastControlGuard(ctx, options = {}) {
     for (const t of active.values()) t.abort('plugin-disposed', 'cancelled', 'control')
     active.clear()
   }, 'fast-control.guard')
+  }
 
   async function runTwoStep(input) {
     if (!enabled) {
-      return { ...refusal('FAST_GUARD_DISABLED', 'not-executed', { provenance }), summaryZh: '快速批内让权功能默认关闭（宿主未启用 fastGuardEnabled）' }
+      return { ...refusal('FAST_GUARD_DISABLED', 'not-executed', { provenance }), summaryZh: '快速批内让权未启用（生产提供方硬禁用；仅隔离无桌面组件测试可显式构造入口）' }
     }
     const v = validateTaskInput(input)
     if (!v.ok) return { ...refusal(v.code, 'not-executed', { provenance }), summaryZh: v.message }
@@ -309,9 +312,10 @@ export function installFastControlGuard(ctx, options = {}) {
     const allAttempts = steps.flatMap(s => Array.isArray(s.attempts) ? s.attempts : [])
     const programDispatchedCount = allAttempts.filter(a => a.dispatched === true).length
     const pipelineBusiness = t.toolResults.filter(r => BUSINESS_ALLOWED_METHODS.includes(r.method))
-    const businessDispatchedCount = pipelineBusiness.filter(r => !r.isError && r.dispatched !== false).length
-    const unknownBusinessResults = allAttempts.filter(a => a.dispatched === null || UNKNOWN_CODES.has(a.errorCode)).length
-      + t.toolResults.filter(r => r.isError && UNKNOWN_CODES.has(r.errorCode)).length
+    const businessDispatchedCount = pipelineBusiness.filter(r => !r.isError && r.dispatched === true).length
+    const programUnknown = allAttempts.filter(a => a.dispatched === null || UNKNOWN_CODES.has(a.errorCode)).length
+    const hostUnknown = t.toolResults.filter(r => BUSINESS_ALLOWED_METHODS.includes(r.method) && r.isError && r.dispatched !== false).length
+    const unknownBusinessResults = Math.max(programUnknown, hostUnknown)
 
     const completedSteps = []
     for (const s of steps) {
@@ -351,6 +355,8 @@ export function installFastControlGuard(ctx, options = {}) {
       else if (errCode && ['NATIVE_CLOSED', 'NATIVE_EOF', 'NATIVE_EXITED', 'NATIVE_IO', 'STALE_APP'].includes(errCode)) { stopReason = errCode; stopCategory = 'disconnected'; actorKind = 'system' }
       else if (errCode === 'ELEMENT_NOT_IN_FRESH_OBSERVATION') { stopReason = errCode; stopCategory = 'observation-stale'; actorKind = 'unknown' }
       else if (errCode === 'foreground-changed') { stopReason = 'foreground-changed'; stopCategory = 'foreground-changed'; actorKind = 'unknown' }
+      else if (errCode === 'foreground-unknown') { stopReason = 'foreground-unknown'; stopCategory = 'foreground-unknown'; actorKind = 'unknown' }
+      else if (errCode === 'VERIFICATION_PREEXISTING' || errCode === 'VERIFICATION_REQUIRED') { stopReason = errCode; stopCategory = 'verification'; actorKind = 'unknown' }
       else if (errCode === 'verification-failed') { stopReason = 'verification-failed'; stopCategory = 'verification'; actorKind = 'unknown' }
       else if (errCode && (taskAbort.signal.aborted || ['ABORTED', 'ABORTED_BEFORE_DISPATCH', 'BATCH_GUARD_STOPPED'].includes(errCode))) { stopReason = 'task-aborted'; stopCategory = 'cancelled' }
       else if (completedSteps.length < 2 && outerError) { stopReason = errCode || 'OUTER_PROGRAM_FAILED'; stopCategory = 'source-unknown' }

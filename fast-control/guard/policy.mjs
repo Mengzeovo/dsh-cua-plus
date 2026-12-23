@@ -10,6 +10,7 @@ export const KNOWN_ERROR_CODES = Object.freeze([
   'NATIVE_CANCELLED', 'NATIVE_TIMEOUT', 'NATIVE_CLOSED', 'NATIVE_EOF', 'NATIVE_EXITED', 'NATIVE_IO',
   'ABORTED_BEFORE_DISPATCH', 'ABORTED', 'SESSION_LOCKED', 'PERMISSION_DENIED', 'STALE_APP', 'STALE_SNAPSHOT',
   'WINDOW_CHANGED', 'FOREGROUND_REQUIRED', 'GUARD_NOT_FOUND',
+  'VERIFICATION_REQUIRED', 'VERIFICATION_PREEXISTING',
 ])
 
 const KNOWN_SET = new Set(KNOWN_ERROR_CODES)
@@ -21,18 +22,24 @@ const WIN_RE = /^[1-9][0-9]*$/
 
 export function extractErrorCode(message) {
   const text = String(message ?? '')
-  for (const code of KNOWN_ERROR_CODES) if (text.includes(code)) return code
-  if (/ABORT_ERR|operation was aborted|operation cancelled|native operation cancelled/i.test(text)) return 'ABORTED'
+  const s = text.startsWith('Error: ') ? text.slice(7) : text
+  // 锚定消息前缀机器码，避免正文或包装日志中仅提到 USER_ACTIVE 等字样被误当作准入/停发错误码
+  for (const code of KNOWN_ERROR_CODES) if (s.startsWith(code + ':')) return code
+  if (/tool call aborted before dispatch|ABORTED_BEFORE_DISPATCH/i.test(s)) return 'ABORTED_BEFORE_DISPATCH'
+  if (/ABORT_ERR|operation was aborted|operation cancelled|native operation cancelled/i.test(s)) return 'ABORTED'
   return 'UNKNOWN_ERROR'
 }
 
 export const isReleaseAction = (method, direction) => RELEASE_METHODS.includes(method) && direction === 'up'
 export const isTaskBusinessMethod = method => ALLOWED_SET.has(method)
 
-/** 程序内外层读取共享的错误归类：返回机器码与是否属于明确未派发的输入繁忙。 */
-export function classifyToolFailure({ message, code } = {}) {
+/** 程序内外层读取共享的错误归类：只有明确证明未派发的失败才标 dispatched=false；其余一律结果未知，绝不补发。 */
+export function classifyToolFailure({ message, code, dispatched } = {}) {
   const c = code && KNOWN_SET.has(code) ? code : extractErrorCode(message)
-  return { code: c, busy: BUSY_SET.has(c), definitelyNotDispatched: BUSY_SET.has(c) || c === 'ABORTED_BEFORE_DISPATCH' || c.startsWith('BATCH_GUARD') }
+  const text = String(message ?? '')
+  const definitelyNotDispatched = dispatched === false || c === 'ABORTED_BEFORE_DISPATCH' || c === 'BATCH_GUARD_STOPPED'
+    || (BUSY_SET.has(c) && /was not performed/i.test(text))
+  return { code: c, busy: BUSY_SET.has(c) && definitelyNotDispatched, definitelyNotDispatched }
 }
 
 function plainObject(v) { return v !== null && typeof v === 'object' && !Array.isArray(v) && Object.getPrototypeOf(v) === Object.prototype }
@@ -92,9 +99,9 @@ export function validateTaskInput(input) {
       return fail('METHOD_NOT_ALLOWED', `步骤 ${i + 1} 方法不在后台快速白名单内: ${String(raw?.method)}`)
     const sp = sanitizeStepParams(raw.params ?? {}, input.appHandle, input.windowId, raw.method)
     if (sp.error) return fail(sp.error.code, sp.error.message)
-    const verifyContains = raw.verifyContains === undefined ? null : raw.verifyContains
-    if (verifyContains !== null && (typeof verifyContains !== 'string' || verifyContains.length > 200))
-      return fail('INVALID_TASK_INPUT', 'verifyContains 必须为不超过 200 字的字符串')
+    if (typeof raw.verifyContains !== 'string' || raw.verifyContains.trim().length === 0 || raw.verifyContains.length > 200)
+      return fail('VERIFICATION_REQUIRED', '每步必须提供非空 verifyContains（1-200 字）作为本轮新增结果证据，禁止无条件判成功')
+    const verifyContains = raw.verifyContains
     steps.push(Object.freeze({ method: raw.method, params: Object.freeze(sp.params), verifyContains }))
   }
 
@@ -145,6 +152,8 @@ export function resolveTerminalState(summary) {
     || summary.stopCategory === 'disconnected' || summary.stopCategory === 'monitor-expired' || summary.stopCategory === 'foreground-unknown') {
     return { outcome: 'yielded' }
   }
+  if ((summary.stopReason === 'VERIFICATION_PREEXISTING' || summary.stopReason === 'VERIFICATION_REQUIRED') && (summary.businessDispatchedCount ?? 0) === 0)
+    return { outcome: 'not-executed' }
   if (summary.stopCategory === 'busy' || summary.stopCategory === 'condition-timeout' || summary.stopCategory === 'observation-stale'
     || summary.stopCategory === 'verification' || summary.stopReason === 'input-busy' || summary.busyRefused) {
     return { outcome: 'needs-confirmation' }
