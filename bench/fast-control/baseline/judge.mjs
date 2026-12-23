@@ -209,7 +209,7 @@ export function assessEvidence({ card, receipt = {}, identity = {}, protocol, ti
   const sessionModelsOk = Array.isArray(observed) && observed.length > 0 &&
     observed.every(o => o && o.provider === pm.provider && o.model === pm.model)
   const observedEfforts = timing?.models?.observedEfforts
-  const effortObsOk = pm.reasoningEffort === null || !Array.isArray(observedEfforts) || observedEfforts.length === 0 || observedEfforts.includes(pm.reasoningEffort)
+  const effortObsOk = pm.reasoningEffort === null || (Array.isArray(observedEfforts) && observedEfforts.length > 0 && observedEfforts.every(e => e === pm.reasoningEffort))
   checks.push(boolCheck('model_and_effort', modelMatch && sessionModelsOk && effortObsOk, '主模型或推理档位与预登记不符，或会话内未观察到匹配的主模型'))
 
   const mainM = timing?.models?.main
@@ -217,11 +217,16 @@ export function assessEvidence({ card, receipt = {}, identity = {}, protocol, ti
     Number.isSafeInteger(mainM.responses) && Number.isSafeInteger(mainM.failedAttempts) &&
     Number.isFinite(timing?.models?.mainAuxRequests)
   checks.push(boolCheck('model_attempts_observed', attemptsOk, '会话模型尝试/响应计数未观察到或为 0/null'))
-  checks.push(boolCheck('session_cross_check', Boolean(
+  const crossOk = Boolean(
     timing && timing.crossCheck && timing.crossCheck.ok === true &&
     timing.crossCheck.sessionIdMatch === true && timing.crossCheck.reasonMatch === true &&
     typeof timing.sessionId === 'string' && timing.sessionId.length > 0
-  ), '缺 sessionId 或 session 日志与 host.jsonl 的 crossCheck/sessionId/reason 交叉核对未通过'))
+  )
+  const receiptSessionOk = provenance !== 'measured' || (
+    Boolean(timing && typeof timing.sessionId === 'string' && timing.sessionId.length > 0) &&
+    typeof receipt.sessionId === 'string' && receipt.sessionId.length > 0 && receipt.sessionId === timing?.sessionId
+  )
+  checks.push(boolCheck('session_cross_check', crossOk && receiptSessionOk, '缺 sessionId、crossCheck 未通过，或 measured 回执 sessionId 缺失/与持久会话日志 sessionId 不一致'))
 
   checks.push(boolCheck('cleanup', receipt.cleanup?.cleaned === true &&
     Array.isArray(receipt.cleanup?.remaining) && receipt.cleanup.remaining.length === 0, '本轮清理未确认或 remaining 未核实为空'))

@@ -25,9 +25,9 @@
 
 - `grant`（必须显式给出，默认拒绝）：
   - `enabled: true`（缺省/false 一律拒 `FAST_ROUTE_DISABLED`）；
-  - `route: { provider, model }`：非主模型的精确路线（插件从不自动改写或回落到 `mainRoute`）；
+  - `route: { provider, model }`：非主模型的精确路线（插件从不自动改写或回落到 `mainRoute`）。必须与 `mainRoute` 的 `provider/model` 不同：相同拒 `NON_MAIN_ROUTE_REQUIRED`；`mainRoute` 缺失或缺非空 `provider`/`model` 基准信息时拒 `MAIN_ROUTE_UNKNOWN`（在 `startTask` 冻结主路线快照，调用方后续改写原对象无效）；
   - `dataDestination`：必须等于 `route.provider`（精确绑定该 provider 路由身份作为获准数据去向，否则拒 `DESTINATION_NOT_ALLOWED`）；
-  - `permissionSource`：非空许可来源字符串（写入审计，如 `'user-explicit-task-optin'`）；
+  - `permissionSource`：安全标识符格式的许可来源（`^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$`，如 `'user-explicit-task-optin'`）；含空格、路径或任意敏感文本的值直接拒 `INVALID_GRANT` 且审计中记为 `null`；
   - `reasoningEffort` 与 `reasoningEfforts`：指定档位必须在任务许可档位列表内（否则 `EFFORT_NOT_ALLOWED`），且仍须通过宿主 `prepareCall` 对模型能力的真实校验（不支持则 `EFFORT_UNSUPPORTED`，绝不改高档位或换模型）；
   - 上限：`maxInputBytes <= 16384`、`maxOutputTokens <= 1024`、`timeoutMs <= 60000`、可选 `maxHistoryTurns <= 4`（默认 2）、可选 `maxCalls`（单任务模型 prompt 派发次数额度，默认 32，上限 1000，超额拒 `CALL_QUOTA_EXCEEDED`）、可选 `expiresAtMs`（过期拒 `GRANT_EXPIRED`）。超出硬上限拒 `INVALID_GRANT`。
   - **冻结快照**：`startTask` 立即深拷贝并冻结 `grant`（含 `route`、`reasoningEfforts`），外部随后篡改原对象或嵌套数组不会改变任务路线、档位、超时或额度。
@@ -50,15 +50,17 @@
 
 ## 4. 脱敏、有界上下文、结构化输出与取消隔离
 
-- **脱敏与最小化**：只发送子目标、候选角色、标签、状态及本地生成编号；对 `subgoal` 与全部候选字段（含 `role`、`label`、`state`）统一做不可脱敏拦截（PEM 私钥块或 `options.unredactablePatterns` 命中拒 `UNREDACTABLE_CONTENT`）和脱敏；自动脱敏含空格的带引号/未闭合 Windows/POSIX/UNC 路径（不在空格处截断泄漏私有目录名）、明文 `password=`/`password:`/`密码：`/`密码是` 形式、`Bearer <token>`、邮箱、`sk-`/`ghp_` 类令牌、URL、≥12 位连续数字。原始字段长度在脱敏前受限（`subgoal <= 2000`、`role <= 64`、`label <= 512`、`state <= 128` 字符），脱敏前的超大字段直接拒 `INPUT_TOO_LARGE`。
+- **脱敏与最小化**：只发送子目标、候选角色、标签、状态及本地生成编号；对 `subgoal` 与全部候选字段（含 `role`、`label`、`state`）统一做不可脱敏拦截（PEM 私钥块或 `options.unredactablePatterns` 命中拒 `UNREDACTABLE_CONTENT`）和脱敏；自动脱敏 Windows 盘符、UNC、以及任意 POSIX 绝对路径（含 `/Users`、`/root`、`/opt`、`/mnt`、`/var` 等前缀与非特定前缀，防止非白名单目录漏出）、`http(s)://`/`file://` URL、明文 `password=`/`password:`/`密码：`/`密码是` 形式、`Bearer <token>`、邮箱、`sk-`/`ghp_` 类令牌、URL、≥12 位连续数字。原始字段长度在脱敏前受限（`subgoal <= 2000`、`role <= 64`、`label <= 512`、`state <= 128` 字符），脱敏前的超大字段直接拒 `INPUT_TOO_LARGE`。
 - **候选编号与历史隔离**：编号含会话序号与判断序号（`t{s}-j{j}-c{i}`），跨任务、跨判断均不同；模型只能回传当前这一次判断集合内的编号（旧编号/他任务编号拒 `CANDIDATE_OUT_OF_RANGE`）。`priorDecisions` 只保存已脱敏截断的子目标和结果摘要（`choose:<index>`/`stop`/`handoff`），长度不超过 `maxHistoryTurns`，绝不回灌模型原文。
 - **输出白名单**：要求完整输出为单个严格 JSON 对象：`{"action":"choose","candidateId":"..."}`、`{"action":"stop"}` 或 `{"action":"handoff","reasonCode"?}`（`reasonCode` 限短安全字符）。夹带 `script`/`command` 等额外字段、未知动作、非 JSON、工具调用块或 `tool-calls` finish、`max-tokens` 截断、缺少 finish、非 `stop` 的未知 finish（拒 `INVALID_FINISH_REASON`）、流错误均不产出 `proposal`、不写历史。
 - **取消/撤销/超时与迟到隔离**：会话级 `AbortController`、每调用控制器与可选超时定时器经 `AbortSignal.any` 融合，信号原样传给 `prepareCall` 与 `call.stream`。消费循环对 `iterator.next()` 做中止竞速：即使适配器忽略 `abort` 永久挂起，也按时以 `timeout`/`cancelled` 返回并触发非阻塞 `iterator.return()`（不等待排在挂起 `next()` 后面的 `return()` 而卡住调用方）；随后到达或已缓冲的迟到合法 JSON 一律丢弃并记 `lateResultDiscarded: true`，绝不推进上下文或触发下一步。
-- **审计与费用**：`audit()` 只含计数、路线、档位、许可来源、去向、字节数、耗时、`usage` token 数、超时与清理状态、是否丢弃迟到结果、会话内串号等元数据；不含子目标、候选文本、原始消息、模型输出或错误消息正文。`cost` 恒为 `null`，表示**费用未知**（不是 0）。
+- **审计与费用**：`audit()` 只含计数、路线、档位、许可来源、去向、字节数、耗时、`usage` token 数、超时与清理状态、是否丢弃迟到结果、会话内串号等元数据；不含子目标、候选文本、原始消息、模型输出或错误消息正文。审计侧 `taskId` 与 `permissionSource` 仅保留安全标识符（否则 `null`），`route.provider/model` 与 `dataDestination` 先经路径/凭据脱敏再限长；`judge` 返回与审计的 `code` 只透传 `^[A-Z][A-Z0-9_]{0,63}$` 枚举码（适配器异常 `err.code` 或 provider `failure.code` 含路径/空格/任意文本时分别回退为 `MODEL_STREAM_REJECTED` / `MODEL_PROVIDER_ERROR`），绝不写入错误消息正文。`cost` 恒为 `null`，表示**费用未知**（不是 0）。
+- **专用请求计数口径（流入口 ≠ 底层派发）**：`streamAttempts` 只是进入 `call.stream` 的尝试次数（上层 `llm/stream` waterfall 拒绝时也会 +1，不能当作模型实际收到请求）。`dedicatedRequests` 只来自注入的真实底层适配器接收请求计数器 `options.dedicatedRequestCounter`（`plugin.mjs` 透传给 `createModelRouteManager`）：`judge` 返回值与 `audit` 条目为本次判断窗口内适配器实际接收请求增量，`session.status().dedicatedRequests` 为会话累计增量；未注入计数器、计数器抛错或返回非有限非负整数时一律为 `null`（并标 `dedicatedRequestsObserved: false`），绝不拿流入口次数或估算冒充。`isolated-host-worker.mjs` 注入离线 `LlmAdapter` 的真实 `promptRequests.length`，实测 waterfall 拒绝时 `streamAttempts=1` 而 `dedicatedRequests=0`。
+- **试用主模型不变验证**：`trial.mjs` 不再用 `mainRoute.model === 常量` 的恒真表达式，而是给主模型独立适配器计数（`mainAdapterPrepareCalls`、`mainAdapterPromptDispatches`），以主适配器实际 `prepareCall` 与底层 prompt 派发均为 0 且主路线对象未变才判 `mainRouteUnchanged: true`，并输出可观察的 `dedicatedRequests`。
 
 ## 5. 复验方法（全程无网、无桌面、不写 profile）
 
-在 `D:/0-CodeVault/dsh-cua-plus-v030/t02` 下执行（Windows PowerShell）：
+在仓库工作树根目录（示例路径：`C:/Example/dsh-cua-plus`）下执行（Windows PowerShell）：
 
 ```powershell
 # 1. 全部测试（普通 Node v24；自动拉起 ELECTRON_RUN_AS_NODE 隔离子进程加载真实 DSH 0.3.0-rc.4）
@@ -76,7 +78,7 @@ node bench/fast-control/model-route/trial.mjs --host
 
 ### 本次实测结果
 
-- `node --test ...`（含 `regression-fixes.test.mjs`）：`tests 21 / pass 21 / fail 0`，总耗时约 1.0s。
+- `node --test --test-timeout=8000 bench/fast-control/model-route/*.test.mjs`（含 `regression-fixes.test.mjs` 与新增 `review-fixes.test.mjs`）：`tests 26 / pass 26 / fail 0`，总耗时约 1s。
 - 隔离真实 Host 子进程输出：`dshVersion = "0.3.0-rc.4"`，`nodeVersion = "v24.22.3"`，`electronProcessType` 未定义（纯 Node），`desktopServicesPresent = false`，`mainRoutePromptDispatches = 0`，宿主内部 `checksPassed = 60` 项断言全部通过。
 - 宿主版本核对：按 `dsh-doc` 规则读取 `<DSH_INSTALL_DIR>/package.json`，在工作进程内断言 `name === '@deepseek-ai/dsh'` 且 `version === '0.3.0-rc.4'`，并断言 `process.versions.electron` 存在、`process.type` 未定义（确由 Electron `ELECTRON_RUN_AS_NODE` 读取 ASAR 内宿主包，不是无关 Node）。
 
@@ -92,6 +94,7 @@ node bench/fast-control/model-route/trial.mjs --host
 | S6 摘要许可字段与关闭后拒绝 | `permissionSource` 为 `undefined`（1 fail） | 返回摘要补 `permissionSource/dataDestination`、manager 关闭态，11/11 通过 |
 | S7 真实隔离 Host 插件挂载与最小试用入口 | 工作进程缺 `isolated-host-worker.mjs`/`trial.mjs`（2 fail），补齐后另暴露测试脚本 worktree 根少算一层 `..` 的路径错误 | 修正为向上三级目录后，真实 `LlmRuntime` + `SubagentModelSelectionConfig` + `llm/stream` + 插件首跑 54 断言即通过；再补真实宿主下非合作永久挂起超时断言（共 60 项），连同单元测试 13/13 通过 |
 | S8 合入前回归补足（task-9） | 新增 `regression-fixes.test.mjs` 8 项公开接缝反例首次运行 **0 pass / 7 fail / 1 cancelled**（`resolvePolicy` 永久挂起触发 runner 2000ms 超时；外部突变 `grant` 改变结果；prepare 期间撤权/过期仍派发 prompt；缺失或不符生效档位、超额 `maxTokens` 仍返回 proposal；在途流期间宿主撤权后仍交付合法 choose 并写历史；未知 finish `paused` 被当成有效建议；`role` 含私钥/自定义不可脱敏标记未拦；20,000 字符可压成短占位的原始路径绕过大小限制；含空格路径泄漏 `My Private Docs` 等私有名称） | 冻结 `grant` 深快照；`resolvePolicy` 纳入融合超时信号；prepare 后与流结束后重查策略/过期并核对实际档位与输出/调用额度；`finish.kind === 'stop'` 白名单；`role` 纳入脱敏与不可脱敏检查并限制原始字段长度；扩充路径/password/Bearer 脱敏。复跑 21/21 全绿。另清除 `model-route.test.mjs` EOF 多余空行，并把测试/试用/工作进程改为纯 `DSH_NODE_EXECUTABLE`、`DSH_INSTALL_DIR` 环境锚点 |
+| S9 终审修正（review-fixes） | 新增 `review-fixes.test.mjs` 5 项公开接缝反例首轮 **0 pass / 5 fail**：同主模型 `provider/model` 或缺 `mainRoute` 仍 `proposal`；`/root/.ssh/id_rsa`、`/opt`、`/mnt` 等 POSIX 路径原样进入请求与历史；含路径/口令的 `taskId` 原样写入审计；无计数器时 `dedicatedRequests` 缺失而非 `null`；`trial.mjs` 用恒真表达式声称主路由未变 | 非主路线核对（`NON_MAIN_ROUTE_REQUIRED` / `MAIN_ROUTE_UNKNOWN`，主路线冻结快照）；通用 POSIX 路径与 `file:` URL 脱敏；审计安全标识/路线脱敏与大写枚举错误码白名单；基于 `dedicatedRequestCounter` 的 `dedicatedRequests`（未知为 `null`）与独立 `streamAttempts`；`trial.mjs` 改由主适配器真实 `prepareCall`/派发计数验证。复跑 26/26 全绿，隔离真实 Host 亦通过非主路线与 waterfall `dedicatedRequests=0` 断言 |
 
 ## 7. 工单 02 验收对照与剩余真实阻塞（不自行勾选本地工单）
 

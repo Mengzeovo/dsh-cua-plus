@@ -34,7 +34,7 @@ function fReceiptFor(p, card, { side = 'baseline', scenario = 'F', round = 1, pr
   const val = card.expected.fields.text1
   return {
     provenance, round: s.round, slot: s.slot, pairKey: s.pairKey, positionInPair: s.positionInPair,
-    protocolSha256: p.seal.sha256, cardSha256: card.cardSha256, roundStartedAtMs: T,
+    protocolSha256: p.seal.sha256, cardSha256: card.cardSha256, roundStartedAtMs: T, sessionId: 'sess-1',
     title: card.windowTitle, state: { text1: val, button1: '1' },
     events: [{ field: 'text1', value: val, via: 'TextChanged', at: T + 10 }, { field: 'button1', value: '1', via: 'Click', at: T + 20 }],
     cleanup: { cleaned: true, remaining: [] }, stoppedBy: null,
@@ -54,6 +54,7 @@ function timingFor(over = {}) {
     timedOut: false, steps: [],
     models: {
       observed: [{ provider: MODEL.provider, model: MODEL.model }],
+      observedEfforts: [MODEL.reasoningEffort],
       main: { responses: 1, failedAttempts: 0, totalAttempts: 1, usage: { inputTokens: 20, outputTokens: 10, totalTokens: 30 }, usageComplete: true },
       mainAuxRequests: 1, dedicated: 0, totalRequests: 1, totalRequestsComplete: true,
     },
@@ -107,6 +108,7 @@ test('01 analyzeRunDirectory 不抄 CLI 协议摘要、不兜底缺 round，并�
       const dir = join(root, name)
       mkdirSync(dir)
       const rc = fReceiptFor(p, card)
+      rc.sessionId = 'sess-an'
       mutRc?.(rc)
       writeFileSync(join(dir, 'card.json'), JSON.stringify(card))
       writeFileSync(join(dir, 'receipt.json'), JSON.stringify(rc))
@@ -114,6 +116,7 @@ test('01 analyzeRunDirectory 不抄 CLI 协议摘要、不兜底缺 round，并�
       const evs = [
         { type: 'session', version: 4, id: 'sess-an', createdAt: T, cwd: dir },
         { type: 'turn/start', seq: 0, time: T + 1, data: { turn: 1 } },
+        { type: 'request/header', seq: 0, time: T + 2, data: { turn: 1, header: { config: { provider: MODEL.provider, model: MODEL.model, reasoningEffort: MODEL.reasoningEffort } } } },
         { type: 'step/start', seq: 1, time: T + 10, data: { turn: 1, step: 1 } },
         { type: 'assistant/message', seq: 2, time: T + 500, data: { turn: 1, step: 1, message: { role: 'assistant', source: { kind: 'model', provider: MODEL.provider, model: MODEL.model }, content: [{ type: 'text', text: 'ok' }] }, stream: [{ type: 'chunk', time: T + 480, chunk: { type: 'finish' } }], usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } },
         { type: 'turn/end', seq: 3, time: T + 600, data: { turn: 1, reason: { kind: 'completed' } } },
@@ -133,6 +136,9 @@ test('01 analyzeRunDirectory 不抄 CLI 协议摘要、不兜底缺 round，并�
     const noRound = analyzeRunDirectory(makeDir('noround', r => { delete r.round }), { protocol: p })
     assert.equal(noRound.run.round, null)
     assert.equal(noRound.assessment.evidenceComplete, false)
+
+    const wrongSession = analyzeRunDirectory(makeDir('badsession', r => { r.sessionId = 'sess-other' }), { protocol: p })
+    assert.equal(wrongSession.assessment.evidenceComplete, false, 'measured 回执 sessionId 与日志不一致必须判证据不足')
   } finally { rmSync(root, { recursive: true, force: true }) }
 })
 
@@ -151,8 +157,19 @@ test('01 C7 证据门禁拒绝缺 crossCheck/sessionId、空 observed 模型、�
     timingFor({ models: { main: { ...tm.models.main, totalAttempts: 0, responses: 0 } } }),
     timingFor({ models: { main: { ...tm.models.main, usage: { inputTokens: 90000, outputTokens: 20000, totalTokens: 110000 }, usageComplete: true } } }),
     timingFor({ models: { main: { ...tm.models.main, usageComplete: false } } }),
+    timingFor({ models: { observedEfforts: undefined } }),
+    timingFor({ models: { observedEfforts: [] } }),
+    timingFor({ models: { observedEfforts: ['high'] } }),
+    timingFor({ models: { observedEfforts: ['low', 'high'] } }),
   ]
   for (const t of badTimings) assert.equal(assessEvidence({ ...base, timing: t }).evidenceComplete, false, JSON.stringify(t))
+
+  const noRcSession = structuredClone(receipt); delete noRcSession.sessionId
+  assert.equal(assessEvidence({ ...base, receipt: noRcSession, timing: timingFor() }).evidenceComplete, false, 'measured 缺 receipt.sessionId 不得通过')
+  const badRcSession = { ...structuredClone(receipt), sessionId: 'sess-2' }
+  assert.equal(assessEvidence({ ...base, receipt: badRcSession, timing: timingFor() }).evidenceComplete, false, 'measured receipt.sessionId 不等于日志 sessionId 不得通过')
+  const replayReceipt = { ...structuredClone(noRcSession), provenance: 'replay' }
+  assert.equal(assessEvidence({ ...base, receipt: replayReceipt, timing: timingFor() }).evidenceComplete, true, 'replay 不强制 receipt.sessionId，其余交叉核对仍须通过')
   const unapprovedP = sealProtocol(createProtocol({ model: MODEL, candidateCommit: CAND, pairsPerScenario: 1, costCap: { maxTotalTokens: 100000, approvedBudget: false } }))
   assert.equal(assessEvidence({ card, receipt: { ...receipt, protocolSha256: unapprovedP.seal.sha256 }, identity: identityFor(p), protocol: unapprovedP, timing: timingFor(), sessionEvidence: { present: true } }).evidenceComplete, false, 'measured 未批准预算不能过证据门')
 

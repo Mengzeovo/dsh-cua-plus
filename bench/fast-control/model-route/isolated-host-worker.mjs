@@ -75,7 +75,7 @@ const main = async () => {
   }
 
   class OfflineLlmAdapter extends LlmAdapter {
-    constructor() { super(); this.behavior = makeBehavior(); this.promptRequests = []; this.streamAbortedSeen = 0 }
+    constructor() { super(); this.behavior = makeBehavior(); this.promptRequests = []; this.streamAbortedSeen = 0; this.prepareCount = 0 }
     async listModels(provider) {
       return [{ provider, id: 'flash-lite-synth', name: 'Flash Lite Synth（离线测试目录项）' }]
     }
@@ -84,6 +84,7 @@ const main = async () => {
       return { provider, id: model, name: model, reasoning: { efforts: [{ id: 'low', name: 'Low' }], defaultEffort: 'low' } }
     }
     async prepareCall(provider, model, signal) {
+      this.prepareCount += 1
       signal?.throwIfAborted()
       const modelInfo = await this.resolveModel(provider, model, signal)
       return {
@@ -127,7 +128,7 @@ const main = async () => {
   }, { global: true })
 
   eq(pluginMod.inject, ['llm'], '插件仅声明 llm 依赖')
-  const pluginFiber = root.plugin(pluginMod, {})
+  const pluginFiber = root.plugin(pluginMod, { dedicatedRequestCounter: () => offlineModel.promptRequests.length })
   await pluginFiber
   let service
   const consumerFiber = root.plugin({
@@ -188,6 +189,8 @@ const main = async () => {
     ok(!JSON.stringify(s.audit()).includes(secret), '审计不含敏感片段 ' + secret)
   }
   eq(mainModel.promptRequests.length, 0, '主会话模型零调用')
+  eq(s.audit().map((e) => e.dedicatedRequests), [1, 1], '两次成功判断各对应一次底层适配器接收请求')
+  eq(s.status().dedicatedRequests, 2, '会话专用请求计数等于离线适配器实际接收增量')
   s.close()
 
   // 宿主策略与档位负例
@@ -203,12 +206,29 @@ const main = async () => {
   eq([r.outcome, r.code], ['refused', 'EFFORT_UNSUPPORTED'], '真实 prepareCall 拒绝不支持档位且不向适配器发 prompt')
   eq(promptCount(), 3, '所有策略/档位拒绝均未增加 prompt 派发')
 
+  // C9/C10：与主模型同 provider/model 或缺主模型基准路线，真实宿主下也拒绝且零派发
+  const beforeC9 = promptCount()
+  const rSame = await service.startTask({ taskId: 'same-as-main', mainRoute: { provider: 'offline-local-test', model: 'flash-lite-synth' }, grant: makeGrant('flash-lite-synth') }).judge({ subgoal: 'x', candidates: [{ role: 'button', label: 'a' }] })
+  eq([rSame.outcome, rSame.code, rSame.dedicatedRequests], ['refused', 'NON_MAIN_ROUTE_REQUIRED', 0])
+  const rNoMain = await service.startTask({ taskId: 'no-main', mainRoute: undefined, grant: makeGrant('flash-lite-synth') }).judge({ subgoal: 'x', candidates: [{ role: 'button', label: 'a' }] })
+  eq([rNoMain.outcome, rNoMain.code], ['refused', 'MAIN_ROUTE_UNKNOWN'])
+  eq(promptCount(), beforeC9, '非主路线违规在真实宿主下零 prompt 派发')
+  const sPosix = service.startTask({ taskId: 'posix-path', mainRoute, grant: makeGrant('flash-lite-synth') })
+  const rPosix = await sPosix.judge({ subgoal: '读取 /root/.ssh/id_rsa 与 /opt/private/密钥.txt', candidates: [{ role: 'button', label: '导出 /mnt/share/data.csv' }] })
+  eq(rPosix.outcome, 'proposal')
+  ok(!offlineModel.promptRequests.at(-1).wire.includes('/root') && !offlineModel.promptRequests.at(-1).wire.includes('id_rsa') && !offlineModel.promptRequests.at(-1).wire.includes('/opt') && !offlineModel.promptRequests.at(-1).wire.includes('/mnt'), 'POSIX 绝对路径在真实宿主 wire 上脱敏')
+  sPosix.close()
+
   // 上层 llm/stream 瀑布策略拒绝（数据不到适配器）
+  const countBeforeWf = promptCount()
   waterfallGuard.denyEgress = true
-  r = await service.startTask({ taskId: 'waterfall-deny', mainRoute, grant: makeGrant('flash-lite-synth') }).judge({ subgoal: 'x', candidates: [{ role: 'button', label: 'a' }] })
+  const sWf = service.startTask({ taskId: 'waterfall-deny', mainRoute, grant: makeGrant('flash-lite-synth') })
+  r = await sWf.judge({ subgoal: 'x', candidates: [{ role: 'button', label: 'a' }] })
   waterfallGuard.denyEgress = false
   eq(r.code, 'HOST_EGRESS_DENIED', '透传宿主 waterfall 的稳定拒绝码')
-  eq(promptCount(), 3, '宿主 waterfall 拒绝后适配器未收到 prompt')
+  eq(promptCount(), countBeforeWf, '宿主 waterfall 拒绝后适配器未收到 prompt')
+  eq(r.dedicatedRequests, 0, '流入口被 waterfall 拒绝但底层适配器未收到时，dedicatedRequests 如实为 0')
+  eq(sWf.audit().at(-1).streamAttempts, 1, 'stream 入口尝试计数与底层派发计数分开记录')
   ok(!JSON.stringify(service).includes('宿主 waterfall 拒绝'), '服务对象不存敏感错误正文')
 
   // 一次性句柄契约：同一 PreparedLlmCall 第二次 stream 抛 INVALID_PREPARED_CALL
@@ -275,6 +295,8 @@ const main = async () => {
   offlineModel.behavior.state.mode = 'normal'
   eq(service.startTask({ taskId: 'after-unload', mainRoute, grant: makeGrant('flash-lite-synth') }).status().state, 'closed', '管理器关闭后不再接受新任务')
 
+  eq(mainModel.prepareCount, 0, '主模型适配器 prepareCall 计数保持 0')
+  eq(mainModel.promptRequests.length, 0, '结束前再次核实主模型适配器 prompt 计数为 0')
   mainRegHandle()
   regHandle()
   await consumerFiber.dispose()
@@ -284,6 +306,7 @@ const main = async () => {
   const evidence = {
     ok: true, dshVersion: dshManifest.version, nodeVersion: process.version, electronProcessType: process.type,
     checksPassed, desktopServicesPresent, mainRoutePromptDispatches: mainModel.promptRequests.length,
+    mainAdapterPrepareCalls: mainModel.prepareCount, dedicatedRequestsObserved: true, dedicatedRequests: offlineModel.promptRequests.length,
     realModelTested: false, offlineAdapterOnly: true,
     note: '真实 Cordis + LlmRuntime + SubagentModelSelectionConfig + 宿主 llm/stream waterfall；模型为离线 LlmAdapter 测试替身，不能放行 04。',
   }

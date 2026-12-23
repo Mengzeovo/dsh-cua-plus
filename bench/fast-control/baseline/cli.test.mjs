@@ -111,7 +111,7 @@ test('run.mjs seal / analyze / compare：封存防覆盖、原始复算忽略 an
         events: [{ field: 'text1', value: val, via: 'TextChanged', at: T + 20 }, ...clickEvents],
         cleanup: { cleaned: true, remaining: [] }, stoppedBy: null,
         round: slotEntry.round, slot: slotEntry.slot, pairKey: slotEntry.pairKey, positionInPair: slotEntry.positionInPair,
-        protocolSha256: rcProtocol.seal.sha256, cardSha256: card.cardSha256, roundStartedAtMs: T - 1000,
+        protocolSha256: rcProtocol.seal.sha256, cardSha256: card.cardSha256, roundStartedAtMs: T - 1000, sessionId: 'sess-' + name,
       }
       writeFileSync(join(runDir, 'card.json'), JSON.stringify(card, null, 2))
       writeFileSync(join(runDir, 'receipt.json'), JSON.stringify(receipt, null, 2))
@@ -124,6 +124,7 @@ test('run.mjs seal / analyze / compare：封存防覆盖、原始复算忽略 an
       writeFileSync(join(runDir, 'identity.json'), JSON.stringify(identity, null, 2))
       const lines = [
         { type: 'session', version: 4, id: 'sess-' + name, createdAt: T, cwd: runDir, agentPreset: 'ptc' },
+        { type: 'request/header', seq: -1, time: T, data: { turn: 1, header: { config: { provider: 'provA', model: 'modelX', reasoningEffort: 'low' } } } },
         { type: 'turn/start', seq: 0, time: T, data: { turn: 1 } },
         { type: 'step/start', seq: 1, time: T + 10, data: { turn: 1, step: 1 } },
         { type: 'assistant/message', seq: 2, time: T + 600, data: { turn: 1, step: 1, message: { role: 'assistant', source: { kind: 'model', provider: 'provA', model: 'modelX' }, content: [{ type: 'text', text: 'ok' }] }, stream: [{ type: 'chunk', time: T + 200, chunk: { type: 'block-start', blockType: 'text' } }, { type: 'chunk', time: T + 550, chunk: { type: 'finish' } }], usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } },

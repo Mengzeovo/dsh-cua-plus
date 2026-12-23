@@ -100,6 +100,7 @@ export async function runSelfCheck(outDir) {
     const startT = Date.now() - 10_000
     const sessionId = 'sess-sc-' + idx
     const s = makeSession(sessionId, [startT, built.timeout ? null : startT + 5000], [
+      { type: 'request/header', seq: 0, time: startT + 5, data: { turn: 1, header: { config: { provider: 'provReplay', model: 'modelReplay', reasoningEffort: 'low' } } } },
       { type: 'step/start', seq: 1, time: startT + 50, data: { turn: 1, step: 1 } },
       { type: 'assistant/message', seq: 2, time: startT + 900, data: { turn: 1, step: 1, message: { role: 'assistant', source: { kind: 'model', provider: 'provReplay', model: 'modelReplay' }, content: [{ type: 'tool-call', id: 'tc1', name: 'run_code', arguments: '{}' }] }, stream: [{ type: 'chunk', time: startT + 300, chunk: { type: 'block-start', blockType: 'tool-call' } }, { type: 'chunk', time: startT + 850, chunk: { type: 'finish' } }], usage: { inputTokens: 50, outputTokens: 20, totalTokens: 70 } } },
       { type: 'tool/call', seq: 3, time: startT + 950, data: { turn: 1, step: 1, callId: 'tc1', name: 'run_code', arguments: '{}' } },
@@ -144,5 +145,3 @@ export async function runSelfCheck(outDir) {
   writeFileSync(join(dir, 'self-check.json'), JSON.stringify(summary, null, 2) + '\n')
   return { ...summary, outFile: join(dir, 'self-check.json') }
 }
-
-

@@ -166,7 +166,7 @@ test('证据充分性：核对协议封存、任务卡哈希、slot 绑定、版
   const receipt = {
     provenance: 'measured', round: 1, slot: slot.slot, pairKey: slot.pairKey, positionInPair: slot.positionInPair,
     protocolSha256: protocol.seal.sha256, cardSha256: card.cardSha256,
-    roundStartedAtMs: T0, files: fx.files, preexisting: [], pageEvents: fx.pageEvents,
+    roundStartedAtMs: T0, sessionId: 'sess-ev1', files: fx.files, preexisting: [], pageEvents: fx.pageEvents,
     cleanup: { cleaned: true, remaining: [] }, stoppedBy: null,
   }
   const timing = {
@@ -201,6 +201,10 @@ test('证据充分性：核对协议封存、任务卡哈希、slot 绑定、版
     ['清理 remaining 非空', r => { r.receipt.cleanup.remaining = ['leftover-pid'] }, 'evidenceComplete'],
     ['卡片被篡改', r => { r.card.prompt = r.card.prompt + '改动'; }, 'evidenceComplete'],
     ['crossCheck 未过', r => { r.timing.crossCheck.ok = false }, 'evidenceComplete'],
+    ['observedEfforts 缺失', r => { delete r.timing.models.observedEfforts }, 'evidenceComplete'],
+    ['observedEfforts 空数组', r => { r.timing.models.observedEfforts = [] }, 'evidenceComplete'],
+    ['observedEfforts 混入其他档位', r => { r.timing.models.observedEfforts = ['low', 'high'] }, 'evidenceComplete'],
+    ['回执 sessionId 与日志不一致', r => { r.receipt.sessionId = 'sess-other' }, 'evidenceComplete'],
     ['超预算', r => { r.timing.models.main.usage.totalTokens = 99999 }, 'evidenceComplete'],
   ]
   for (const [name, mut, field] of mutations) {

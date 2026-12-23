@@ -7,7 +7,7 @@
 ## 1. 公开测试接缝（对应规格 Testing Decisions A）
 
 1. **正常用户任务入口**（由既有获批实验控制器执行）：在隔离 `DSH_HOME` 中向宿主提交 `makeTaskCard` 生成的完整任务提示词；Agent 自己规划与调用工具，本模块脚本不模拟用户输入、不限制旧版一步一次模型。
-2. **宿主持久会话输出**：本轮新起隔离 `DSH_HOME` 下的 `session.v4.jsonl.zstd`（支持多帧追加压缩）或 `session.v4.jsonl`，以及**必需的** `--json` NDJSON（`host.jsonl`）。两者必须同时提供并通过 `sessionId` 与结束 `reason.kind` 的 `crossCheck`（`crossCheck.ok === true`），否则证据不足。`compare` 只接受 runDir 内自包含的日志文件，不读外部任意路径。
+2. **宿主持久会话输出**：本轮新起隔离 `DSH_HOME` 下的 `session.v4.jsonl.zstd`（支持多帧追加压缩）或 `session.v4.jsonl`，以及**必需的** `--json` NDJSON（`host.jsonl`）。两者必须同时提供并通过 `sessionId` 与结束 `reason.kind` 的 `crossCheck`（`crossCheck.ok === true`），且 `measured` 回执的 `sessionId` 必须等于该日志 `sessionId`，否则证据不足。预登记指定 `model.reasoningEffort` 时，会话日志 `request/header` 观测到的 `observedEfforts` 必须非空且全部等于指定档位（不接受空数组或混入其他档位）。`compare` 只接受 runDir 内自包含的日志文件，不读外部任意路径。
 3. **靶子自身独立回执**：F 取 `Fixture.cs` WinForms 靶子 stdout 事件（`TextChanged`、`Click`）与终值；D 取本轮临时下载目录真实文件字节与本地测试站请求日志；均不采用模型自述文本。
 4. **环境与身份回执**：控制器提供的 `identity.json`（DSH 版本、Plus 精确提交、唯一辅助进程路径与数量、`systemInput`、`sessionLocked`、模型信息）与会话内 `message.source.provider/model` 交叉核对。
 
@@ -24,7 +24,7 @@
 
 交回的 `runDir` 必须包含：`card.json`、`receipt.json`、`identity.json`、`session.v4.jsonl.zstd`（或 `session.v4.jsonl`）和必需的 `host.jsonl`：
 
-- `receipt.json`：`provenance`（`measured`/`replay`）、**控制器执行时记录且不可由 analyze 代填的** `protocolSha256`、`slot`、`pairKey`、`positionInPair`（后三者与 `round` 必须严格匹配协议 `slots` 中同一条目，且 `slot.side === identity.side`）、`cardSha256`（等于本轮实际任务卡）、有限 `roundStartedAtMs`、`stoppedBy`；F 给 `title/state/events`（只认**先填后点一次、点后无覆盖**）；D 给 `preexisting`、`files`、`pageEvents`（缺 `roundStartedAtMs`、缺 `round` 或任一 `pageEvents.at` 非有限都判 `evidence_insufficient`，绝不兜底 0/1）。
+- `receipt.json`：`provenance`（`measured`/`replay`）、`sessionId`（`measured` 必填，必须等于本轮持久会话日志与 `host.jsonl` 一致的 `sessionId`）、**控制器执行时记录且不可由 analyze 代填的** `protocolSha256`、`slot`、`pairKey`、`positionInPair`（后三者与 `round` 必须严格匹配协议 `slots` 中同一条目，且 `slot.side === identity.side`）、`cardSha256`（等于本轮实际任务卡）、有限 `roundStartedAtMs`、`stoppedBy`；F 给 `title/state/events`（只认**先填后点一次、点后无覆盖**）；D 给 `preexisting`、`files`、`pageEvents`（缺 `roundStartedAtMs`、缺 `round` 或任一 `pageEvents.at` 非有限都判 `evidence_insufficient`，绝不兜底 0/1）。
 - **清理必须核实剩余项**：`cleanup.cleaned === true` **且** `cleanup.remaining` 为显式空数组 `[]`；漏给 `remaining` 或非空都判 `evidence_insufficient`。
 - **专用模型/总请求遥测**：可选 `receipt.telemetry.dedicatedRequests`（非负整数，须来自真实模型路由遥测；仅在控制器核实专用路线关闭时填 `0`）。未提供时 `models.dedicated = null`、`totalRequestsComplete = false`，绝不把未知当 `0`。
 - **禁止输入**：`analysis.json`（派生产物）与任何个人/历史会话日志。`analyze` 和 `compare` **从不读取已有 `analysis.json`**，每次从原始回执与原始日志重新复算（测试会把 `analysis.json` 写成损坏文本或伪造全绿 measured 数据，验证结果不受影响）。
