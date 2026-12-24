@@ -98,7 +98,20 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     {
         cancellation.ThrowIfCancellationRequested();
 #if CUA_BATCH_GUARD_HARNESS
-        if (request.Method == "armBatchGuard") return ArmBatchGuard(request.Params);
+        if (request.Method == "armBatchGuard")
+        {
+            // Read the same client/window/snapshot maps as getState, under its desktop slot.
+            await EnterDesktopQueueAsync(null, cancellation);
+            try
+            {
+                return await inputThread.Invoke(_ =>
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    return ArmBatchGuard(request.Params);
+                }, CancellationToken.None);
+            }
+            finally { queue.Release(); }
+        }
         if (request.Method == "getBatchGuardStatus") return GetBatchGuardStatusParam(request.Params);
         if (request.Method == "disarmBatchGuard") return DisarmBatchGuardParam(request.Params);
         if (request.Method == "cancelBatchGuard") return CancelBatchGuardParam(request.Params);
@@ -110,6 +123,10 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 .Select(row => new { appHandle = row.AppHandle, windowId = row.WindowId, source = row.Source }).ToArray();
         }
         var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs, inputThread);
+#if CUA_BATCH_GUARD_HARNESS
+        if (guardsField is { } guard && BatchGuard.IsBusinessMethod(request.Method, OptionalString(request.Params, "direction")))
+            context.GuardId = guard.CaptureRequestGuard(state.Connection, BatchGuardTargets.OptionalWindowId(request.Params));
+#endif
         // A screenshot holds the queue only while it resolves its window; the capture runs beside other operations.
         // It has no position, so it never waits for the client and has no turn to give up.
         if (request.Method == "screenshot")
@@ -164,7 +181,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 OperationPrepare.RequireUnchanged(prepared.Pixels, prepared.Dpi, current.Pixels, current.Dpi);
             },
 #if CUA_BATCH_GUARD_HARNESS
-            operation => guardsField is null ? operation.Perform() : GuardPerformAsync(state, request, operation));
+            operation => guardsField is null ? operation.Perform() : GuardPerformAsync(state, request, context, operation));
 #else
             operation => operation.Perform());
 #endif
@@ -472,8 +489,26 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     try { return (element, pin, AccessibilityActions.ResolveSetValue(element, parameters.GetProperty("value"), context)); }
                     catch { pin.Dispose(); throw; }
                 }, cancellation);
+#if CUA_BATCH_GUARD_HARNESS
+                return new(async () =>
+                {
+                    await mta.Invoke(() =>
+                    {
+                        if (context.GuardId is { } id)
+                        {
+                            target.RequireControl();
+                            Guards.CheckDispatch(state.Connection, app.Handle, target.Id, id);
+                            context.Check();
+                        }
+                        act();
+                        return true;
+                    }, cancellation);
+                    return completed(target, foreground, true);
+                }, ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
+#else
                 return new(async () => { await mta.Invoke(() => { act(); return true; }, cancellation); return completed(target, foreground, true); },
                     ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
+#endif
             }
             case "selectText":
             {

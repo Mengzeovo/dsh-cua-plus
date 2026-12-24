@@ -25,6 +25,7 @@ internal static class BatchGuardWireProbe
         internal readonly Guid ConnectionGuid = Guid.NewGuid();
         internal string? AppHandle;
         internal readonly HashSet<nint> ObservedWindows = [];
+        internal readonly Dictionary<nint, string> Snapshots = [];
         internal readonly List<object> PendingNotices = [];
         internal double? LastTreeReadAt;
     }
@@ -116,7 +117,7 @@ internal static class BatchGuardWireProbe
             foreach (var kv in nodeVals[win].OrderBy(k => k.Key, StringComparer.Ordinal))
             {
                 if (omitElement && win == WindowB && kv.Key == "1/2/101") continue;
-                lines.Add("- [" + kv.Key + "] Edit value=\"" + kv.Value + "\"");
+                lines.Add("- [" + kv.Key + "] Edit valueWritable=true = " + JsonSerializer.Serialize(kv.Value));
             }
             return string.Join("\n", lines);
         }
@@ -339,6 +340,8 @@ internal static class BatchGuardWireProbe
                         BatchGuardSnapshot snap;
                         lock (world)
                         {
+                            if (ownerClient.Snapshots.GetValueOrDefault(arm.Window) != arm.SnapshotId)
+                                throw new NativeFailure("STALE_SNAPSHOT", "Guard requires the current window observation");
                             snap = guards.Arm(new BatchGuardSpec(ownerClient.ConnectionGuid, arm.AppHandle, arm.Window, pidOf(arm.Window), tokens[arm.Window], arm.DurationMs, 0));
                         }
                         Reply(snap);
@@ -390,6 +393,7 @@ internal static class BatchGuardWireProbe
                     {
                         conn.AppHandle = selectedApp;
                         conn.ObservedWindows.Clear();
+                        conn.Snapshots.Clear();
                     }
                     Reply(new { appHandle = selectedApp, name = AppNameFor(selectedApp), running = true, authorization = new { id = AppHexFor(selectedApp), name = AppNameFor(selectedApp), executablePath = AppExeFor(selectedApp), persistable = true } });
                     return;
@@ -425,9 +429,10 @@ internal static class BatchGuardWireProbe
                         conn.LastTreeReadAt = tr;
                         treeReads.Add(new { treeReadAt = tr, windowId = (long)win, conn = connKey });
                         snapId = "snap-" + (++snapSeq).ToString(CultureInfo.InvariantCulture);
+                        conn.Snapshots[win] = snapId;
                         tree = BuildTreeLocked(win);
                     }
-                    Reply(new { appHandle = conn.AppHandle, windowId = win.ToString(CultureInfo.InvariantCulture), focusedWindowId = (string?)null, snapshotId = snapId, tree, windows = WindowRows(conn.AppHandle), truncated = false });
+                    Reply(new { appHandle = conn.AppHandle, windowId = win.ToString(CultureInfo.InvariantCulture), focusedWindowId = (string?)null, snapshotId = snapId, tree, windows = WindowRows(conn.AppHandle), truncated = false, hasUnreadableElements = false });
                     return;
                 }
 

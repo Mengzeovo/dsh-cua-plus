@@ -42,9 +42,10 @@ internal sealed record BatchGuardHooks(
     Func<bool?> SessionLocked,
     Func<nint> ForegroundRoot,
     Func<nint, nint> RootOwnerOf,
-    Func<Guid, string, nint, object?> CurrentWindowToken);
+    Func<Guid, string, nint, object?> CurrentWindowToken,
+    Func<nint, nint>? EnabledPopup = null);
 
-internal sealed record BatchGuardArmParams(string AppHandle, nint Window, int DurationMs);
+internal sealed record BatchGuardArmParams(string AppHandle, nint Window, string SnapshotId, int DurationMs);
 
 internal sealed record BatchGuardSpec(
     Guid OwnerConnection,
@@ -96,6 +97,15 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         internal string? ActorKind;
         internal long Sequence;
         internal int InFlightCount;
+        internal IDisposable? Watch;
+        internal System.Threading.Timer? Expiry;
+        internal void StopWatching()
+        {
+            Expiry?.Dispose();
+            Watch?.Dispose();
+            Expiry = null;
+            Watch = null;
+        }
         internal readonly List<BatchGuardEvent> Events = [];
     }
 
@@ -116,18 +126,20 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new NativeFailure("INVALID_ARGUMENT", "armBatchGuard params must be an object");
         var names = value.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray();
-        if (!names.SequenceEqual(new[] { "appHandle", "durationMs", "windowId" }))
-            throw new NativeFailure("INVALID_ARGUMENT", "armBatchGuard requires exactly appHandle, windowId and durationMs");
+        if (!names.SequenceEqual(new[] { "appHandle", "durationMs", "snapshotId", "windowId" }))
+            throw new NativeFailure("INVALID_ARGUMENT", "armBatchGuard requires exactly appHandle, windowId, snapshotId and durationMs");
         var handle = value.GetProperty("appHandle");
         var window = value.GetProperty("windowId");
+        var snapshot = value.GetProperty("snapshotId");
         var duration = value.GetProperty("durationMs");
         if (handle.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(handle.GetString()) || handle.GetString()!.Length > 256
             || window.ValueKind != JsonValueKind.String || window.GetString() is not { Length: > 0 and <= 16 } ws
             || !ws.All(char.IsAsciiDigit) || ws[0] == '0'
             || !nint.TryParse(ws, NumberStyles.None, CultureInfo.InvariantCulture, out var hwnd) || hwnd == 0
+            || snapshot.ValueKind != JsonValueKind.String || snapshot.GetString() is not { Length: >= 1 and <= 128 } snapshotId
             || duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out var ms) || ms < 1000 || ms > 120_000)
             throw new NativeFailure("INVALID_ARGUMENT", "armBatchGuard fields are invalid");
-        return new BatchGuardArmParams(handle.GetString()!, hwnd, ms);
+        return new BatchGuardArmParams(handle.GetString()!, hwnd, snapshotId, ms);
     }
 
     public static bool IsBusinessMethod(string method, string? direction)
@@ -138,7 +150,7 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             or "mouseMove" or "activate" or "show" or "launchApp";
     }
 
-    public BatchGuardSnapshot Arm(BatchGuardSpec spec)
+    public BatchGuardSnapshot Arm(BatchGuardSpec spec, Func<string, IDisposable>? observe = null)
     {
         if (string.IsNullOrWhiteSpace(spec.AppHandle) || spec.Window == 0 || spec.ProcessId == 0 || spec.InstanceToken is null
             || spec.DurationMs < 1000 || spec.DurationMs > 120_000)
@@ -177,6 +189,11 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
                 DeadlineMs = now + spec.DurationMs,
                 BaselineForegroundRoot = baselineFg,
             };
+            lease.Watch = observe?.Invoke(lease.GuardId);
+            // An abandoned control connection must not keep WinEvent subscriptions alive.
+            if (lease.Watch != null)
+                lease.Expiry = new System.Threading.Timer(_ => Cancel(Guid.Parse(lease.GuardId),
+                    "monitor-expired", "monitor-expired", "clock"), null, spec.DurationMs, Timeout.Infinite);
             leases.Add(lease.GuardId, lease);
             Add(lease, now, "arm", lease.Window.ToString(CultureInfo.InvariantCulture), "guard-armed");
             return Snapshot(lease, now, active: true);
@@ -202,6 +219,7 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             if (lease.InFlightCount > 0)
                 throw new NativeFailure("GUARD_IN_FLIGHT_BUSY", "Cannot disarm batch guard while a protected business action is still in flight");
             leases.Remove(guardId);
+            lease.StopWatching();
             var now = hooks.NowMs();
             Add(lease, now, "disarm", lease.Window.ToString(CultureInfo.InvariantCulture), "disarmed");
             return Snapshot(lease, now, active: false);
@@ -222,21 +240,54 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
 
     public void OnExternalInput(nint rootWindow, uint processId, long atMs)
     {
-        if (rootWindow == 0 || processId == 0) return;
         lock (gate)
         {
             ExpireDueLeasesLocked(hooks.NowMs());
             foreach (var lease in leases.Values.Where(l => !l.Stopped).ToArray())
             {
-                if (!InScope(lease, rootWindow) || lease.ProcessId != processId) continue;
+                var owner = rootWindow == 0 ? 0 : hooks.RootOwnerOf(rootWindow);
+                if (rootWindow != lease.Window && owner != 0 && owner != lease.Window) continue;
+                if (owner == 0 || processId != lease.ProcessId)
+                {
+                    Trip(lease, "input-unknown", "unknown", "unknown", atMs);
+                    continue;
+                }
                 Add(lease, atMs, "external-input", rootWindow.ToString(CultureInfo.InvariantCulture), "external-input");
                 Trip(lease, "user-takeover", "takeover", "external-input", atMs);
             }
         }
     }
 
-    // Offline probe/unit-check seam only: DesktopExecutor does NOT wire a real Win32 dialog-shown source to this method.
-    // Tests and README must not claim real desktop dialog-only interception from this hook alone.
+    // Delivered by the observation STA. A transient change must survive the next sample.
+    public void OnWindowEvent(string id, uint kind, nint window)
+    {
+        lock (gate)
+        {
+            var now = hooks.NowMs();
+            ExpireDueLeasesLocked(now);
+            if (!leases.TryGetValue(id, out var lease) || lease.Stopped) return;
+            if (kind == RecipientLifetime.Foreground)
+            {
+                if (window != lease.BaselineForegroundRoot)
+                    Trip(lease, window == 0 ? "foreground-unknown" : "foreground-changed", "foreground-changed", "window-event", now);
+            }
+            else if (kind == RecipientLifetime.Show) CheckPopup(lease, window, now);
+            else if (window == lease.Window) Trip(lease, "window-changed", "window-changed", "window-event", now);
+        }
+    }
+
+    private void CheckPopup(Lease lease, nint popup, long atMs)
+    {
+        if (popup == lease.Window) return;
+        var owner = hooks.RootOwnerOf(popup);
+        if (owner == 0) Trip(lease, "window-unknown", "unknown", "unknown", atMs);
+        else if (owner == lease.Window)
+        {
+            Add(lease, atMs, "dialog-shown", popup.ToString(CultureInfo.InvariantCulture), "dialog-shown", "window-event");
+            Trip(lease, "dialog-shown", "dialog-shown", "window-event", atMs);
+        }
+    }
+
     public void OnDialogShown(nint dialogWindow, uint processId, long atMs)
     {
         if (dialogWindow == 0 || processId == 0) return;
@@ -245,9 +296,7 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             ExpireDueLeasesLocked(hooks.NowMs());
             foreach (var lease in leases.Values.Where(l => !l.Stopped).ToArray())
             {
-                if (dialogWindow == lease.Window || !InScope(lease, dialogWindow) || lease.ProcessId != processId) continue;
-                Add(lease, atMs, "dialog-shown", dialogWindow.ToString(CultureInfo.InvariantCulture), "dialog-shown", "window-event");
-                Trip(lease, "dialog-shown", "dialog-shown", "window-event", atMs);
+                if (processId == lease.ProcessId) CheckPopup(lease, dialogWindow, atMs);
             }
         }
     }
@@ -304,29 +353,17 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             if (targetWindow is not { } window || window == 0)
                 throw new NativeFailure("INVALID_ARGUMENT", "Business action requires a valid target windowId");
 
-            if (expectedGuardId is not null)
+            if (expectedGuardId is null)
             {
-                if (!leases.TryGetValue(expectedGuardId, out var expected) || expected.OwnerConnection != connection)
-                {
-                    var reason = leases.Values.Any(l => l.OwnerConnection == connection) ? "guard-generation-changed" : "guard-lease-lost";
-                    throw new NativeFailure("BATCH_GUARD_STOPPED", $"BATCH_GUARD_STOPPED: {reason} (guard-generation)");
-                }
-                if (expected.Stopped) throw Stopped(expected);
-                if (!InScope(expected, window))
-                    throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: target-outside-guard-scope (target-outside-guard-scope)");
-                CheckLastMomentLocked(expected, connection, window, now);
-                if (expected.Stopped) throw Stopped(expected);
-                expected.InFlightCount++;
-                handle.GuardIds.Add(expected.GuardId);
-                return handle;
+                if (leases.Values.Any(l => l.OwnerConnection == connection))
+                    throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: guard-generation-changed");
+                return handle; // Ordinary peer connection.
             }
-
-            var active = ValidateOwnerConnectionLocked(connection, window, now);
-            foreach (var lease in active)
-            {
-                lease.InFlightCount++;
-                handle.GuardIds.Add(lease.GuardId);
-            }
+            var expected = RequireLease(connection, window, expectedGuardId, now);
+            if (method != "setValue")
+                throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: method-not-allowed");
+            expected.InFlightCount++;
+            handle.GuardIds.Add(expected.GuardId);
             return handle;
         }
     }
@@ -347,37 +384,41 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         }
     }
 
-    public void BeforePerform(Guid connection, string method, nint? targetWindow, bool isBusiness, long atMs)
+    // Called on the UIA thread, after its queue wait and immediately before setValue.
+    public void CheckDispatch(Guid connection, string appHandle, nint window, string guardId)
     {
-        if (!isBusiness) return;
         lock (gate)
         {
             var now = hooks.NowMs();
             ExpireDueLeasesLocked(now);
-            if (targetWindow is not { } window || window == 0)
-                throw new NativeFailure("INVALID_ARGUMENT", "Business action requires a valid target windowId");
-            ValidateOwnerConnectionLocked(connection, window, now);
+            var lease = RequireLease(connection, window, guardId, now);
+            if (lease.InFlightCount == 0 || lease.AppHandle != appHandle)
+                throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: guard-binding-mismatch");
         }
     }
 
-    // Must be called while holding gate. Returns active in-scope leases for an owner connection (empty for unguarded connections).
-    private List<Lease> ValidateOwnerConnectionLocked(Guid connection, nint window, long now)
+    // A popup belongs to the stop scope, never to the write scope. Called under gate.
+    private Lease RequireLease(Guid connection, nint window, string guardId, long now)
     {
-        var ownLeases = leases.Values.Where(l => l.OwnerConnection == connection).ToArray();
-        if (ownLeases.Length == 0) return new List<Lease>();
-        var activeInScope = ownLeases.Where(l => !l.Stopped && InScope(l, window)).ToArray();
-        if (activeInScope.Length == 0)
+        if (!leases.TryGetValue(guardId, out var lease) || lease.OwnerConnection != connection)
         {
-            var stoppedHere = ownLeases.FirstOrDefault(l => l.Stopped && InScope(l, window));
-            if (stoppedHere is not null) throw Stopped(stoppedHere);
+            var reason = leases.Values.Any(l => l.OwnerConnection == connection) ? "guard-generation-changed" : "guard-lease-lost";
+            throw new NativeFailure("BATCH_GUARD_STOPPED", $"BATCH_GUARD_STOPPED: {reason} (guard-generation)");
+        }
+        if (lease.Stopped) throw Stopped(lease);
+        if (window != lease.Window)
             throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: target-outside-guard-scope (target-outside-guard-scope)");
-        }
-        foreach (var lease in activeInScope)
+        var popup = hooks.EnabledPopup?.Invoke(window) ?? window;
+        if (popup != window)
         {
-            CheckLastMomentLocked(lease, connection, window, now);
-            if (lease.Stopped) throw Stopped(lease);
+            if (popup == 0 || hooks.RootOwnerOf(popup) != window) Trip(lease, "window-unknown", "unknown", "unknown", now);
+            else CheckPopup(lease, popup, now);
         }
-        return activeInScope.ToList();
+        CheckLastMomentLocked(lease, connection, window, now);
+        var checkedAt = hooks.NowMs();
+        if (checkedAt >= lease.DeadlineMs) Trip(lease, "monitor-expired", "monitor-expired", "clock", checkedAt);
+        if (lease.Stopped) throw Stopped(lease);
+        return lease;
     }
 
     // Must be called while holding gate.
@@ -416,6 +457,7 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
     {
         if (lease.Stopped) return;
         lease.Stopped = true;
+        lease.StopWatching();
         lease.StopReason = reason;
         lease.StopCategory = category;
         lease.ActorKind = actorKind;

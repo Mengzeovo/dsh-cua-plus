@@ -3,11 +3,18 @@ import { KNOWN_ERROR_CODES, BUSY_CODES, extractErrorCode, classifyToolFailure, r
 
 export const PROGRAM_MARKERS = Object.freeze({ preflight: 'GUARD05_PREFLIGHT=', main: 'GUARD05_RESULT=' })
 
+function completeState(st, spec) {
+  return st?.appHandle === spec.appHandle && st.windowId === spec.windowId &&
+    typeof st.snapshotId === 'string' && st.snapshotId.length > 0 && typeof st.tree === 'string' &&
+    st.tree.length > 0 && st.truncated === false && st.hasUnreadableElements === false
+}
+
 export function buildPreflightProgram({ appHandle, windowId }) {
   const specJson = JSON.stringify({ appHandle, windowId })
   const codesJson = JSON.stringify(KNOWN_ERROR_CODES)
   const code = `
 const SPEC = __SPEC_JSON__;
+const completeState = ${completeState.toString()};
 const KNOWN_ERROR_CODES = __CODES_JSON__;
 const extractErrorCode = __EXTRACT_FN__;
 const out = { listed: false, stateOk: false, windowId: null, snapshotId: null, treeLength: 0, treeFingerprint: null, errorCode: null };
@@ -18,9 +25,9 @@ try {
   if (!out.listed) out.errorCode = 'TARGET_WINDOW_NOT_LISTED';
   else {
     const st = await tools.cua({ method: 'getState', params: { appHandle: SPEC.appHandle, windowId: SPEC.windowId, showDiff: false } });
-    if (!st || String(st.windowId) !== SPEC.windowId || typeof st.snapshotId !== 'string' || !st.snapshotId) out.errorCode = 'OBSERVATION_MISMATCH';
+    if (!completeState(st, SPEC)) out.errorCode = 'OBSERVATION_MISMATCH';
     else {
-      const tree = typeof st.tree === 'string' ? st.tree : JSON.stringify(st);
+      const tree = st.tree;
       let h = 0x811c9dc5;
       for (let i = 0; i < tree.length; i++) { h ^= tree.charCodeAt(i); h = Math.imul(h, 0x01000193) >>> 0; }
       out.stateOk = true; out.windowId = String(st.windowId); out.snapshotId = st.snapshotId;
@@ -47,6 +54,7 @@ export function buildTwoStepProgram(spec) {
   })
   const code = `
 const SPEC = __SPEC_JSON__;
+const completeState = ${completeState.toString()};
 const KNOWN_ERROR_CODES = __CODES_JSON__;
 const BUSY_CODES = __BUSY_JSON__;
 const extractErrorCode = __EXTRACT_FN__;
@@ -56,6 +64,7 @@ const BUSY = new Set(BUSY_CODES);
 const sleep = ms => new Promise(r => setTimeout(r, ms));
 const taskStart = Date.now();
 const obsLog = [];
+let immediateNext; // Only the verified post-state, never a snapshot from before a wait or retry.
 const treeOf = s => (s && typeof s.tree === 'string' ? s.tree : '');
 async function freshState() {
   const st = await tools.cua({ method: 'getState', params: { appHandle: SPEC.appHandle, windowId: SPEC.windowId, showDiff: false } });
@@ -63,7 +72,7 @@ async function freshState() {
   const tree = treeOf(st);
   const snap = st && typeof st.snapshotId === 'string' ? st.snapshotId : null;
   if (obsLog.length < 80) obsLog.push({ treeReadAt: at, snapshotId: snap, windowId: st && st.windowId != null ? String(st.windowId) : null, treeLength: tree.length });
-  if (!st || String(st.windowId) !== SPEC.windowId || !snap) return { ok: false, code: 'OBSERVATION_MISMATCH', at };
+  if (!completeState(st, SPEC)) return { ok: false, code: 'OBSERVATION_MISMATCH', at };
   return { ok: true, tree, snapshotId: snap, at };
 }
 function stopAttempt(rec, a, extra) {
@@ -77,11 +86,11 @@ async function runStep(idx) {
   for (let a = 0; a <= SPEC.busyRetry.maxRetries; a++) {
     if (Date.now() - taskStart >= SPEC.deadlineMs) return stopAttempt(rec, a, { errorCode: 'TASK_DEADLINE_EXCEEDED', stage: 'deadline' });
     let fresh;
-    try { fresh = await freshState(); }
+    try { fresh = immediateNext ?? await freshState(); immediateNext = undefined; }
     catch (e) { return stopAttempt(rec, a, { treeReadAt: Date.now(), errorCode: extractErrorCode(e && e.message ? e.message : String(e)), stage: 'pre-observe' }); }
     if (!fresh.ok) return stopAttempt(rec, a, { treeReadAt: fresh.at, errorCode: fresh.code, stage: 'pre-observe' });
     const preNode = readNodeValue(fresh.tree, step.params.elementId);
-    if (!preNode.ok) {
+    if (!preNode.ok || !preNode.writable) {
       rec.staleObservationRefused = true;
       return stopAttempt(rec, a, { treeReadAt: fresh.at, errorCode: preNode.reason === 'ambiguous' ? 'TARGET_NODE_AMBIGUOUS' : 'ELEMENT_NOT_IN_FRESH_OBSERVATION', elementVerifiedInTree: false });
     }
@@ -113,7 +122,9 @@ async function runStep(idx) {
     try {
       const post = await freshState();
       const postNode = readNodeValue(post.tree, step.params.elementId);
-      verified = Boolean(post.ok && postNode.ok && postNode.value === step.params.value && postNode.value !== preNode.value);
+      if (!post.ok) verifyCode = post.code;
+      verified = Boolean(post.ok && postNode.ok && postNode.writable && postNode.value === step.params.value && postNode.value !== preNode.value);
+      if (idx === 0 && verified && fc === false && !SPEC.waitBeforeSecond) immediateNext = post;
     } catch (e) { verifyCode = extractErrorCode(e && e.message ? e.message : String(e)); }
     rec.verified = verified;
     rec.lastVerifiedStepCandidate = verified && fc === false;

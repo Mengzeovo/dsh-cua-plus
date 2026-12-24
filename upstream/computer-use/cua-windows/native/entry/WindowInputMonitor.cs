@@ -36,21 +36,22 @@ internal static class WindowInputMonitor
         if (!activity.HasInterests && guardSink is null) return;
         var thread = new Win32.GuiThreadInfo { Size = (uint)Marshal.SizeOf<Win32.GuiThreadInfo>() };
         if (Win32.GetGUIThreadInfo(0, ref thread)) Record(activity, thread.Focus, time, guardSink);
+        else guardSink?.Invoke(0, 0, time);
     }
 
     internal static void Mouse(WindowActivity activity, RawMouseButtons buttons, long time, Action<nint, uint, long>? guardSink = null)
     {
         if ((buttons & (Press | Scroll)) == 0 || (!activity.HasInterests && guardSink is null)) return;
         var thread = new Win32.GuiThreadInfo { Size = (uint)Marshal.SizeOf<Win32.GuiThreadInfo>() };
-        if (!Win32.GetGUIThreadInfo(0, ref thread)) return;
+        if (!Win32.GetGUIThreadInfo(0, ref thread)) { guardSink?.Invoke(0, 0, time); return; }
         var position = GetMessagePos();
         var target = thread.Capture;
         if (target == 0) target = Win32.WindowFromPoint(new() { X = (short)position, Y = (short)(position >> 16) });
         if ((buttons & Scroll) != 0)
         {
-            if (!Win32.SystemParametersInfo(SpiGetMouseWheelRouting, 0, out var route, 0)) return;
+            if (!Win32.SystemParametersInfo(SpiGetMouseWheelRouting, 0, out var route, 0)) { guardSink?.Invoke(0, 0, time); return; }
             if (route == RouteFocus) target = thread.Focus;
-            else if (route != RoutePointer) return;
+            else if (route != RoutePointer) { guardSink?.Invoke(0, 0, time); return; }
         }
         Record(activity, target, time, guardSink);
     }
@@ -63,6 +64,7 @@ internal static class WindowInputMonitor
             guardSink?.Invoke(root, process, time);
             activity.External(root, process, time);
         }
+        else guardSink?.Invoke(0, 0, time);
     }
 #else
     internal static void Keyboard(WindowActivity activity, long time)

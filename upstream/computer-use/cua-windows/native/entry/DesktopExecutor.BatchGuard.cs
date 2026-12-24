@@ -10,7 +10,7 @@ namespace DeepSeek.Cua.Windows;
 internal sealed partial class DesktopExecutor
 {
     private readonly ConcurrentDictionary<Guid, ClientState> clients = new();
-    private BatchGuard? guardsField;
+    private volatile BatchGuard? guardsField;
     private readonly object guardInitGate = new();
 
     private BatchGuard Guards
@@ -22,24 +22,19 @@ internal sealed partial class DesktopExecutor
         }
     }
 
+    [System.Runtime.InteropServices.DllImport("user32.dll")]
+    private static extern nint GetWindow(nint window, uint command);
+    private const uint EnabledPopup = 6; // GW_ENABLEDPOPUP: the owner itself if no popup is enabled.
+
     private BatchGuard CreateGuard() => new(new BatchGuardHooks(
-        () => DesktopActivity.GetTickCount64(),
+        DesktopActivity.GetTickCount64,
         () => DesktopSession.Locked(),
-        () =>
-        {
-            var fg = Win32.GetForegroundWindow();
-            if (fg == 0) return 0;
-            var root = Win32.GetAncestor(fg, 2);
-            return root != 0 ? root : fg;
-        },
-        window =>
-        {
-            var owner = Win32.GetAncestor(window, 3);
-            return owner != 0 ? owner : window;
-        },
+        () => Win32.GetAncestor(Win32.GetForegroundWindow(), 2),
+        window => Win32.GetAncestor(window, 3),
         (connection, appHandle, hwnd) => clients.TryGetValue(connection, out var client)
             && client.Apps.TryGetValue(appHandle, out var app)
-            && app.Windows.TryGetValue(hwnd, out var window) && window.IsCurrent ? window : null));
+            && app.Windows.TryGetValue(hwnd, out var window) && window.IsCurrent ? window : null,
+        window => GetWindow(window, EnabledPopup)));
 
     private object ArmBatchGuard(JsonElement parameters)
     {
@@ -52,17 +47,36 @@ internal sealed partial class DesktopExecutor
             matches.Add((client, window));
         }
         var selected = BatchGuardTargets.SelectUniqueAuthorized(matches);
+        if (!selected.State.App(arm.AppHandle).Snapshots.TryGetValue(arm.Window, out var observed)
+            || observed.Id != arm.SnapshotId || !observed.Baseline.Complete
+            || observed.Windows.Length != 1 || !ReferenceEquals(observed.Windows[0], selected.Window))
+            throw new NativeFailure("STALE_SNAPSHOT", "Guard requires the current complete observation of the same window");
         selected.Window.RequireControl();
+        _ = desktop.IdleTime(InputEvents.All); // Reject an unavailable Raw Input monitor even for UIA.
         var snapshot = Guards.Arm(new BatchGuardSpec(selected.State.Connection, arm.AppHandle, selected.Window.Id,
-            selected.Window.ProcessId, selected.Window, arm.DurationMs, 0));
+            selected.Window.ProcessId, selected.Window, arm.DurationMs, 0),
+            id => new RecipientWatch(inputThread, selected.Window, arm.Window, (kind, hwnd) =>
+            {
+                // Child controls can be shown without a popup. An unreadable root is not safe.
+                if (kind == RecipientLifetime.Show)
+                {
+                    var root = Win32.GetAncestor(hwnd, 2);
+                    if (root != 0 && root != hwnd) return;
+                }
+                try { Guards.OnWindowEvent(id, kind, hwnd); }
+                finally { SyncGuardInputSink(); }
+            }));
         SyncGuardInputSink();
         return snapshot;
     }
 
     // Only attach the raw-input guard sink while a live lease exists; ordinary users keep guardSink == null.
     // Always go through OnGuardRawInput wrapper: the final raw input that trips the last lease synchronously detaches the sink.
-    private void SyncGuardInputSink() =>
-        desktop.GuardInputSink = guardsField is { HasActiveLeases: true } ? OnGuardRawInput : null;
+    private void SyncGuardInputSink()
+    {
+        lock (guardInitGate)
+            desktop.GuardInputSink = guardsField is { HasActiveLeases: true } ? OnGuardRawInput : null;
+    }
 
     private void OnGuardRawInput(nint rootWindow, uint processId, long atMs)
     {
@@ -121,17 +135,16 @@ internal sealed partial class DesktopExecutor
         return (id, value);
     }
 
-    private async Task<object> GuardPerformAsync(ClientState state, NativeRequest request, ResolvedOperation operation)
+    private async Task<object> GuardPerformAsync(ClientState state, NativeRequest request, RequestContext context, ResolvedOperation operation)
     {
         if (guardsField is not { } guard) return await operation.Perform();
         var direction = OptionalString(request.Params, "direction");
         var business = BatchGuard.IsBusinessMethod(request.Method, direction);
         var targetWindow = BatchGuardTargets.OptionalWindowId(request.Params);
-        var capturedGuardId = guard.CaptureRequestGuard(state.Connection, targetWindow);
         BatchGuardPerformHandle handle;
         try
         {
-            handle = guard.EnterProtectedPerform(state.Connection, request.Method, targetWindow, business, InputClock(), capturedGuardId);
+            handle = guard.EnterProtectedPerform(state.Connection, request.Method, targetWindow, business, InputClock(), context.GuardId);
         }
         catch
         {

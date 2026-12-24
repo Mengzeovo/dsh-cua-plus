@@ -10,7 +10,10 @@ function assertGuardSinkWiring(src) {
   const wIdx = src.indexOf('private void OnGuardRawInput')
   assert.ok(wIdx > 0 && src.slice(wIdx, wIdx + 400).includes('finally') && src.slice(wIdx, wIdx + 400).includes('SyncGuardInputSink()'), 'OnGuardRawInput 必须在 finally 中同步清空已失效输入汇')
   assert.ok(src.includes('guard.EnterProtectedPerform('), '测试分支必须调用同一锁内最后核验+占用的 EnterProtectedPerform')
-  assert.ok(src.includes('guard.CaptureRequestGuard('), '测试分支必须捕获请求开始时的受保护租约代际')
+  const entry = readRel(nativeRel + '/entry/DesktopExecutor.cs')
+  const capture = entry.indexOf('context.GuardId = guard.CaptureRequestGuard(')
+  assert.ok(capture > 0 && capture < entry.indexOf('return await ExecuteWithInputGapAsync('), '请求必须在首次排队前绑定租约，不能等到 Perform')
+  assert.ok(!src.includes('CaptureRequestGuard(') && src.includes('InputClock(), context.GuardId)'), '执行器不能在等待后重新认领新任务的租约')
   assert.ok(/catch\s*\{[^}]*SyncGuardInputSink\(\);[^}]*throw;/.test(src), 'EnterProtectedPerform/BeforePerform 抛错路径必须同步输入汇后重抛')
   assert.ok(!src.includes('guard.BeforePerform('), '测试分支不得再走分离的 BeforePerform+EnterPerform 间隙路径')
   const enterIdx = src.indexOf('guard.EnterProtectedPerform(')
@@ -134,7 +137,7 @@ test('测试分支 DesktopExecutor.BatchGuard 接线：输入汇经同步包装�
 })
 
 test('生产分支源码零回归：剥离测试常量块后 DesktopExecutor/输入监控与 v0.2.2 基线源码一致', () => {
-  for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs']) {
+  for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs', 'InputFocus.cs', 'RecipientWatch.cs', 'Dispatchers.cs']) {
     const rel = nativeRel + '/entry/' + f
     const prodSrc = withoutHarnessBranches(fs.readFileSync(path.join(worktree, rel), 'utf8'))
     const baseSrc = execFileSync('git', ['show', 'c93a15f:' + rel], { cwd: worktree, maxBuffer: 16 * 1024 * 1024 }).toString('utf8').replace(/\r\n/g, '\n')

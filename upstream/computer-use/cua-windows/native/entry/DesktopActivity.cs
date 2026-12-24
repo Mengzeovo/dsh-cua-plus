@@ -20,7 +20,7 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
     private readonly bool registered;
     private readonly WindowActivity activity;
 #if CUA_BATCH_GUARD_HARNESS
-    internal Action<nint, uint, long>? GuardInputSink;
+    internal volatile Action<nint, uint, long>? GuardInputSink;
 #endif
 
     [StructLayout(LayoutKind.Sequential)]
@@ -87,7 +87,14 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
         {
             var size = (uint)Marshal.SizeOf<Packet>();
             if (GetRawInputData(message.LParam, RidInput, out var packet, ref size, headerSize) == uint.MaxValue)
+#if CUA_BATCH_GUARD_HARNESS
+            {
                 Volatile.Write(ref unreadable, true);
+                GuardInputSink?.Invoke(0, 0, Expand(GetMessageTime()));
+            }
+#else
+                Volatile.Write(ref unreadable, true);
+#endif
             else if (packet.Header.Type switch { 0 => packet.Header.Device != 0 || packet.Data.MouseExtra != AgentInputTag,
                 1 => packet.Header.Device != 0 || packet.Data.KeyboardExtra != AgentInputTag, _ => false })
             {

@@ -182,6 +182,14 @@ try {
   const setupRes = await callMainCua('getApp', { selector: 'probeAppB' }, 'setup-b')
   if (setupRes.isError) throw new Error('公开 getApp 设置失败: ' + JSON.stringify(setupRes.error))
 
+  async function armObservedB(durationMs) {
+    const target = { appHandle: 'appB', windowId: '202' }
+    const state = await callMainCua('getState', target, 'observe-b')
+    const log = state.value?.logs?.find(x => x.startsWith('CUA_OK='))
+    check(log, 'MISSING_B_OBSERVATION')
+    return bridge.arm({ ...target, snapshotId: JSON.parse(log.slice(7)).snapshotId, durationMs })
+  }
+
   const makeTask = extra => ({
     taskId: 'task-' + Math.random().toString(36).slice(2, 8),
     optIn: { enabled: true, source: 'explicit-task-optin' },
@@ -252,6 +260,7 @@ try {
     check(report.outcome === 'verified-completed' && report.lastVerifiedStep === 2, 'NORMAL_NOT_COMPLETED', { outcome: report.outcome, stop: report.stopReason, steps: report.steps.map(x => ({ step: x.step, att: x.attempts })) })
     check(report.businessDispatchedCount === 2 && report.programDispatchedCount === 2 && report.guardHookCoverageOk === true, 'NORMAL_COUNT_OR_HOOK_COVERAGE', { b: report.businessDispatchedCount, p: report.programDispatchedCount, h: report.guardHookCoverageOk })
     check(report.guardDisarmed === true && s.guardHasActiveLeases === false && report.nativeGuardEvents.length >= 2, 'NORMAL_GUARD_NOT_DISARMED')
+    check(s.treeReads.length === 4 && report.treeReads.length === 3, 'NORMAL_REDUNDANT_TREE_READS', { native: s.treeReads.length, batch: report.treeReads.length })
     const m = receiptsOk(report, s)
     const selfEvents = (report.nativeGuardEvents || []).filter(e => e.kind === 'self-dispatch')
     check(selfEvents.length === 2, 'NATIVE_SELF_DISPATCH_NOT_RECORDED', (report.nativeGuardEvents || []).map(e => e.kind))
@@ -503,7 +512,7 @@ try {
 
   await runScenario('S10-activity-notice-and-narrow-scope', '不吞宿主原活动提醒；本任务租约期间另一连接在 A(101) setValue 不被阻断且独立账本严格分开', async () => {
     const beforeBridge = (await snap()).takeCalls
-    const armed = await bridge.arm({ appHandle: 'appB', windowId: '202', durationMs: 15000 })
+    const armed = await armObservedB(15000)
     await bridge.status({ guardId: armed.guardId })
     await bridge.status({ guardId: armed.guardId })
     await bridge.disarm({ guardId: armed.guardId })
@@ -596,7 +605,9 @@ try {
       await rawB.send('listWindows', { appHandle: 'appB' })
       const gsB = await rawB.send('getState', { appHandle: 'appB', windowId: '202' })
       check(gsB.result && gsB.result.windowId === '202', 'S12_RAWB_GETSTATE_FAILED', gsB)
-      const arm = await rawB.send('armBatchGuard', { appHandle: 'appB', windowId: '202', durationMs: 20000 })
+      const old = await rawB.send('armBatchGuard', { appHandle: 'appB', windowId: '202', snapshotId: 'stale', durationMs: 20000 })
+      check(old.error?.code === 'STALE_SNAPSHOT', 'STALE_BINDING_ACCEPTED', old)
+      const arm = await rawB.send('armBatchGuard', { appHandle: 'appB', windowId: '202', snapshotId: gsB.result.snapshotId, durationMs: 20000 })
       check(!arm.error && arm.result.active === true && arm.result.windowId === '202', 'S12_RAWB_ARM_FAILED', arm)
       const outside = await rawB.send('setValue', { appHandle: 'appB', windowId: '301', elementId: '1/3/301', value: 'OUTSIDE_SCOPE_301', snapshotId: gsB.result.snapshotId })
       check(outside.error && (outside.error.code === 'BATCH_GUARD_STOPPED' || String(outside.error.message).includes('BATCH_GUARD_STOPPED')) && String(outside.error.message).includes('target-outside-guard-scope'), 'S12_OUTSIDE_GUARD_TARGET_NOT_BLOCKED', outside)
@@ -625,7 +636,7 @@ try {
   })
 
   await runScenario('S13-lease-reentry-after-stop-and-expiry', '租约停止后未显式 disarm 即可重入新租约；1s 到期 monitor-expired 后再次 arm 成功', async () => {
-    const a1 = await bridge.arm({ appHandle: 'appB', windowId: '202', durationMs: 30000 })
+    const a1 = await armObservedB(30000)
     check(a1.active && !a1.stopped, 'S13_FIRST_ARM_NOT_ACTIVE', a1)
     await probeReq('probe:externalTouch', { window: 202 })
     const st1 = await bridge.status({ guardId: a1.guardId })
@@ -633,18 +644,18 @@ try {
     const afterStopSnap = await snap()
     check(afterStopSnap.guardHasActiveLeases === false, 'S13_ACTIVE_LEASE_REMAINS_AFTER_STOP')
 
-    const a2 = await bridge.arm({ appHandle: 'appB', windowId: '202', durationMs: 30000 })
+    const a2 = await armObservedB(30000)
     check(a2.active && !a2.stopped && a2.guardId !== a1.guardId, 'S13_REENTRY_AFTER_STOP_FAILED', { g1: a1.guardId, g2: a2.guardId, active: a2.active })
     await bridge.disarm({ guardId: a2.guardId })
 
-    const a3 = await bridge.arm({ appHandle: 'appB', windowId: '202', durationMs: 1000 })
+    const a3 = await armObservedB(1000)
     check(a3.active, 'S13_SHORT_ARM_NOT_ACTIVE')
     await new Promise(r => setTimeout(r, 1250))
     const st3 = await bridge.status({ guardId: a3.guardId })
     check(st3 && st3.stopped === true && st3.active === false && st3.stopReason === 'monitor-expired', 'S13_LEASE_NOT_EXPIRED_ON_STATUS', st3)
     const expSnap = await snap()
     check(expSnap.guardHasActiveLeases === false, 'S13_EXPIRED_LEASE_STILL_ACTIVE')
-    const a4 = await bridge.arm({ appHandle: 'appB', windowId: '202', durationMs: 30000 })
+    const a4 = await armObservedB(30000)
     check(a4.active && a4.guardId !== a3.guardId, 'S13_REENTRY_AFTER_EXPIRY_FAILED')
     await bridge.disarm({ guardId: a4.guardId })
     return { touchStop: { guardIdChanged: a2.guardId !== a1.guardId, stopReason: st1.stopReason, activeLeasesAfterStop: afterStopSnap.guardHasActiveLeases }, expiry: { stopReason: st3.stopReason, reentryActive: a4.active, activeLeasesAfterCleanup: (await snap()).guardHasActiveLeases } }
@@ -657,7 +668,7 @@ try {
     const ga1 = await c1.send('getApp', { selector: 'probeAppA' })
     const gs1 = await c1.send('getState', { appHandle: ga1.result.appHandle, windowId: '101' })
     check(gs1.result && gs1.result.windowId === '101', 'S14_INITIAL_OBSERVE_FAILED', gs1)
-    const arm1 = await c1.send('armBatchGuard', { appHandle: 'appA', windowId: '101', durationMs: 30000 })
+    const arm1 = await c1.send('armBatchGuard', { appHandle: 'appA', windowId: '101', snapshotId: gs1.result.snapshotId, durationMs: 30000 })
     check(!arm1.error && arm1.result.active === true, 'S14_INITIAL_ARM_FAILED', arm1)
     const beforeClose = await snap()
     e1.close()
@@ -683,7 +694,7 @@ try {
       check(!ga2.error && ga2.result.appHandle === 'appA', 'S14_RECONNECTED_GETAPP_FAILED', ga2)
       const gs2 = await c2.send('getState', { appHandle: 'appA', windowId: '101' })
       check(gs2.result && gs2.result.snapshotId !== gs1.result.snapshotId, 'S14_RECONNECTED_GETSTATE_FAILED', gs2)
-      const arm2 = await c2.send('armBatchGuard', { appHandle: 'appA', windowId: '101', durationMs: 30000 })
+      const arm2 = await c2.send('armBatchGuard', { appHandle: 'appA', windowId: '101', snapshotId: gs2.result.snapshotId, durationMs: 30000 })
       check(!arm2.error && arm2.result.active === true && arm2.result.guardId !== arm1.result.guardId, 'S14_REARM_AFTER_RECONNECT_FAILED', arm2)
       const dis2 = await c2.send('disarmBatchGuard', { guardId: arm2.result.guardId })
       check(!dis2.error, 'S14_RECONNECTED_DISARM_FAILED', dis2)

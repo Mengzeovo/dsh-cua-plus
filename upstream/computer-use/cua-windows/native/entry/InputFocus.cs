@@ -8,11 +8,18 @@ internal sealed class RecipientLifetime(nint window, nint recipient, uint proces
 {
     internal const uint Destroy = 0x8001, ParentChanged = 0x800F;
     private volatile bool expired;
+#if CUA_BATCH_GUARD_HARNESS
+    internal const uint Show = 0x8002, Foreground = 0x0003;
+    internal Action<uint, nint>? GuardEvent { get; set; }
+#endif
 
     internal void Observe(uint kind, nint handle, int objectId, int childId)
     {
         if ((kind == Destroy || kind == ParentChanged) && objectId == 0 && childId == 0
             && (handle == window || handle == recipient)) expired = true;
+#if CUA_BATCH_GUARD_HARNESS
+        if (objectId == 0 && childId == 0) GuardEvent?.Invoke(kind, handle);
+#endif
     }
 
     internal bool Matches(uint owner, uint thread, uint childOwner, uint childThread, bool belongs) =>

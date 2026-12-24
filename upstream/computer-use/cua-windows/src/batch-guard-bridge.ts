@@ -27,7 +27,7 @@ const SnapshotSchema = z.object({
 
 export type GuardSnapshot = z.infer<typeof SnapshotSchema>
 export interface CuaBatchGuardBridge {
-  arm(input: { appHandle: string; windowId: string; durationMs: number; signal?: AbortSignal }): Promise<GuardSnapshot>
+  arm(input: { appHandle: string; windowId: string; snapshotId: string; durationMs: number; signal?: AbortSignal }): Promise<GuardSnapshot>
   status(input: { guardId: string; signal?: AbortSignal }): Promise<GuardSnapshot | null>
   cancel(input: { guardId: string; reason: string; category: string; signal?: AbortSignal }): Promise<GuardSnapshot | null>
   disarm(input: { guardId: string; signal?: AbortSignal }): Promise<GuardSnapshot | null>
@@ -82,8 +82,8 @@ export function installBatchGuardBridge(
   }
 
   const bridge: CuaBatchGuardBridge = {
-    async arm({ appHandle, windowId, durationMs, signal }) {
-      return SnapshotSchema.parse(await request('armBatchGuard', { appHandle, windowId, durationMs }, signal))
+    async arm({ appHandle, windowId, snapshotId, durationMs, signal }) {
+      return SnapshotSchema.parse(await request('armBatchGuard', { appHandle, windowId, snapshotId, durationMs }, signal))
     },
     async status({ guardId, signal }) {
       try { return SnapshotSchema.parse(await request('getBatchGuardStatus', { guardId }, signal)) }

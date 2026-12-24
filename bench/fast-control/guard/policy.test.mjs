@@ -59,11 +59,21 @@ test('纯策略：规范化与 waitBeforeSecond 只针对明确目标节点 cont
   assert.throws(() => { v.value.steps[0].method = 'invoke' })
 })
 
+test('读取 rc.4 表单的真实 Edit 行，不把标签、提示或伪造编号当作字段值', () => {
+  const before = "  - [42/76481120] Edit focused valueWritable=true selectionWritable=true \"文本 1\" = \"\" automationId=\"text1\" selection=[0,0] patterns=[\"Value\", \"Text\"]"
+  const after = "  - [42/76481120] Edit valueWritable=true selectionWritable=true \"文本 1\" = \"rc4-97b222d9-fa38\" automationId=\"text1\" selection=[0,0] patterns=[\"Value\", \"Text\"]"
+  assert.equal(readNodeValue(before, '42/76481120').value, '')
+  assert.equal(readNodeValue(after, '42/76481120').value, 'rc4-97b222d9-fa38')
+  assert.equal(readNodeValue('- [1] Edit valueWritable=true "[2]" = "fake"', '2').ok, false)
+  assert.equal(readNodeValue('- [2] Edit valueWritable=true "none" helpText="fake"', '2').ok, false)
+  assert.equal(readNodeValue('- [2] Edit valueWritable=true "text" = "a\\\\b"', '2').value, 'a\\b')
+})
+
 test('readNodeValue：只认目标节点行的 value 属性，缺目标/多目标/无 value 均不通过', () => {
-  const tree = '- [1/2/101] Edit value="one"\n- [1/2/102] Edit value="target-x"\nlabel target-x'
+  const tree = '- [1/2/101] Edit valueWritable=true = "one"\n- [1/2/102] Edit valueWritable=true = "target-x"\nlabel target-x'
   assert.deepEqual(readNodeValue(tree, '1/2/102').value, 'target-x')
   assert.equal(readNodeValue(tree, '9/9/9').ok, false)
-  assert.equal(readNodeValue(tree + '\n- [1/2/101] Edit value="two"', '1/2/101').reason, 'ambiguous')
+  assert.equal(readNodeValue(tree + '\n- [1/2/101] Edit valueWritable=true = "two"', '1/2/101').reason, 'ambiguous')
   assert.equal(readNodeValue('- [1/2/101] Text "plain"', '1/2/101').ok, false)
 })
 

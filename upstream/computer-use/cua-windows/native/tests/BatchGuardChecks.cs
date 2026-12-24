@@ -15,8 +15,8 @@ internal static class BatchGuardChecks
         var owners = new Dictionary<nint, nint> { [101] = 101, [202] = 202, [203] = 202, [301] = 301 };
         var ownerConn = Guid.Parse("11111111-1111-1111-1111-111111111111");
         var peerConn = Guid.Parse("22222222-2222-2222-2222-222222222222");
-        BatchGuard NewGuard() => new(new BatchGuardHooks(() => now, () => locked, () => foreground,
-            h => owners.GetValueOrDefault(h, h), (conn, app, h) => tokens.GetValueOrDefault(h)));
+        BatchGuard NewGuard(Func<nint, nint>? enabledPopup = null) => new(new BatchGuardHooks(() => now, () => locked, () => foreground,
+            h => owners.GetValueOrDefault(h, h), (conn, app, h) => tokens.GetValueOrDefault(h), enabledPopup));
         BatchGuardSpec Spec() => new(ownerConn, "appB", 202, 50, tokens[202]!, 30_000, foreground);
 
         void RefuseCode(Action act, string expected, string label)
@@ -27,7 +27,7 @@ internal static class BatchGuardChecks
         {
         }
         Action Before(BatchGuard g, Guid conn, string method, nint? window = 202, string? direction = null) =>
-            () => g.BeforePerform(conn, method, window, BatchGuard.IsBusinessMethod(method, direction), now);
+            () => g.ExitPerform(g.EnterProtectedPerform(conn, method, window, BatchGuard.IsBusinessMethod(method, direction), now, g.CaptureRequestGuard(conn, window)));
 
         // 1. Arm validation and defaults.
         {
@@ -94,7 +94,7 @@ internal static class BatchGuardChecks
             void ExecuteBusiness(string id, long dispatchAt)
             {
                 now = dispatchAt;
-                g.BeforePerform(ownerConn, "setValue", 202, true, now);
+                Before(g, ownerConn, "setValue")();
                 sideEffects.Add(id); // Stands in for actual native Perform side effect.
                 g.AfterPerform(ownerConn, 202, 50, now);
             }
@@ -197,15 +197,16 @@ internal static class BatchGuardChecks
 
         // 7. Strict wire arm params parsing (no self-reported baseline or extra fields).
         {
-            var ok = BatchGuard.ParseArmParams(JsonDocument.Parse("{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":30000}").RootElement);
-            check(ok.AppHandle == "appB" && ok.Window == 202 && ok.DurationMs == 30000, "Valid arm params parsed");
+            var ok = BatchGuard.ParseArmParams(JsonDocument.Parse("{\"appHandle\":\"appB\",\"windowId\":\"202\",\"snapshotId\":\"snap-1\",\"durationMs\":30000}").RootElement);
+            check(ok.SnapshotId == "snap-1" && ok.AppHandle == "appB" && ok.Window == 202 && ok.DurationMs == 30000, "Valid arm params parsed");
             foreach (var bad in new[] {
-                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":30000,\"authorized\":true}",
-                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":30000,\"baselineForegroundRoot\":\"1\"}",
-                "{\"appHandle\":\"appB\",\"windowId\":\"abc\",\"durationMs\":30000}",
-                "{\"appHandle\":\"appB\",\"windowId\":\"0\",\"durationMs\":30000}",
-                "{\"appHandle\":\"\",\"windowId\":\"202\",\"durationMs\":30000}",
-                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":100}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"durationMs\":30000}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"snapshotId\":\"snap-1\",\"durationMs\":30000,\"authorized\":true}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"snapshotId\":\"snap-1\",\"durationMs\":30000,\"baselineForegroundRoot\":\"1\"}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"abc\",\"snapshotId\":\"snap-1\",\"durationMs\":30000}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"0\",\"snapshotId\":\"snap-1\",\"durationMs\":30000}",
+                "{\"appHandle\":\"\",\"windowId\":\"202\",\"snapshotId\":\"snap-1\",\"durationMs\":30000}",
+                "{\"appHandle\":\"appB\",\"windowId\":\"202\",\"snapshotId\":\"snap-1\",\"durationMs\":100}",
                 "{\"appHandle\":\"appB\",\"windowId\":\"202\"}",
                 "[]"
             }) RefuseCode(() => BatchGuard.ParseArmParams(JsonDocument.Parse(bad).RootElement), "INVALID_ARGUMENT", "Invalid arm wire params refused: " + bad);
@@ -311,7 +312,7 @@ internal static class BatchGuardChecks
 
             // External touch stop with in-flight: re-entry also refused until Exit.
             var g2 = NewGuard(); var t1 = g2.Arm(Spec());
-            var h2 = g2.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, null);
+            var h2 = g2.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, t1.GuardId);
             g2.OnExternalInput(202, 50, now + 1);
             RefuseCode(() => g2.Arm(Spec()), "GUARD_TARGET_ALREADY_GUARDED", "Re-Arm refused after external-input stop while in flight");
             g2.ExitPerform(h2);
@@ -320,7 +321,7 @@ internal static class BatchGuardChecks
 
             // Lazy expiry with in-flight: re-entry refused until Exit.
             var g3 = NewGuard(); var e1 = g3.Arm(Spec() with { DurationMs = 1000 });
-            var h3 = g3.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, null);
+            var h3 = g3.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, e1.GuardId);
             now += 1500;
             check(g3.Status(e1.GuardId) is { Stopped: true, StopReason: "monitor-expired" }, "In-flight lease still expires to stopped status");
             RefuseCode(() => g3.Arm(Spec()), "GUARD_TARGET_ALREADY_GUARDED", "Re-Arm refused after expiry stop while in flight");
@@ -331,7 +332,7 @@ internal static class BatchGuardChecks
             // 32-cap history sweep must never delete an oldest stopped-but-in-flight lease.
             now = 200_000;
             var g4 = NewGuard(); var oldest = g4.Arm(Spec());
-            var h4 = g4.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, null);
+            var h4 = g4.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, oldest.GuardId);
             g4.Cancel(Guid.Parse(oldest.GuardId), "task-cancelled", "cancelled", "user");
             for (var i = 0; i < 36; i++)
             {
@@ -351,6 +352,68 @@ internal static class BatchGuardChecks
             check(okRe.Active && okRe.GuardId != oldest.GuardId, "Re-Arm original window allowed once oldest in-flight lease exits");
             g4.Disarm(okRe.GuardId);
             now = 50_000;
+        }
+
+        // Protection of an owned popup never grants permission to act on it.
+        {
+            var g = NewGuard(); var s = g.Arm(Spec());
+            tokens[203] = tokens[202]; // even if a resolver aliases the owner
+            RefuseCode(() => g.EnterProtectedPerform(ownerConn, "setValue", 203, true, now, s.GuardId),
+                "BATCH_GUARD_STOPPED", "Owned dialog is not an authorized business target");
+            tokens.Remove(203);
+            RefuseCode(() => g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, null), "BATCH_GUARD_STOPPED", "Unbound queued write cannot borrow a later guard");
+            RefuseCode(() => g.EnterProtectedPerform(ownerConn, "invoke", 202, true, now, s.GuardId),
+                "BATCH_GUARD_STOPPED", "Guarded connection may not escalate beyond setValue");
+        }
+
+        // A valid Perform admission does not make a queued UIA write irrevocable.
+        {
+            var g = NewGuard(); var s = g.Arm(Spec());
+            var h = g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, s.GuardId);
+            g.OnExternalInput(101, 40, now);
+            g.CheckDispatch(ownerConn, "appB", 202, s.GuardId);
+            g.OnExternalInput(203, 50, now);
+            RefuseCode(() => g.CheckDispatch(ownerConn, "appB", 202, s.GuardId),
+                "BATCH_GUARD_STOPPED", "Touch while queued on UIA vetoes write even after Perform admission");
+            g.ExitPerform(h);
+            check(g.Disarm(s.GuardId)?.StopReason == "user-takeover", "Late veto still releases the original lease");
+        }
+
+        // An input with no trustworthy recipient is not evidence of user takeover or of safe A activity.
+        foreach (var target in new (nint Window, uint Pid)[] { (0, 0), (202, 99), (203, 99) })
+        {
+            var g = NewGuard(); var s = g.Arm(Spec());
+            g.OnExternalInput(target.Window, target.Pid, now);
+            RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "Cannot prove external input stayed off B");
+            check(g.Status(s.GuardId) is { StopReason: "input-unknown", ActorKind: "unknown" }, "Uncertain input is not labeled as takeover");
+        }
+
+        // WinEvents can arrive and disappear between samples. Only a window event, never a UIA child.
+        foreach (var (kind, hwnd, reason) in new[] { (0x8002u, 203, "dialog-shown"), (3u, 301, "foreground-changed"),
+            (RecipientLifetime.Destroy, 202, "window-changed"), (RecipientLifetime.ParentChanged, 202, "window-changed") })
+        {
+            var g = NewGuard(); var s = g.Arm(Spec());
+            var recipient = new RecipientLifetime(202, 202, 50, 1, 1);
+            recipient.GuardEvent = (eventId, handle) => g.OnWindowEvent(s.GuardId, eventId, handle);
+            recipient.Observe(0x8002, 301, 0, 0);
+            recipient.Observe(0x8002, 203, -4, 0);
+            recipient.Observe(3, foreground, 0, 0);
+            check(g.Status(s.GuardId)!.Active, "Unrelated popup, child or unchanged foreground does not stop B");
+            recipient.Observe(kind, hwnd, 0, 0);
+            RefuseCode(Before(g, ownerConn, "setValue"), "BATCH_GUARD_STOPPED", "WinEvent veto persists through foreground recovery");
+            check(g.Disarm(s.GuardId)?.StopReason == reason, "Window event has its own stop reason: " + reason);
+        }
+
+        // An already open popup may never produce a new SHOW event.
+        {
+            nint enabled = 202;
+            var g = NewGuard(_ => enabled); var s = g.Arm(Spec());
+            var h = g.EnterProtectedPerform(ownerConn, "setValue", 202, true, now, s.GuardId);
+            enabled = 203;
+            RefuseCode(() => g.CheckDispatch(ownerConn, "appB", 202, s.GuardId), "BATCH_GUARD_STOPPED", "Popup present before callback blocks UIA write");
+            enabled = 202;
+            g.ExitPerform(h);
+            check(g.Disarm(s.GuardId)?.StopReason == "dialog-shown", "Popup recovery cannot restore the lease");
         }
 
         // 7e. Pre-captured protected requests fail closed on lost/replaced generation after wait; unguarded peers unblocked.

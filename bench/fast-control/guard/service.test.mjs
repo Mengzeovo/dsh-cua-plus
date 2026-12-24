@@ -4,7 +4,7 @@ import { installFastControlGuard } from '../../../fast-control/guard/service.mjs
 
 const AsyncFunction = Object.getPrototypeOf(async function () {}).constructor
 const GID = '00000000-0000-4000-8000-000000000001'
-const TREE_EMPTY = '- [1/2/101] Edit value=""\n- [1/2/102] Edit value=""'
+const TREE_EMPTY = '- [1/2/101] Edit valueWritable=true = ""\n- [1/2/102] Edit valueWritable=true = ""'
 
 function harness({ toolResultsObserved = true, cuaImpl, bridgeHooks = {}, cuaPrograms, beforeBusiness } = {}) {
   const agent = { id: 'unit-agent', ctx: {} }
@@ -86,7 +86,7 @@ const validInput = (agent, extra) => ({
   ...extra,
 })
 
-const makeStateful = ({ setValueReply, prefill = {}, treeHook, statusReply, onStatus, statusDelayMs } = {}) => {
+const makeStateful = ({ setValueReply, prefill = {}, treeHook, stateFlags, statusReply, onStatus, statusDelayMs } = {}) => {
   const store = { '1/2/101': '', '1/2/102': '', '1/2/103': '', ...prefill }
   const h = harness({
     bridgeHooks: statusReply !== undefined || onStatus || statusDelayMs ? {
@@ -99,9 +99,9 @@ const makeStateful = ({ setValueReply, prefill = {}, treeHook, statusReply, onSt
     } : {},
     cuaImpl: async ({ method, params }) => {
       if (method === 'getState') {
-        let tree = '- [1/2/101] Edit value="' + store['1/2/101'] + '"\n- [1/2/102] Edit value="' + store['1/2/102'] + '"\n- [1/2/103] Status value="' + store['1/2/103'] + '"'
+        let tree = '- [1/2/101] Edit valueWritable=true = "' + store['1/2/101'] + '"\n- [1/2/102] Edit valueWritable=true = "' + store['1/2/102'] + '"\n- [1/2/103] Status = "' + store['1/2/103'] + '"'
         if (treeHook) tree = treeHook(tree)
-        return { windowId: '202', snapshotId: 'snap-' + Math.random(), tree }
+        return { appHandle: 'appB', windowId: '202', truncated: false, hasUnreadableElements: false, snapshotId: 'snap-' + Math.random(), tree, ...stateFlags?.() }
       }
       if (method === 'listWindows') return [{ windowId: '202' }]
       if (method === 'setValue') {
@@ -131,6 +131,24 @@ test('生产禁用与离线显式入口：enabled=false 零钩子零服务挂载
   assert.equal(h.provided.has('cuaFastGuard'), false)
 })
 
+test('两次连续填写只读四次树：预检、首次定位、复核兼定位、最终复核', async () => {
+  const h = makeStateful()
+  const r = await h.svc.runTwoStep(validInput(h.agent))
+  assert.equal(r.outcome, 'verified-completed')
+  assert.equal(h.innerCalls.filter(c => c.method === 'getState').length, 4)
+  assert.equal(h.businessCalls()[1].params.snapshotId, r.treeReads[1].snapshotId)
+})
+
+test('不完整的回读不能证明第一步成功，更不能据此派发第二步', async () => {
+  for (const flag of ['truncated', 'hasUnreadableElements']) {
+    let reads = 0
+    const h = makeStateful({ stateFlags: () => ({ [flag]: ++reads === 3 }) })
+    const r = await h.svc.runTwoStep(validInput(h.agent))
+    assert.equal(h.businessCalls().length, 1)
+    assert.equal(r.lastVerifiedStep, 0)
+  }
+})
+
 test('busy 首试明确未发、重试成功后终态 verified-completed，具体码保留', async () => {
   let busyLeft = 1
   const h = makeStateful({ setValueReply: (p, store) => {
@@ -150,7 +168,7 @@ test('tools/result 未观测业务结果：不冒充 verified 或 not-executed�
   const h = harness({
     toolResultsObserved: false,
     cuaImpl: async ({ method, params }) => {
-      if (method === 'getState') return { windowId: '202', snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit value="' + (params.elementId === '1/2/101' ? cur : '') + '"\n- [1/2/102] Edit value=""' }
+      if (method === 'getState') return { appHandle: 'appB', windowId: '202', truncated: false, hasUnreadableElements: false, snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit valueWritable=true = "' + (params.elementId === '1/2/101' ? cur : '') + '"\n- [1/2/102] Edit valueWritable=true = ""' }
       if (method === 'listWindows') return [{ windowId: '202' }]
       if (method === 'setValue') cur = params.value
       return { dispatched: true, foregroundChanged: false }
@@ -169,7 +187,7 @@ test('单节点状态验证：全树别处含目标值但目标节点未变不�
   assert.notEqual(r.outcome, 'verified-completed'); assert.equal(r.lastVerifiedStep, 0)
   assert.equal(h.businessCalls().length, 1)
 
-  const h2 = makeStateful({ treeHook: t => t + '\n- [1/2/101] Edit value="dup"' })
+  const h2 = makeStateful({ treeHook: t => t + '\n- [1/2/101] Edit valueWritable=true = "dup"' })
   const r2 = await h2.svc.runTwoStep(validInput(h2.agent))
   assert.equal(h2.businessCalls().length, 0)
   assert.equal(r2.steps[0].attempts[0].errorCode, 'TARGET_NODE_AMBIGUOUS', JSON.stringify(r2.steps))
@@ -205,7 +223,7 @@ test('业务回执缺 dispatched 布尔或 dispatched=null 记结果未知而非
 test('BUSY 前缀但无明确未发证据：不重试、结果未知且保留 USER_ACTIVE 具体停因', async () => {
   let calls = 0
   const h = harness({ cuaImpl: async ({ method }) => {
-    if (method === 'getState') return { windowId: '202', snapshotId: 's', tree: TREE_EMPTY }
+    if (method === 'getState') return { appHandle: 'appB', windowId: '202', truncated: false, hasUnreadableElements: false, snapshotId: 's', tree: TREE_EMPTY }
     if (method === 'listWindows') return [{ windowId: '202' }]
     calls++; throw new Error('USER_ACTIVE: state uncertain after pipe hiccup')
   } })
@@ -218,7 +236,7 @@ test('BUSY 前缀但无明确未发证据：不重试、结果未知且保留 US
 test('取消时业务结果未知优先于 cancelled 终态（dispatched-unknown），缺结果不算未派发', async () => {
   const ac = new AbortController()
   const h = harness({ cuaImpl: async ({ method }) => {
-    if (method === 'getState') return { windowId: '202', snapshotId: 's', tree: TREE_EMPTY }
+    if (method === 'getState') return { appHandle: 'appB', windowId: '202', truncated: false, hasUnreadableElements: false, snapshotId: 's', tree: TREE_EMPTY }
     if (method === 'listWindows') return [{ windowId: '202' }]
     ac.abort('user-cancel')
     const e = new Error('tool call aborted'); e.code = 'ABORTED'; throw e
@@ -232,7 +250,7 @@ test('releaseInputs(agent) 无任务级所有权绝不调用，有宿主清理�
   let released = 0
   const cuaPrograms = { releaseInputs: async () => { released++ } }
   const h2 = harness({ cuaPrograms, cuaImpl: async ({ method }) => {
-    if (method === 'getState') return { windowId: '202', snapshotId: 's', tree: TREE_EMPTY }
+    if (method === 'getState') return { appHandle: 'appB', windowId: '202', truncated: false, hasUnreadableElements: false, snapshotId: 's', tree: TREE_EMPTY }
     if (method === 'listWindows') return [{ windowId: '202' }]
     return { dispatched: true, foregroundChanged: null }
   } })
@@ -295,7 +313,7 @@ test('disarm 最终快照同 guardId 错 windowId/错 appHandle/缺字段不算�
         disarm: async ({ guardId }) => ({ guardId, appHandle: 'appB', windowId: '202', active: false, stopped: false, removed: true, ...badPatch }),
       },
       cuaImpl: async ({ method, params }) => {
-        if (method === 'getState') return { windowId: '202', snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit value="' + store['1/2/101'] + '"\n- [1/2/102] Edit value="' + store['1/2/102'] + '"' }
+        if (method === 'getState') return { appHandle: 'appB', windowId: '202', truncated: false, hasUnreadableElements: false, snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit valueWritable=true = "' + store['1/2/101'] + '"\n- [1/2/102] Edit valueWritable=true = "' + store['1/2/102'] + '"' }
         if (method === 'listWindows') return [{ windowId: '202' }]
         if (method === 'setValue') store[params.elementId] = params.value
         return { dispatched: true, foregroundChanged: false }
@@ -324,7 +342,7 @@ test('disarm 超时/异常或错配时不得报 verified-completed：保留已�
     const h = harness({
       bridgeHooks: { disarm: disarmFn },
       cuaImpl: async ({ method, params }) => {
-        if (method === 'getState') return { windowId: '202', snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit value="' + store['1/2/101'] + '"\n- [1/2/102] Edit value="' + store['1/2/102'] + '"' }
+        if (method === 'getState') return { appHandle: 'appB', windowId: '202', truncated: false, hasUnreadableElements: false, snapshotId: 's' + Math.random(), tree: '- [1/2/101] Edit valueWritable=true = "' + store['1/2/101'] + '"\n- [1/2/102] Edit valueWritable=true = "' + store['1/2/102'] + '"' }
         if (method === 'listWindows') return [{ windowId: '202' }]
         if (method === 'setValue') store[params.elementId] = params.value
         return { dispatched: true, foregroundChanged: false }

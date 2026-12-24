@@ -23,7 +23,11 @@ internal sealed class RecipientWatch : IDisposable
     private readonly RecipientLifetime lifetime;
     private readonly List<nint> hooks = [];
 
+#if CUA_BATCH_GUARD_HARNESS
+    internal RecipientWatch(StaDispatcher events, WindowState window, nint recipient, Action<uint, nint>? guardEvent = null)
+#else
     internal RecipientWatch(StaDispatcher events, WindowState window, nint recipient)
+#endif
     {
         this.events = events;
         var topThread = Win32.GetWindowThreadProcessId(window.Handle, out _);
@@ -34,14 +38,28 @@ internal sealed class RecipientWatch : IDisposable
         {
             Subscribe(RecipientLifetime.Destroy);
             Subscribe(RecipientLifetime.ParentChanged);
+#if CUA_BATCH_GUARD_HARNESS
+            if (guardEvent != null)
+            {
+                lifetime.GuardEvent = guardEvent;
+                Subscribe(RecipientLifetime.Show);
+                Subscribe(RecipientLifetime.Foreground);
+            }
+#endif
             if (!lifetime.Current()) throw Changed();
         }
         catch { Remove(); throw; }
 
         void Subscribe(uint kind)
         {
+#if CUA_BATCH_GUARD_HARNESS
+            // Foreground transitions span processes. Show, destroy and parent events stay PID scoped.
+            var pid = kind == RecipientLifetime.Foreground ? 0u : window.ProcessId;
+            var hook = SetWinEventHook(kind, kind, 0, Callback, pid, 0, 0);
+#else
             // A zero PID would mean all processes. Current() rejects unknown ownership above.
             var hook = SetWinEventHook(kind, kind, 0, Callback, window.ProcessId, 0, 0);
+#endif
             if (hook == 0) throw new NativeFailure("INPUT_UNAVAILABLE", "Windows could not monitor the input recipient");
             hooks.Add(hook);
             (active ??= []).Add(hook, lifetime);

@@ -52,14 +52,16 @@ export function classifyToolFailure({ message, code, detail: explicitDetail, dis
 }
 
 export function readNodeValue(tree, elementId) {
-  if (typeof tree !== 'string' || typeof elementId !== 'string' || !elementId) return { ok: false, reason: 'missing' }
-  const token = '[' + elementId + ']'
-  const lines = tree.split(/\r?\n/).filter(l => l.includes(token))
-  if (lines.length === 0) return { ok: false, reason: 'missing' }
-  if (lines.length > 1) return { ok: false, reason: 'ambiguous' }
-  const m = /\bvalue="([^"]*)"/.exec(lines[0])
-  if (!m) return { ok: false, reason: 'no-value' }
-  return { ok: true, value: m[1], line: lines[0] }
+  const prefix = `- [${elementId}] `
+  const lines = tree.split(/\r?\n/).map(l => l.trimStart()).filter(l => l.startsWith(prefix))
+  if (lines.length !== 1) return { ok: false, reason: lines.length ? 'ambiguous' : 'missing' }
+  // AccessibilityText.Format: role, flags, optional quoted name, then a JSON string value.
+  const m = /^(\w+(?: (?:disabled|focused|(?:selected|expanded|valueWritable|selectionWritable)=\w+))*)(?: "(?:[^"\\]|\\.)*")? = ("(?:[^"\\]|\\.)*")(?= |$)/.exec(lines[0].slice(prefix.length))
+  if (m) {
+    const writable = /^Edit (?!.*\bdisabled\b).*\bvalueWritable=true\b/.test(m[1])
+    try { return { ok: true, value: JSON.parse(m[2]), writable } } catch {}
+  }
+  return { ok: false, reason: 'no-value' }
 }
 
 export const isReleaseAction = (method, direction) => RELEASE_METHODS.includes(method) && direction === 'up'

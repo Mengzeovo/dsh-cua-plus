@@ -327,7 +327,7 @@ export function installFastControlGuard(ctx, options = {}) {
 
     let armed
     try {
-      armed = await bridge.arm({ appHandle: spec.appHandle, windowId: spec.windowId, durationMs: spec.guardDurationMs, signal: AbortSignal.timeout(5_000) })
+      armed = await bridge.arm({ appHandle: spec.appHandle, windowId: spec.windowId, snapshotId: pre.snapshotId, durationMs: spec.guardDurationMs, signal: AbortSignal.timeout(5_000) })
     } catch (err) {
       cleanupSignal()
       const code = err?.code || extractErrorCode(err?.message ?? err)

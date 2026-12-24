@@ -82,30 +82,15 @@ node bench/fast-control/model-route/trial.mjs --host
 - 隔离真实 Host 子进程输出：`dshVersion = "0.3.0-rc.4"`，`nodeVersion = "v24.22.3"`，`electronProcessType` 未定义（纯 Node），`desktopServicesPresent = false`，`mainRoutePromptDispatches = 0`，宿主内部 `checksPassed = 60` 项断言全部通过。
 - 宿主版本核对：按 `dsh-doc` 规则读取 `<DSH_INSTALL_DIR>/package.json`，在工作进程内断言 `name === '@deepseek-ai/dsh'` 且 `version === '0.3.0-rc.4'`，并断言 `process.versions.electron` 存在、`process.type` 未定义（确由 Electron `ELECTRON_RUN_AS_NODE` 读取 ASAR 内宿主包，不是无关 Node）。
 
-## 6. TDD 红→绿记录
-
-| 切片（公开接缝） | RED 实测现象 | 最小实现与结果 |
-| --- | --- | --- |
-| S1 两次判断复用路线与上下文 | `ERR_MODULE_NOT_FOUND` 找不到 `fast-control/model-route/index.mjs`（1 fail） | 建立会话/`prepareCall`/文本收集，1/1 通过 |
-| S2 授权矩阵与默认宿主策略 | 功能关闭仍返回 `proposal`、无默认 `policyResolver` 抛 TypeError（2 fail） | 加入 `checkGrant`、策略状态映射、`subagentModelSelection` 默认读取，3/3 通过 |
-| S3 结构化输出/工具拦截/候选作用域 | `parseProposal` 直接抛 `SyntaxError`、旧编号未拦；测试中另抓到会话编号闭包晚绑定导致两任务同号的**真实 bug** | 严格 JSON/键白名单/候选 Map/工具块与 finish 分类；捕获 `sessionToken` 常量修复闭包，5/5 通过 |
-| S4 脱敏、字段白名单、大小限制与审计 | 多余字段与路径/令牌原样发出（2 fail） | 白名单字段校验、敏感模式脱敏、不可脱敏拒绝、UTF-8 上限、只记元数据审计，7/7 通过 |
-| S5 前/在途/两次间取消撤销、非合作迟到隔离、超时并发 | 缺少 `revoke` 方法、取消前仍返回 `proposal`、宿主策略撤销未生效（3 fail） | 信号融合 + `nextOrAbort` 竞速 + epoch/状态复核；首轮实现仍因 `await iterator.return()` 排队耗时 93ms 触发 `<70ms` 红，改为非阻塞 `requestCloseIterator` 后约 5–15ms 返回，10/10 通过 |
-| S6 摘要许可字段与关闭后拒绝 | `permissionSource` 为 `undefined`（1 fail） | 返回摘要补 `permissionSource/dataDestination`、manager 关闭态，11/11 通过 |
-| S7 真实隔离 Host 插件挂载与最小试用入口 | 工作进程缺 `isolated-host-worker.mjs`/`trial.mjs`（2 fail），补齐后另暴露测试脚本 worktree 根少算一层 `..` 的路径错误 | 修正为向上三级目录后，真实 `LlmRuntime` + `SubagentModelSelectionConfig` + `llm/stream` + 插件首跑 54 断言即通过；再补真实宿主下非合作永久挂起超时断言（共 60 项），连同单元测试 13/13 通过 |
-| S8 合入前回归补足（task-9） | 新增 `regression-fixes.test.mjs` 8 项公开接缝反例首次运行 **0 pass / 7 fail / 1 cancelled**（`resolvePolicy` 永久挂起触发 runner 2000ms 超时；外部突变 `grant` 改变结果；prepare 期间撤权/过期仍派发 prompt；缺失或不符生效档位、超额 `maxTokens` 仍返回 proposal；在途流期间宿主撤权后仍交付合法 choose 并写历史；未知 finish `paused` 被当成有效建议；`role` 含私钥/自定义不可脱敏标记未拦；20,000 字符可压成短占位的原始路径绕过大小限制；含空格路径泄漏 `My Private Docs` 等私有名称） | 冻结 `grant` 深快照；`resolvePolicy` 纳入融合超时信号；prepare 后与流结束后重查策略/过期并核对实际档位与输出/调用额度；`finish.kind === 'stop'` 白名单；`role` 纳入脱敏与不可脱敏检查并限制原始字段长度；扩充路径/password/Bearer 脱敏。复跑 21/21 全绿。另清除 `model-route.test.mjs` EOF 多余空行，并把测试/试用/工作进程改为纯 `DSH_NODE_EXECUTABLE`、`DSH_INSTALL_DIR` 环境锚点 |
-| S9 终审修正（review-fixes） | 新增 `review-fixes.test.mjs` 5 项公开接缝反例首轮 **0 pass / 5 fail**：同主模型 `provider/model` 或缺 `mainRoute` 仍 `proposal`；`/root/.ssh/id_rsa`、`/opt`、`/mnt` 等 POSIX 路径原样进入请求与历史；含路径/口令的 `taskId` 原样写入审计；无计数器时 `dedicatedRequests` 缺失而非 `null`；`trial.mjs` 用恒真表达式声称主路由未变 | 非主路线核对（`NON_MAIN_ROUTE_REQUIRED` / `MAIN_ROUTE_UNKNOWN`，主路线冻结快照）；通用 POSIX 路径与 `file:` URL 脱敏；审计安全标识/路线脱敏与大写枚举错误码白名单；基于 `dedicatedRequestCounter` 的 `dedicatedRequests`（未知为 `null`）与独立 `streamAttempts`；`trial.mjs` 改由主适配器真实 `prepareCall`/派发计数验证。复跑 26/26 全绿，隔离真实 Host 亦通过非主路线与 waterfall `dedicatedRequests=0` 断言 |
-
-## 7. 工单 02 验收对照与剩余真实阻塞（不自行勾选本地工单）
+## 6. 受限路线的能力与边界
 
 1. **隔离宿主与真实路线记录**：已在隔离真实 DSH `0.3.0-rc.4` Host 中挂载插件与 `LlmRuntime` 完成验证，结果和审计同时给出 `permissionSource`、`dataDestination` 与实际命中 `provider/model/reasoningEffort`；专门测试证明目录可见（`isModelInCatalog`）既非授权充分条件、在非授权时也不阻止被显式许可的精确模型路由调用。
 2. **关闭/未授权/策略未知/路线失效/档位不符/取消**：全部零 prompt 派发，主模型适配器计数保持 0，关闭后既有电脑操作与主会话模型不变（测试根本不触碰这些服务）。
 3. **单任务复用与隔离**：两次判断沿用同一非主路线、不传工具、携带 ≤`maxHistoryTurns` 的短摘要；无子代理启动、一次性 `PreparedLlmCall` 每次新建且只派发一次；新任务候选命名空间与历史完全独立；`plugin.mjs` 只 `inject: ['llm']`，模块不导入文件或进程模块。
 4. **脱敏与审计**：合成密钥/路径/邮箱/令牌标记均未出现在模型请求或审计 JSON；超长、超量、私钥/不可脱敏标记均在派发前拒绝。
 5. **取消/撤销与超时**：覆盖首次调用前（调用方 signal 与 `cancel()`）、请求在途（合作型与忽略 signal 的非合作型）、两次判断之间（`revoke()` 与宿主 `allowedRoutes` 实时变更）；宿主侧在途超时（非合作挂起）也在真实 `LlmRuntime` 下验证；记录超时与迭代器清理。
-6. **费用/安全接入与真实模型阻塞（未通过项保留）**：
-   - **测试适配器不是真实获准模型**：隔离 Host 套件与试用均使用离线进程内 `LlmAdapter` 替身（`realModelTested: false`），**不能放行工单 04**。真实 `DeepSeek V4.1 Flash 1214` / `Kimi K3.2 Flash` 的已注册确切 `provider/model` 路由、账号配额与是否需联网计费，本次未读取 profile 凭据、未联网核实。
-   - **预算口径（待负责人批准后才可实测）**：实测前须先冻结确切路由并查询当期价目（输入未缓存价 `p_in`、缓存读写价 `p_cache_r/w`、输出价 `p_out`），预算上限 = `计划样本数 × (maxInputBytes 对应最大输入 token 估算 × p_in + maxOutputTokens × p_out)`，预登记样本数、超时与最大重试次数（本入口内部固定 0 自动重试）；未取得费率前费用只能记“未知”，禁止按 0 元放行。
+6. **宿主调用边界**：
+   - 隔离测试使用无网替身。真实请求只能复用 DSH 已授权的模型与订阅；不能确认许可或订阅路径时不发请求。插件不接管凭据、计费或供应商配置。
    - **宿主策略服务语义边界**：当前默认把宿主 `subagentModelSelection`（“子代理模型选择”设置）作为宿主显式许可来源并与任务 `grant` 取交集——这是保守 fail-closed 选择（该开关默认关闭时非主模型直连判断也会被拒绝）。若负责人希望“任务内直连辅助判断”独立于子代理委派开关授权，需要确认另一个明确的宿主设置来源/许可端口，再调整 `policyResolver`，不擅自绕过。
    - **数据去向粒度**：宿主公开 `LlmProviderInfo` 不含 `baseURL`，本实现把数据去向精确绑定到获准 `provider` 路由 ID（凭据与实际端点由宿主适配器内部持有）。若需 URL/域名级外发白名单，需宿主暴露已解析端点来源，或由 `llm/stream` 上层策略插件核验。
    - **宿主设置对在途外部 HTTP 请求的中止**：两次判断之间及流结束返回建议前都会重读宿主 `allowedRoutes()`（在途策略撤权后即使模型完成也不会交付建议或写入上下文）；在途立即中止传输由 `session.revoke()/cancel()/close()`、调用方 signal 或超时 signal 触发并传入适配器。宿主策略服务本身没有提供“撤销即 abort 在途请求”的事件信号，且远端服务是否即刻停止生成取决于适配器/提供方——本地已证明迟到结果不会进入决策或上下文。
