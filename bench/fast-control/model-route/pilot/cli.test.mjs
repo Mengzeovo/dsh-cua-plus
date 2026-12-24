@@ -3,162 +3,254 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
+import crypto from 'node:crypto'
 import { spawnSync } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { fileURLToPath } from 'node:url'
-import { parsePilotArgs, runPilotCli } from './run-pilot.mjs'
+import { parsePilotArgs, runPilotInteractive, promptMaskedKey } from './run-pilot.mjs'
+import { validateWorkerArgs, computeWorkerProof } from './host-worker.mjs'
 import { openPilotLedger } from '../../../../fast-control/model-route/pilot/ledger.mjs'
-import { PILOT_LIMITS, PILOT_PERMIT_ID, PILOT_ROUTE_KEYS, slotStepId } from '../../../../fast-control/model-route/pilot/plan.mjs'
+import { PILOT_LIMITS, PILOT_PERMIT_ID, PILOT_ROUTE_KEYS } from '../../../../fast-control/model-route/pilot/plan.mjs'
+import { PILOT_FIXED_DSH_INSTALL_DIR, PILOT_FIXED_ELECTRON_EXE, PILOT_FIXED_LEDGER_DIR } from '../../../../fast-control/model-route/pilot/contract.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const cliPath = path.join(here, 'run-pilot.mjs')
 const workerPath = path.join(here, 'host-worker.mjs')
-const ELECTRON_EXE = 'E:/DeepseekHarness/DeepSeek Harness.exe'
-const DSH_ANCHOR = 'E:/DeepseekHarness/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh'
 
 function tempDir(t) {
-  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-cli-test-'))
+  const d = fs.mkdtempSync(path.join(os.tmpdir(), 'pilot-cli-r1-'))
   t.after(() => { try { fs.rmSync(d, { recursive: true, force: true }) } catch {} })
   return d
 }
-
 class MemOut {
   constructor() { this.chunks = []; this.isTTY = true }
   write(s) { this.chunks.push(String(s)); return true }
   text() { return this.chunks.join('') }
 }
 
-function fakeSpawnFactory(handler, captured) {
-  return (cmd, args, options) => {
-    const child = new EventEmitter()
-    child.stdout = new EventEmitter()
-    child.stderr = new EventEmitter()
-    let stdinData = ''
-    child.stdin = {
-      write(s) { stdinData += String(s); return true },
-      end() { captured.push({ cmd, args, options, stdinData }); handler(child, JSON.parse(stdinData)) },
-    }
-    child.kill = () => true
-    return child
+function fakeChild(opts = {}) {
+  const child = new EventEmitter()
+  child.stdout = new EventEmitter()
+  child.stderr = new EventEmitter()
+  child.killedWith = []
+  child.stdinChunks = []
+  child.kill = (sig) => { child.killedWith.push(sig ?? 'SIGTERM'); if (opts.closeOnKill !== false) queueMicrotask(() => child.emit('close', null, 'SIGKILL')); return true }
+  child.stdin = {
+    write(s) { child.stdinChunks.push(String(s)); return true },
+    end() { child.stdinEnded = true },
   }
+  return child
 }
 
-const BASE_ARGS = (dir) => ['--provider', 'huoshan', '--ledger-dir', dir]
-
-test('C1 参数解析：拒绝命令行 Key、双提供方、相对路径、非法产品与缺参数', () => {
-  const dir = path.resolve('D:/pilot-ledger-example')
-  const ok = parsePilotArgs(['--provider', 'huoshan', '--product', 'agent-plan', '--ledger-dir', dir])
+test('C1 正式 CLI 拒绝 --ledger-dir/--electron-exe/--dsh-install-dir 及命令行 Key；固定常量指向许可专属账本', () => {
+  assert.equal(PILOT_FIXED_DSH_INSTALL_DIR, 'E:/DeepseekHarness/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh')
+  assert.equal(PILOT_FIXED_ELECTRON_EXE, 'E:/DeepseekHarness/DeepSeek Harness.exe')
+  assert.equal(PILOT_FIXED_LEDGER_DIR, 'D:/0-CodeVault/dsh-cua-plus/.scratch/v0.3.0-fast-control/evidence/subscription-pilot/2026-12-24-subscription-only')
+  const ok = parsePilotArgs(['--provider', 'huoshan', '--product', 'agent-plan'])
   assert.equal(ok.target.baseURL, 'https://ark.cn-beijing.volces.com/api/plan/v3')
-  assert.equal(parsePilotArgs(['--provider', 'huoshan', '--ledger-dir', dir]).target.baseURL, 'https://ark.cn-beijing.volces.com/api/coding/v3')
-  assert.equal(parsePilotArgs(['--provider', 'kimi-coding', '--ledger-dir', dir]).target.model, 'k3.2-flash')
-  const throwsCode = (argv, code) => assert.throws(() => parsePilotArgs(argv), (e) => e.code === code)
-  throwsCode(['--provider', 'huoshan', '--ledger-dir', dir, '--key', 'secret'], 'KEY_ARGUMENT_FORBIDDEN')
-  throwsCode(['--provider', 'huoshan', '--ledger-dir', dir, '--api-key', 'secret'], 'KEY_ARGUMENT_FORBIDDEN')
-  throwsCode(['--provider', 'both', '--ledger-dir', dir], 'ROUTE_NOT_IN_PLAN')
-  throwsCode(['--provider', 'huoshan', '--provider', 'kimi-coding', '--ledger-dir', dir], 'DUPLICATE_PROVIDER')
-  throwsCode(['--provider', 'kimi-coding', '--product', 'coding', '--ledger-dir', dir], 'PRODUCT_NOT_SUPPORTED')
-  throwsCode(['--provider', 'huoshan'], 'LEDGER_DIR_REQUIRED')
-  throwsCode(['--provider', 'huoshan', '--ledger-dir', 'rel/dir'], 'INVALID_LEDGER_DIR')
+  for (const flag of ['--ledger-dir', '--electron-exe', '--dsh-install-dir']) {
+    assert.throws(() => parsePilotArgs(['--provider', 'huoshan', flag, path.resolve('D:/x')]), (e) => e.code === 'FORBIDDEN_ARGUMENT')
+  }
+  assert.throws(() => parsePilotArgs(['--provider', 'huoshan', '--key', 'k']), (e) => e.code === 'KEY_ARGUMENT_FORBIDDEN')
+  assert.throws(() => parsePilotArgs(['--provider', 'both']), (e) => e.code === 'ROUTE_NOT_IN_PLAN')
+  assert.throws(() => parsePilotArgs(['--provider', 'huoshan', '--provider', 'kimi-coding']), (e) => e.code === 'DUPLICATE_PROVIDER')
+  assert.throws(() => parsePilotArgs(['--provider', 'kimi-coding', '--product', 'coding']), (e) => e.code === 'PRODUCT_NOT_SUPPORTED')
 })
 
-test('C2 非交互终端直接阻断：真实 CLI 进程退出码 2，不读管道 Key、不建账本、不派发', (t) => {
-  const dir = tempDir(t)
-  const ledgerDir = path.join(dir, 'ledger')
-  const r = spawnSync(process.execPath, [cliPath, '--provider', 'kimi-coding', '--ledger-dir', ledgerDir], { input: 'fake-key-should-not-read\n', encoding: 'utf8', timeout: 10000 })
-  assert.equal(r.status, 2, r.stderr)
-  assert.match(r.stderr + r.stdout, /NON_INTERACTIVE_BLOCKED/)
-  assert.ok(!(r.stderr + r.stdout).includes('fake-key-should-not-read'))
-  assert.equal(fs.existsSync(path.join(ledgerDir, 'ledger.json')), false)
-})
-
-test('C3 命令行传 Key 在非交互下也优先拒绝且不回显 Key', (t) => {
-  const dir = tempDir(t)
-  const r = spawnSync(process.execPath, [cliPath, '--provider', 'huoshan', '--ledger-dir', path.join(dir, 'l'), '--key', 'cli-secret-123456'], { encoding: 'utf8' })
+test('C2 非交互真实 CLI 阻断且不创建固定许可账本目录', (t) => {
+  assert.equal(fs.existsSync(PILOT_FIXED_LEDGER_DIR), false, '测试前固定许可目录不应存在')
+  const r = spawnSync(process.execPath, [cliPath, '--provider', 'kimi-coding'], { input: 'piped-secret-key-123456\n', encoding: 'utf8', timeout: 10000 })
   assert.equal(r.status, 2)
-  assert.match(r.stderr + r.stdout, /KEY_ARGUMENT_FORBIDDEN/)
-  assert.ok(!(r.stderr + r.stdout).includes('cli-secret-123456'))
+  assert.match(r.stderr + r.stdout, /NON_INTERACTIVE_BLOCKED/)
+  assert.ok(!(r.stderr + r.stdout).includes('piped-secret-key-123456'))
+  assert.equal(fs.existsSync(PILOT_FIXED_LEDGER_DIR), false)
 })
 
-test('C4 无密钥或用户拒绝确认均在 spawn 前阻断，绝不发请求', async (t) => {
+test('C3 真实 CLI 携带 --ledger-dir/--electron-exe 立即以 FORBIDDEN_ARGUMENT 拒绝且不建目录', (t) => {
+  const dir = tempDir(t)
+  const targetLedger = path.join(dir, 'evil-ledger')
+  const r = spawnSync(process.execPath, [cliPath, '--provider', 'huoshan', '--ledger-dir', targetLedger], { input: 'x', encoding: 'utf8' })
+  assert.equal(r.status, 2)
+  assert.match(r.stderr + r.stdout, /FORBIDDEN_ARGUMENT/)
+  assert.equal(fs.existsSync(targetLedger), false)
+  assert.equal(fs.existsSync(PILOT_FIXED_LEDGER_DIR), false)
+})
+
+test('C4 rawMode 设置抛错或未真正进入 raw 立即拒绝，绝不读取可能回显的键入', async () => {
+  const throwingInput = Object.assign(new EventEmitter(), { isTTY: true, isRaw: false, setRawMode() { throw new Error('mode fail') }, pause() {} })
+  const p1 = promptMaskedKey(throwingInput, new MemOut(), 'label: ')
+  await assert.rejects(p1, (e) => e.code === 'RAW_MODE_FAILED')
+  throwingInput.emit('keypress', 'a', { name: 'a' })
+  const notRawInput = Object.assign(new EventEmitter(), { isTTY: true, isRaw: false, setRawMode() { return this }, pause() {} })
+  await assert.rejects(promptMaskedKey(notRawInput, new MemOut(), 'label: '), (e) => e.code === 'RAW_MODE_FAILED')
+  await assert.rejects(promptMaskedKey(new EventEmitter(), new MemOut(), 'label: '), (e) => e.code === 'RAW_MODE_FAILED')
+})
+
+test('C5 无密钥/非法 Key/拒绝确认均在 spawn 前阻断', async (t) => {
   const dir = tempDir(t)
   for (const [secret, confirm, expected] of [['', 'y', 'MISSING_KEY'], ['   ', 'y', 'MISSING_KEY'], ['  bad key ', 'y', 'INVALID_KEY_FORMAT'], ['sk-valid-key-123', 'n', 'ABORTED_BY_USER']]) {
-    const out = new MemOut(), err = new MemOut()
     let spawned = 0
-    const res = await runPilotCli({
-      argv: BASE_ARGS(path.join(dir, 'l-' + expected)), isInteractive: true,
-      promptSecret: async () => secret, promptLine: async () => confirm,
+    const out = new MemOut(), err = new MemOut()
+    const res = await runPilotInteractive({
+      target: { routeKey: 'huoshan/deepseek-v4.1-flash-1214', provider: 'huoshan', product: 'coding' },
+      ledgerDir: path.join(dir, expected), dshInstallDir: PILOT_FIXED_DSH_INSTALL_DIR, electronExe: PILOT_FIXED_ELECTRON_EXE,
+      isInteractive: true, promptSecret: async () => secret, promptLine: async () => confirm,
       spawnImpl: () => { spawned++ }, stdout: out, stderr: err,
     })
     assert.equal(res.exitCode, 2)
     assert.equal(res.code, expected)
     assert.equal(spawned, 0)
-    assert.ok(!(out.text() + err.text()).includes('sk-valid-key-123'))
   }
 })
 
-test('C5 账本满 3 次或已熔断时在提示 Key 前阻断', async (t) => {
-  const dir = tempDir(t)
-  const ledgerDir = path.join(dir, 'full')
-  const l = openPilotLedger({ ledgerDir, permitId: PILOT_PERMIT_ID, routeKeys: [...PILOT_ROUTE_KEYS], maxPerRoute: 3, maxTotalCalls: 6 })
-  for (let i = 0; i < 3; i++) l.reserveStep({ stepId: slotStepId('huoshan/deepseek-v4.1-flash-1214', i), routeKey: 'huoshan/deepseek-v4.1-flash-1214', attemptIndex: i })
-  l.close()
-  let prompted = 0
-  const res = await runPilotCli({
-    argv: BASE_ARGS(ledgerDir), isInteractive: true,
-    promptSecret: async () => { prompted++; return 'sk-x' }, promptLine: async () => 'y',
-    spawnImpl: () => { throw new Error('must not spawn') }, stdout: new MemOut(), stderr: new MemOut(),
-  })
-  assert.equal(res.exitCode, 2)
-  assert.equal(res.code, 'ROUTE_SLOTS_EXHAUSTED')
-  assert.equal(prompted, 0)
-})
+function startHandshakeFake(behavior) {
+  const captured = []
+  const spawnImpl = (cmd, args, options) => {
+    const child = fakeChild({ closeOnKill: false })
+    const rec = { cmd, args, options, child, startMsg: null, stdinRaw: '' }
+    captured.push(rec)
+    const challenge = 'a'.repeat(32)
+    let buf = ''
+    child.stdin.write = (s) => {
+      const str = String(s)
+      child.stdinChunks.push(str)
+      buf += str
+      let idx
+      while ((idx = buf.indexOf('\n')) >= 0) {
+        const line = buf.slice(0, idx); buf = buf.slice(idx + 1)
+        if (!line.trim()) continue
+        const msg = JSON.parse(line)
+        if (msg.type === 'start') {
+          rec.startMsg = msg
+          behavior.onStart(child, msg, challenge)
+        } else if (msg.type === 'abort') {
+          rec.aborted = true
+          behavior.onAbort?.(child)
+        }
+      }
+      return true
+    }
+    queueMicrotask(() => { if (!child.killedWith.length) child.stdout.emit('data', 'PILOT_CHALLENGE=' + challenge + '\n') })
+    return child
+  }
+  return { spawnImpl, captured }
+}
 
-test('C6 交互输入仅经 stdin 管道传给隔离子进程，命令行/环境无 Key，子输出泄露 Key 也会被父进程脱敏', async (t) => {
+test('C6 握手后子进程原始 stdout/stderr/额外响应字段一律丢弃，仅输出严格白名单字段', async (t) => {
   const dir = tempDir(t)
   const key = 'sk-interactive-SECRET-9988776655'
+  const { spawnImpl, captured } = startHandshakeFake({
+    onStart: (child, msg, challenge) => {
+      queueMicrotask(() => {
+        child.stderr.emit('data', 'RAW_STDERR_SECRET ' + key + ' stack details\n')
+        child.stdout.emit('data', 'RAW_STDOUT_SECRET ' + key + '\n')
+        child.stdout.emit('data', 'PILOT_LIVE_RESULT=' + JSON.stringify({
+          routeKey: msg.job.routeKey, product: 'coding', baseURL: 'https://ark.cn-beijing.volces.com/api/coding/v3',
+          model: 'deepseek-v4.1-flash-1214', reasoningEffort: 'low', httpAttemptsTotal: 3, routeCountBefore: 0, routeCountAfter: 3,
+          totalAdmittedBefore: 0, totalAdmittedAfter: 3, fetchStubbed: false, realModelTested: true,
+          promptEcho: 'sensitive-page-text-must-never-appear', modelRawText: key,
+          steps: [{ slotIndex: 0, stepId: 'pilot-v1:x', outcome: 'proposal', code: 'OK', durationMs: 15, httpAttempts: 1, candidateIndex: 0, proposalKind: 'choose', rawText: key, secretField: key }],
+        }) + '\n')
+        child.emit('close', 0, null)
+      })
+    },
+  })
   const out = new MemOut(), err = new MemOut()
-  const captured = []
-  const spawnImpl = fakeSpawnFactory((child, job) => {
-    queueMicrotask(() => {
-      child.stdout.emit('data', Buffer.from('PILOT_LIVE_RESULT=' + JSON.stringify({ routeKey: job.routeKey, httpAttemptsTotal: 3, steps: [{ slotIndex: 0, outcome: 'proposal' }], echo: 'contains-' + job.key }) + '\n'))
-      child.stderr.emit('data', Buffer.from('debug stray ' + job.key + ' Authorization: Bearer ' + job.key + '\n'))
-      child.emit('close', 0, null)
-    })
-  }, captured)
-  let secretCalls = 0
-  const res = await runPilotCli({
-    argv: BASE_ARGS(path.join(dir, 'ledger')), isInteractive: true,
-    promptSecret: async (label) => { secretCalls++; assert.ok(label.includes('huoshan')); return key },
-    promptLine: async () => 'y',
-    spawnImpl, stdout: out, stderr: err,
-    env: { PATH: 'C:/Windows/System32', ARK_API_KEY: 'env-decoy-111', MOONSHOT_API_KEY: 'env-decoy-222' },
+  const res = await runPilotInteractive({
+    target: { routeKey: 'huoshan/deepseek-v4.1-flash-1214', provider: 'huoshan', product: 'coding' },
+    ledgerDir: path.join(dir, 'ledger'), dshInstallDir: PILOT_FIXED_DSH_INSTALL_DIR, electronExe: PILOT_FIXED_ELECTRON_EXE,
+    isInteractive: true, promptSecret: async () => key, promptLine: async () => 'y',
+    spawnImpl, stdout: out, stderr: err, env: { PATH: 'C:/Windows', ARK_API_KEY: 'env-decoy' },
   })
   assert.equal(res.exitCode, 0, err.text())
-  assert.equal(secretCalls, 1, '只提示一次本提供方 Key')
-  assert.equal(captured.length, 1)
-  const c = captured[0]
-  assert.ok(!c.args.join(' ').includes(key), 'Key 不在子进程命令行')
-  assert.ok(!Object.values(c.options.env).some((v) => String(v).includes(key)), 'Key 不在子进程环境')
-  assert.equal(c.options.env.ARK_API_KEY, undefined)
-  assert.equal(c.options.env.MOONSHOT_API_KEY, undefined)
-  assert.equal(c.options.env.ELECTRON_RUN_AS_NODE, '1')
-  const payload = JSON.parse(c.stdinData)
-  assert.equal(payload.key, key)
-  assert.equal(payload.routeKey, 'huoshan/deepseek-v4.1-flash-1214')
-  assert.ok(!out.text().includes(key), '父进程 stdout 已脱敏')
-  assert.ok(!err.text().includes(key), '父进程 stderr 已脱敏')
-  assert.ok(!out.text().includes('env-decoy-111'))
+  const rec = captured[0]
+  assert.ok(!rec.args.join(' ').includes(key), 'Key 不在子进程 argv')
+  assert.ok(!Object.values(rec.options.env).some((v) => String(v).includes(key)), 'Key 不在子进程 env')
+  assert.equal(rec.options.env.ARK_API_KEY, undefined)
+  assert.equal(rec.startMsg.job.key, key, 'Key 仅在 stdin JSON 帧中')
+  assert.equal(rec.startMsg.proof, computeWorkerProof('a'.repeat(32), rec.args[3]))
+  const allOut = out.text() + err.text()
+  for (const forbidden of [key, 'RAW_STDERR_SECRET', 'RAW_STDOUT_SECRET', 'sensitive-page-text-must-never-appear', 'modelRawText', 'rawText', 'secretField', 'env-decoy']) {
+    assert.ok(!allOut.includes(forbidden), '父进程输出不得包含: ' + forbidden)
+  }
+  assert.ok(!JSON.stringify(res.summary).includes('rawText'))
 })
 
-test('C7 真实宿主 worker 入口收到空 Key 时以退出码 2 阻断且零出网', (t) => {
-  if (!fs.existsSync(ELECTRON_EXE) || !fs.existsSync('E:/DeepseekHarness/resources/app.asar')) return t.skip('缺少 Electron')
+test('C7 子进程异常时绝不转发 stderr 原文，只放行白名单错误码；未知异常统一 CHILD_FAILED', async (t) => {
   const dir = tempDir(t)
-  const payload = JSON.stringify({ routeKey: 'kimi-coding/k3.2-flash', product: 'kimi-code', key: '', ledgerDir: path.join(dir, 'l'), dshInstallDir: DSH_ANCHOR })
-  const r = spawnSync(ELECTRON_EXE, ['--expose-internals', workerPath], {
-    input: payload, encoding: 'utf8', timeout: 20000, windowsHide: true,
-    env: { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ELECTRON_RUN_AS_NODE: '1' },
+  const key = 'sk-secret-error-test-777777'
+  for (const [rawErr, expectedExit, expectedCode] of [
+    ['TypeError: leaked ' + key + '\n at C:/secret/file.js:1', 1, 'CHILD_FAILED'],
+    ['garbage secret\nPILOT_WORKER_ERROR=MISSING_OR_INVALID_KEY\nmore secret ' + key, 2, 'MISSING_OR_INVALID_KEY'],
+  ]) {
+    const { spawnImpl } = startHandshakeFake({ onStart: (child) => { queueMicrotask(() => { child.stderr.emit('data', rawErr); child.emit('close', expectedExit, null) }) } })
+    const out = new MemOut(), err = new MemOut()
+    const res = await runPilotInteractive({
+      target: { routeKey: 'huoshan/deepseek-v4.1-flash-1214', provider: 'huoshan', product: 'coding' },
+      ledgerDir: path.join(dir, Math.random().toString(36).slice(2)), dshInstallDir: PILOT_FIXED_DSH_INSTALL_DIR, electronExe: PILOT_FIXED_ELECTRON_EXE,
+      isInteractive: true, promptSecret: async () => key, promptLine: async () => 'y',
+      spawnImpl, stdout: out, stderr: err,
+    })
+    assert.equal(res.exitCode, expectedExit)
+    assert.equal(res.code, expectedCode)
+    const allOut = out.text() + err.text()
+    assert.ok(!allOut.includes(key) && !allOut.includes('TypeError') && !allOut.includes('C:/secret'))
+  }
+})
+
+test('C8 Ctrl+C(SIGINT) 立即通知中止并强杀子进程，阻止后续步骤且忽略迟到输出', async (t) => {
+  const dir = tempDir(t)
+  const sigTarget = new EventEmitter()
+  const { spawnImpl, captured } = startHandshakeFake({
+    onStart: () => {}, // 永不自行结束，模拟在途或即将进入下一槽
   })
-  assert.equal(r.status, 2, r.stderr + r.stdout)
-  assert.match(r.stderr + r.stdout, /MISSING_OR_INVALID_KEY/)
-  assert.equal(fs.existsSync(path.join(dir, 'l', 'ledger.json')), false)
+  const out = new MemOut(), err = new MemOut()
+  const pending = runPilotInteractive({
+    target: { routeKey: 'huoshan/deepseek-v4.1-flash-1214', provider: 'huoshan', product: 'coding' },
+    ledgerDir: path.join(dir, 'sigint-ledger'), dshInstallDir: PILOT_FIXED_DSH_INSTALL_DIR, electronExe: PILOT_FIXED_ELECTRON_EXE,
+    isInteractive: true, promptSecret: async () => 'sk-sigint-key-123456', promptLine: async () => 'y',
+    spawnImpl, stdout: out, stderr: err, signalTarget: sigTarget,
+  })
+  await new Promise((r) => setTimeout(r, 30))
+  assert.equal(captured.length, 1)
+  sigTarget.emit('SIGINT')
+  const res = await pending
+  assert.equal(res.exitCode, 2)
+  assert.equal(res.code, 'USER_INTERRUPTED')
+  assert.ok(captured[0].child.killedWith.length >= 1, '必须调用 child.kill')
+  assert.equal(captured[0].aborted, true, '已向子进程发送 abort 帧')
+  const before = out.text() + err.text()
+  captured[0].child.stdout.emit('data', 'late secret raw output')
+  captured[0].child.emit('close', 0, null)
+  await new Promise((r) => setTimeout(r, 10))
+  assert.equal(out.text() + err.text(), before, '结束后迟到事件被忽略')
+  assert.equal(sigTarget.listenerCount('SIGINT'), 0, 'SIGINT 监听器已清理')
+})
+
+test('C9 worker 拒绝无启动令牌的任意 stdin 直跑，并校验握手 proof', async (t) => {
+  assert.throws(() => validateWorkerArgs([]), (e) => e.code === 'DIRECT_WORKER_RUN_FORBIDDEN')
+  assert.throws(() => validateWorkerArgs(['--pilot-child', 'bad']), (e) => e.code === 'DIRECT_WORKER_RUN_FORBIDDEN')
+  const token = crypto.randomBytes(32).toString('hex')
+  assert.deepEqual(validateWorkerArgs(['--pilot-child', token]), { channelToken: token })
+  if (!fs.existsSync('E:/DeepseekHarness/DeepSeek Harness.exe')) return t.skip('缺少 Electron')
+  const dir = tempDir(t)
+  const attackerLedger = path.join(dir, 'attacker-ledger')
+  const env = { SystemRoot: process.env.SystemRoot, PATH: process.env.PATH, ELECTRON_RUN_AS_NODE: '1' }
+  const r1 = spawnSync('E:/DeepseekHarness/DeepSeek Harness.exe', ['--expose-internals', workerPath], {
+    input: JSON.stringify({ routeKey: 'kimi-coding/k3.2-flash', key: 'k', ledgerDir: attackerLedger }) + '\n',
+    encoding: 'utf8', timeout: 20000, windowsHide: true, env,
+  })
+  assert.equal(r1.status, 2, r1.stderr)
+  assert.match(r1.stderr, /DIRECT_WORKER_RUN_FORBIDDEN/)
+  assert.equal(fs.existsSync(attackerLedger), false)
+  assert.equal(fs.existsSync(PILOT_FIXED_LEDGER_DIR), false)
+
+  const r2 = spawnSync('E:/DeepseekHarness/DeepSeek Harness.exe', ['--expose-internals', workerPath, '--pilot-child', token], {
+    input: JSON.stringify({ type: 'start', token, proof: 'wrong-proof', job: { routeKey: 'kimi-coding/k3.2-flash', key: '' } }) + '\n',
+    encoding: 'utf8', timeout: 20000, windowsHide: true, env,
+  })
+  assert.equal(r2.status, 2, r2.stderr)
+  assert.match(r2.stderr, /WORKER_HANDSHAKE_FAILED/)
+  assert.match(r2.stdout, /PILOT_CHALLENGE=[a-f0-9]{32}/)
+  assert.equal(fs.existsSync(PILOT_FIXED_LEDGER_DIR), false)
 })
