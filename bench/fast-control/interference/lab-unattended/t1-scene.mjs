@@ -71,7 +71,9 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
   const suffix = randomBytes(3).toString('hex')
   const titleA = `D3A ${suffix}a1`, titleB = `D3B ${suffix}b2`
   const a = await startFixture(exe, 'a', titleA, 40)
-  let b
+  // Assemble receipts after both streams have drained, retaining the original bindings.
+  let b, winIdA, winIdB, hwndB
+  const tokens = [`v030t1-${id.slice(4, 12)}-one-${suffix}`, `v030t1-${id.slice(4, 12)}-two-${suffix}`]
   const actions = []
   try {
     b = await startFixture(exe, 'b', titleB, 560)
@@ -89,8 +91,8 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
       assert.equal(saved.windowId, String(info.windowId))
       return saved.windowId
     }
-    const winIdA = await bind('labT1A', titleA, 'window A')
-    const winIdB = await bind('labT1B', titleB, 'window B')
+    winIdA = await bind('labT1A', titleA, 'window A')
+    winIdB = await bind('labT1B', titleB, 'window B')
     assert.notEqual(winIdA, winIdB, 'A and B window instances must differ')
 
     const readTree = async (role, winVar, winId, title, label) => {
@@ -140,14 +142,13 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
       assert.ok(b.events.some(pred), 'B fixture receipt timeout: ' + label)
     }
 
-    const hwndB = Number(b.ready.windowHwnd ?? b.ready.window)
+    hwndB = Number(b.ready.windowHwnd ?? b.ready.window)
     const treeA0 = await readTree('A', 'labT1A', winIdA, titleA, 'observe-a-before')
     const lineA0 = treeA0.split('\n').find(l => l.includes('automationId="textA"'))
     assert.ok(lineA0, 'A text control missing')
     const bTree0 = await readTree('B', 'labT1B', winIdB, titleB, 'observe-b-before')
     const bRoot = bTree0.split('\n')[0]
 
-    const tokens = [`v030t1-${id.slice(4, 12)}-one-${suffix}`, `v030t1-${id.slice(4, 12)}-two-${suffix}`]
     const allHashes = tokens.map(tokenHash)
     let hashCount = 0, clickCount = 0
     const recheckBoth = async () => {
