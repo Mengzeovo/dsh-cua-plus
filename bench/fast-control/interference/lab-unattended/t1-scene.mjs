@@ -10,7 +10,7 @@ import { createInterface } from 'node:readline'
 import { setTimeout as delay } from 'node:timers/promises'
 import { selectWindow } from '../../../harness/programs.mjs'
 import { scenario } from '../../../rc4/host/scenarios.mjs'
-import { checkT1Run, mapT1Event, tokenHash } from './t1-guard.mjs'
+import { assertStepResult, checkT1Progress, checkT1Run, mapT1Event, tokenHash } from './t1-guard.mjs'
 
 const csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 
@@ -127,6 +127,7 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
       ].join('\n')
       const out = await cua.run(code, `B ${method} ${control} step ${index}`)
       const data = JSON.parse(out.text.split('\n')[0])
+      assertStepResult(data.res)
       assert.equal(data.root, bRoot, 'B window root changed during action')
       actions.push({
         id: `b-${method}-${index}`, windowRole: 'B', windowId: winIdB, pid: b.pid, method, control,
@@ -139,6 +140,7 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
       assert.ok(b.events.some(pred), 'B fixture receipt timeout: ' + label)
     }
 
+    const hwndB = Number(b.ready.windowHwnd ?? b.ready.window)
     const treeA0 = await readTree('A', 'labT1A', winIdA, titleA, 'observe-a-before')
     const lineA0 = treeA0.split('\n').find(l => l.includes('automationId="textA"'))
     assert.ok(lineA0, 'A text control missing')
@@ -146,12 +148,27 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
     const bRoot = bTree0.split('\n')[0]
 
     const tokens = [`v030t1-${id.slice(4, 12)}-one-${suffix}`, `v030t1-${id.slice(4, 12)}-two-${suffix}`]
+    const allHashes = tokens.map(tokenHash)
+    let hashCount = 0, clickCount = 0
+    const recheckBoth = async () => {
+      await recheck(a.pid)
+      await recheck(b.pid)
+      checkT1Progress({
+        aEvents: a.events, bEvents: b.events, aPid: a.pid, bPid: b.pid, bHwnd: hwndB,
+        expectedHashes: allHashes.slice(0, hashCount), expectedClicks: ['1', '2'].slice(0, clickCount),
+      })
+    }
+    await recheckBoth()
     for (let k = 0; k < 2; k++) {
-      const token = tokens[k], hash = tokenHash(token)
+      const token = tokens[k], hash = allHashes[k]
       await doStep(k + 1, 'setValue', 'textB', token)
       await waitB(e => e.field === 'textB' && e.via === 'TextChanged' && e.valueHash === hash && Number(e.pid) === b.pid, `textB hash ${k + 1}`)
+      hashCount = k + 1
+      await recheckBoth()
       await doStep(k + 1, 'invoke', 'submitB', null)
       await waitB(e => e.field === 'submitB' && e.via === 'Click' && e.value === String(k + 1) && Number(e.pid) === b.pid, `submitB click ${k + 1}`)
+      clickCount = k + 1
+      await recheckBoth()
     }
 
     const bTreeEnd = await readTree('B', 'labT1B', winIdB, titleB, 'observe-b-after')
@@ -161,8 +178,10 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
     const lineA1 = treeA1.split('\n').find(l => l.includes('automationId="textA"'))
     assert.equal(lineA1, lineA0, 'A text control line must be unchanged')
 
+    await recheckBoth()
     receipt.pngA = await screenshot('A', 'labT1A', winIdA, titleA, 'screenshot-a')
     receipt.pngB = await screenshot('B', 'labT1B', winIdB, titleB, 'screenshot-b')
+    await recheckBoth()
   } finally {
     trackFixtures([])
     await a.close()
@@ -170,7 +189,6 @@ export async function runT1({ cua, id, receipt, recheck, trackFixtures }) {
   }
 
   const hwndA = Number(a.ready.windowHwnd ?? a.ready.window)
-  const hwndB = Number(b.ready.windowHwnd ?? b.ready.window)
   assert.ok(Number.isSafeInteger(hwndA) && hwndA > 0 && Number.isSafeInteger(hwndB) && hwndB > 0)
   const foregroundEvents = [...a.events, ...b.events].filter(e => e.field === 'foreground')
   const t1 = {

@@ -119,6 +119,51 @@ export function checkT1Run(g, { expectedBackendRevision, expectedExePath } = {})
   }
 }
 
+export function assertStepResult(res) {
+  assert.ok(res && typeof res === 'object', 'step result missing')
+  assert.equal(res.dispatched, true, 'public action did not report dispatched=true')
+  assert.notEqual(res.foregroundChanged, true, 'business action changed foreground')
+}
+
+export function checkT1Progress({ aEvents, bEvents, aPid, bPid, bHwnd, expectedHashes, expectedClicks }) {
+  assert.ok(Array.isArray(aEvents) && Array.isArray(bEvents), 'event arrays required')
+  assert.ok(Number.isSafeInteger(aPid) && aPid > 0 && Number.isSafeInteger(bPid) && bPid > 0 && aPid !== bPid)
+  assert.ok(Number.isSafeInteger(bHwnd) && bHwnd > 0)
+  assert.ok(Array.isArray(expectedHashes) && Array.isArray(expectedClicks))
+  const all = [...aEvents, ...bEvents]
+  const seenSeq = new Set()
+  for (const e of all) {
+    const expectedPid = aEvents.includes(e) ? aPid : bPid
+    assert.equal(Number(e.pid), expectedPid, 'event pid does not belong to expected window process')
+    const key = e.pid + ':' + e.seq
+    assert.ok(Number.isSafeInteger(e.seq) && !seenSeq.has(key), 'duplicate or invalid event seq')
+    seenSeq.add(key)
+    assert.ok(!TOUCH_VIAS.has(e.via), 'touch event observed: ' + e.via)
+    assert.ok(e.via !== 'DialogShown' && e.via !== 'UnrelatedShown' && e.via !== 'Rebuilt', 'dialog/popup/rebuild event: ' + e.via)
+    assert.ok(!(e.via === 'Click' && e.field !== 'submitB'), 'unexpected click target: ' + e.field)
+  }
+  for (const e of aEvents) {
+    assert.ok(!(e.field === 'textA' && e.via === 'TextChanged'), 'A text must not change')
+    assert.notEqual(e.via, 'Click', 'A must not receive clicks')
+  }
+  const tokenHashes = new Set(expectedHashes)
+  for (const e of all) {
+    if (tokenHashes.has(e.valueHash)) {
+      assert.equal(Number(e.windowHwnd ?? e.window ?? 0), bHwnd, 'token hash landed outside B window')
+      assert.equal(Number(e.pid), bPid, 'token hash landed in non-B process')
+    }
+  }
+  const bText = bEvents.filter(e => e.field === 'textB' && e.via === 'TextChanged').sort((x, y) => x.seq - y.seq)
+  assert.deepEqual(bText.map(e => e.valueHash), expectedHashes, 'B textB hashes diverge from expected sequence')
+  assert.ok(bText.every(e => Number(e.windowHwnd ?? e.window ?? 0) === bHwnd), 'B text change on wrong hwnd')
+  const bClicks = bEvents.filter(e => e.via === 'Click').sort((x, y) => x.seq - y.seq)
+  assert.deepEqual(bClicks.map(e => String(e.value)), expectedClicks, 'B submitB clicks diverge from expected sequence')
+  if (bText.length && bClicks.length) {
+    assert.ok(bText[0].seq < bClicks[0].seq, 'first token must precede first confirmation')
+    if (bClicks.length >= 2) assert.ok(bClicks[bClicks.length - 2].seq < bText[bText.length - 1].seq, 'second token must follow first confirmation')
+  }
+}
+
 export function buildJudgeRound(t, id) {
   const a = t.windows.A, b = t.windows.B
   return {
