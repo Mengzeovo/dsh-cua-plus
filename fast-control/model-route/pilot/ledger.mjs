@@ -54,14 +54,13 @@ function sanitizeSettleFields(input) {
   const durationMs = Number.isFinite(input?.durationMs) && input.durationMs >= 0 ? Math.round(input.durationMs) : 0
   const proposalKind = ['choose', 'stop', 'handoff'].includes(input?.proposalKind) ? input.proposalKind : null
   const proposalIndex = Number.isSafeInteger(input?.proposalIndex) && input.proposalIndex >= 0 ? input.proposalIndex : null
-  return { outcome, code, maybeBilled: input?.maybeBilled !== false, usage, durationMs, proposalKind, proposalIndex }
+  return { outcome, code, possiblyDispatched: input?.possiblyDispatched !== false, usage, durationMs, proposalKind, proposalIndex }
 }
 
 function foldEvents(events) {
   const steps = new Map()
   const routeCounts = {}
   const skips = []
-  let reservedCostMicro = 0
   let halted = false
   let haltCodeValue = null
   for (const ev of events) {
@@ -75,39 +74,33 @@ function foldEvents(events) {
     }
     if (ev.type === 'reserve') {
       const d = ev.data
-      steps.set(d.stepId, { stepId: d.stepId, routeKey: d.routeKey, attemptIndex: d.attemptIndex, state: 'reserved', worstCaseCostMicro: d.worstCaseCostMicro, reservedAtMs: ev.atMs, outcome: null, code: null, maybeBilled: null, usage: null, durationMs: null, proposalKind: null, proposalIndex: null })
+      steps.set(d.stepId, { stepId: d.stepId, routeKey: d.routeKey, attemptIndex: d.attemptIndex, state: 'reserved', reservedAtMs: ev.atMs, outcome: null, code: null, possiblyDispatched: null, usage: null, durationMs: null, proposalKind: null, proposalIndex: null })
       routeCounts[d.routeKey] = (routeCounts[d.routeKey] ?? 0) + 1
-      reservedCostMicro += d.worstCaseCostMicro
       continue
     }
     if (ev.type === 'settle') {
       const cur = steps.get(ev.data.stepId)
-      if (cur && cur.state === 'reserved') {
-        steps.set(ev.data.stepId, { ...cur, ...ev.data.fields, state: 'settled' })
-      }
+      if (cur && cur.state === 'reserved') steps.set(ev.data.stepId, { ...cur, ...ev.data.fields, state: 'settled' })
       continue
     }
     if (ev.type === 'reconcile') {
       const cur = steps.get(ev.data.stepId)
-      if (cur && cur.state === 'reserved') {
-        steps.set(ev.data.stepId, { ...cur, state: 'interrupted', outcome: 'unknown', code: 'INTERRUPTED_MAYBE_BILLED', maybeBilled: true, durationMs: 0 })
-      }
+      if (cur && cur.state === 'reserved') steps.set(ev.data.stepId, { ...cur, state: 'interrupted', outcome: 'unknown', code: 'INTERRUPTED_IN_FLIGHT', possiblyDispatched: true, durationMs: 0 })
       continue
     }
     if (ev.type === 'halt') {
       halted = true
       haltCodeValue = ev.data.code
-      continue
     }
   }
-  return { steps, routeCounts, skips, reservedCostMicro, halted, haltCode: haltCodeValue }
+  return { steps, routeCounts, skips, halted, haltCode: haltCodeValue }
 }
 
 export function openPilotLedger(options = {}) {
-  const { ledgerDir, permitId, budgetCapMicro, routeKeys, maxPerRoute, maxTotalCalls } = options
+  const { ledgerDir, permitId, routeKeys, maxPerRoute, maxTotalCalls } = options
   if (typeof ledgerDir !== 'string' || !ledgerDir || !path.isAbsolute(ledgerDir)) fail('INVALID_LEDGER_DIR', 'ledgerDir 必须是绝对路径')
   if (typeof permitId !== 'string' || !permitId || !Array.isArray(routeKeys) || routeKeys.length === 0) fail('INVALID_LEDGER_OPTIONS')
-  if (!Number.isSafeInteger(budgetCapMicro) || budgetCapMicro <= 0 || !Number.isSafeInteger(maxPerRoute) || maxPerRoute <= 0 || !Number.isSafeInteger(maxTotalCalls) || maxTotalCalls <= 0) fail('INVALID_LEDGER_OPTIONS')
+  if (!Number.isSafeInteger(maxPerRoute) || maxPerRoute <= 0 || !Number.isSafeInteger(maxTotalCalls) || maxTotalCalls <= 0) fail('INVALID_LEDGER_OPTIONS')
 
   fs.mkdirSync(ledgerDir, { recursive: true })
   const lst = fs.lstatSync(ledgerDir)
@@ -121,6 +114,7 @@ export function openPilotLedger(options = {}) {
     if (e && e.code === 'EEXIST') fail('LEDGER_LOCKED', '账本已被其他实例占用或存在未清理锁')
     throw e
   }
+  let closed = false
   const removeOwnLock = () => {
     try {
       const raw = JSON.parse(fs.readFileSync(lockOwnerFile, 'utf8'))
@@ -128,10 +122,9 @@ export function openPilotLedger(options = {}) {
         fs.unlinkSync(lockOwnerFile)
         fs.rmdirSync(lockDir)
       }
-    } catch { /* 锁文件已不存在或不可读时不强删 */ }
+    } catch { /* 不强删他人或不完整锁 */ }
   }
 
-  let closed = false
   try {
     const ownerFd = fs.openSync(lockOwnerFile, 'wx')
     try {
@@ -154,16 +147,14 @@ export function openPilotLedger(options = {}) {
       if (parsed.lastHash !== prev) fail('LEDGER_CORRUPT', '账本尾哈希不符')
       if (parsed.events[0].type !== 'genesis' || parsed.events[0].data.permitId !== permitId) fail('LEDGER_PERMIT_MISMATCH', '账本许可 ID 不匹配')
       const g = parsed.events[0].data
-      if (g.budgetCapMicro < budgetCapMicro) fail('LEDGER_BUDGET_CAP_INCREASE', '不得通过重开提高已存预算上限')
       if (g.maxPerRoute !== maxPerRoute || g.maxTotalCalls !== maxTotalCalls || stableStringify(g.routeKeys) !== stableStringify(routeKeys)) fail('LEDGER_CONFIG_MISMATCH', '账本固定配额配置不一致')
       events = parsed.events.map((e) => structuredClone(e))
     } else {
-      const genesis = { seq: 1, atMs: Date.now(), type: 'genesis', prevHash: GENESIS_PREV_HASH, data: { permitId, budgetCapMicro, routeKeys: [...routeKeys], maxPerRoute, maxTotalCalls } }
+      const genesis = { seq: 1, atMs: Date.now(), type: 'genesis', prevHash: GENESIS_PREV_HASH, data: { permitId, routeKeys: [...routeKeys], maxPerRoute, maxTotalCalls } }
       genesis.hash = hashEvent(genesis)
       events = [genesis]
     }
 
-    const effectiveBudgetCap = budgetCapMicro
     const persist = () => {
       const last = events[events.length - 1]
       writeFileAtomic(file, JSON.stringify({ schemaVersion: 1, lastHash: last.hash, events }, null, 2) + '\n')
@@ -177,7 +168,6 @@ export function openPilotLedger(options = {}) {
     }
 
     persist()
-    // 崩溃恢复对账：上次进程退出时仍处于 reserved 的步骤一律视为中断且可能已计费，永不重发。
     let view = foldEvents(events)
     const orphans = [...view.steps.values()].filter((s) => s.state === 'reserved')
     if (orphans.length > 0) {
@@ -200,35 +190,31 @@ export function openPilotLedger(options = {}) {
 
     return {
       permitId: events[0].data.permitId,
-      budgetCapMicro: effectiveBudgetCap,
       routeCounts: () => ({ ...view.routeCounts }),
       totalAdmitted: () => Object.values(view.routeCounts).reduce((a, b) => a + b, 0),
-      reservedCostMicro: () => view.reservedCostMicro,
       hasStep: (stepId) => view.steps.has(stepId),
       getStep: (stepId) => { const s = view.steps.get(stepId); return s ? { ...s } : undefined },
       steps: () => [...view.steps.values()].map((s) => ({ ...s })),
       skips: () => view.skips.map((s) => ({ ...s })),
       isHalted: () => view.halted,
       haltCode: () => view.haltCode,
-      recordSkip({ stepId, routeKey, code, atMs }) {
+      recordSkip({ stepId, routeKey, code, atMs } = {}) {
         assertOpenAndLocked()
         const safeCode = typeof code === 'string' && SAFE_CODE_RE.test(code) ? code : 'UNKNOWN'
-        appendEvent('skip', { stepId: typeof stepId === 'string' ? stepId.slice(0, 128) : '', routeKey, code: safeCode }, atMs)
+        appendEvent('skip', { stepId: typeof stepId === 'string' && SAFE_STEP_ID_RE.test(stepId) ? stepId : 'skip-' + view.skips.length, routeKey: typeof routeKey === 'string' ? routeKey.slice(0, 128) : '', code: safeCode }, atMs)
         view = foldEvents(events)
       },
-      reserveStep({ stepId, routeKey, worstCaseCostMicro, attemptIndex, atMs } = {}) {
+      reserveStep({ stepId, routeKey, attemptIndex, atMs } = {}) {
         assertOpenAndLocked()
         if (view.halted) fail('LEDGER_HALTED', '账本已因安全事件熔断')
         if (typeof stepId !== 'string' || !SAFE_STEP_ID_RE.test(stepId)) fail('INVALID_STEP_ID')
         if (!routeKeys.includes(routeKey)) fail('ROUTE_NOT_IN_PLAN')
-        if (!Number.isSafeInteger(worstCaseCostMicro) || worstCaseCostMicro < 0) fail('INVALID_COST')
         if (view.steps.has(stepId)) fail('REPLAY_REJECTED', '步骤已预留或执行过，禁止重放')
         if ((view.routeCounts[routeKey] ?? 0) >= maxPerRoute) fail('ROUTE_CALL_CAP', '该路线次数已达上限')
         if (Object.values(view.routeCounts).reduce((a, b) => a + b, 0) >= maxTotalCalls) fail('TOTAL_CALL_CAP', '总次数已达上限')
-        if (view.reservedCostMicro + worstCaseCostMicro > effectiveBudgetCap) fail('BUDGET_CAP_EXCEEDED', '预留后最坏费用超过预算上限')
-        appendEvent('reserve', { stepId, routeKey, worstCaseCostMicro, attemptIndex: Number.isSafeInteger(attemptIndex) ? attemptIndex : 0 }, atMs)
+        appendEvent('reserve', { stepId, routeKey, attemptIndex: Number.isSafeInteger(attemptIndex) ? attemptIndex : 0 }, atMs)
         view = foldEvents(events)
-        return view.steps.get(stepId)
+        return { ...view.steps.get(stepId) }
       },
       settleStep({ stepId, atMs, ...fields } = {}) {
         assertOpenAndLocked()
@@ -236,7 +222,7 @@ export function openPilotLedger(options = {}) {
         if (!cur || cur.state !== 'reserved') fail('STEP_NOT_RESERVED', '步骤未处于在途预留状态')
         appendEvent('settle', { stepId, fields: sanitizeSettleFields(fields) }, atMs)
         view = foldEvents(events)
-        return view.steps.get(stepId)
+        return { ...view.steps.get(stepId) }
       },
       halt(code, atMs) {
         assertOpenAndLocked()
