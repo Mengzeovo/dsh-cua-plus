@@ -37,7 +37,7 @@ export async function runPilotSequence({ service, ledger, target, mainRoute = MA
         }
         if (ledger.isHalted()) { stopReason = 'LEDGER_HALTED'; break }
         if (preflightStep) {
-          const preCode = preflightStep(d)
+          const preCode = await preflightStep(d)
           if (preCode) {
             ledger.recordSkip({ stepId: `${d.stepId}:skip:${runTag}:${runCounter++}`, routeKey, code: preCode, atMs: now() })
             stopReason = preCode
