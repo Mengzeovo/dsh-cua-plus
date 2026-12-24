@@ -3,7 +3,7 @@ import { spawnSync } from 'node:child_process'
 import { readFileSync } from 'node:fs'
 import { fileURLToPath } from 'node:url'
 import test from 'node:test'
-import { checkV030GitFacts, scenario, v030ExtraSources } from './scenarios.mjs'
+import { checkV030GitFacts, scenario, t1SessionMatcher, v030ExtraSources } from './scenarios.mjs'
 const INT_PLUS = '7cfea443047494e2ab0e01fdce6f4de2e0fa2782'
 const V022_PLUS = 'e417c971cffff76ce776121b6bb4977cb0375591'
 
@@ -14,6 +14,36 @@ const validGit = {
   isAncestor: true,
   clean: true,
 }
+
+test('T1 仅在本次两个进程和路径均核实后匹配一次 rc.4 会话授权', () => {
+  const exe = 'C:/isolated/rc4-11223344-55aa/bench/tmp/bin/dsh-cua-fixture03.exe'
+  const fixtures = [18, 26].map(ProcessId => ({ ProcessId, ExecutablePath: exe }))
+  const question = 'Allow computer use to launch if needed, read, capture, and control dsh-cua-fixture03?'
+  const detail = 'Once allowed, the agent can view and operate this app for this session.'
+  const form = (q = question, choices = ['Allow for this session', 'Deny'], extra = {}) => JSON.stringify({
+    mode: 'form', message: q + '\n\n' + detail, ...extra,
+    requestedSchema: { type: 'object', properties: { decision: { type: 'string', title: 'Decision', enum: choices } }, required: ['decision'] },
+  })
+  const matcher = (live = fixtures) => t1SessionMatcher(exe, fixtures, () => live)
+  const once = matcher([...fixtures].reverse())
+  assert.equal(once.test(form()), true)
+  assert.equal(once.test(form()), false, '重复请求拒绝')
+  const persistedForm = form(question, ['Allow for this session', 'Deny', 'Always allow', 'Always deny']).replace(detail,
+    'Once allowed, the agent can view and operate this app. You can manage app permissions anytime in plugin settings.')
+  assert.equal(matcher().test(persistedForm), true)
+  for (const bad of [form(question.replace('03', '030')), form('Allow system input?'),
+    form('Other app?', undefined, { hint: exe }), form(question, ['Always allow', 'Deny']),
+    form(question, ['Allow system input for this session', 'Deny']), form(question, undefined, { mode: 'url' })]) {
+    const refused = matcher()
+    assert.equal(refused.test(bad), false)
+    assert.equal(refused.test(form()), false, '拒绝后不重试')
+  }
+  for (const bad of [[], [fixtures[0]], [fixtures[0], fixtures[0]], [...fixtures, fixtures[1]],
+    [fixtures[0], { ...fixtures[1], ProcessId: 27 }], [fixtures[0], { ...fixtures[1], ExecutablePath: 'C:/other/dsh-cua-fixture03.exe' }]]) {
+    assert.equal(matcher(bad).test(form()), false)
+  }
+  assert.equal(t1SessionMatcher(exe, fixtures, () => { throw Error('unknown') }).test(form()), false)
+})
 
 test('v030 发起前 Git 事实守卫：干净、含集成分支祖先、在审/集成分支、40 位修订', () => {
   assert.doesNotThrow(() => checkV030GitFacts(validGit))

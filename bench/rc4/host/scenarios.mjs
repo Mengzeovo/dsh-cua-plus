@@ -33,6 +33,37 @@ export function checkV030GitFacts({ branch, revision, integrationHead, isAncesto
   assert.equal(clean, true, 'v030 run requires a clean worktree')
 }
 
+// rc.4 sends the Windows display name, not a file path. Bind the exact form to the
+// two independently re-sampled fixture processes. Never match other prompt fields.
+export function t1SessionMatcher(exe, tracked, liveFixtures) {
+  const question = 'Allow computer use to launch if needed, read, capture, and control dsh-cua-fixture03?'
+  const messages = [
+    question + '\n\nOnce allowed, the agent can view and operate this app for this session.',
+    question + '\n\nOnce allowed, the agent can view and operate this app. You can manage app permissions anytime in plugin settings.',
+  ]
+  let used = false
+  return { test(text) {
+    if (used) return false
+    used = true
+    try {
+      const { mode, message, requestedSchema } = JSON.parse(text)
+      if (mode !== 'form' || !messages.includes(message)) return false
+      const { properties, required } = requestedSchema
+      assert.deepEqual(Object.keys(properties), ['decision'])
+      assert.deepEqual(required, ['decision'])
+      const labels = properties.decision.enum
+      if (properties.decision.type !== 'string' || !Array.isArray(labels)) return false
+      const expected = ['Allow for this session', 'Deny']
+      if (labels.length === 4) expected.push('Always allow', 'Always deny')
+      assert.deepEqual(labels, expected)
+      const pids = new Set(tracked.map(f => f.ProcessId))
+      if (tracked.length !== 2 || pids.size !== 2 || tracked.some(f => f.ExecutablePath !== exe || !Number.isSafeInteger(f.ProcessId) || f.ProcessId <= 0)) return false
+      const live = liveFixtures()
+      return live.length === 2 && live.every(f => f.ExecutablePath === exe && pids.delete(f.ProcessId))
+    } catch { return false }
+  } }
+}
+
 export function launchAllowed(mode, nativeFixtureExe, t1FixtureExe) {
   return mode?.v030T1 ? [t1FixtureExe] : [nativeFixtureExe]
 }

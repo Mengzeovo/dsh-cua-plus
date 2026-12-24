@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { checkDesktop, checkDoctor, checkProvider, helper, version } from './guard.mjs'
 import { emit, run, runtime, sha } from './runtime.mjs'
-import { launchAllowed, scenario } from './scenarios.mjs'
+import { launchAllowed, scenario, t1SessionMatcher } from './scenarios.mjs'
 
 const [id, digest] = process.argv.slice(2)
 const env = process.env
@@ -131,8 +131,9 @@ async function verify() {
     : keyboard ? (await import('../keyboard/scenario.mjs')).run
     : dpi ? (await import('../dpi/scenario.mjs')).run
     : (await import('./native.mjs')).smoke
+  const trackedFixtures = []
   const allowApps = mode.v030T1
-    ? [/dsh-cua-fixture03\.exe/i]
+    ? [t1SessionMatcher(t1FixtureExe, trackedFixtures, () => processes().fixtures)]
     : uwp
       ? [/dsh-cua-fixture/i, new RegExp(`\\bUWP ${id}\\?`)]
       : [/dsh-cua-fixture/i]
@@ -142,7 +143,6 @@ async function verify() {
     const caps = JSON.parse(result.text.split('\n')[0])
     receipt.samples = []
     let peerCaps
-    const trackedFixtures = []
     function trackFixtures(list) {
       assert.ok(mode.v030T1 && Array.isArray(list))
       trackedFixtures.splice(0, trackedFixtures.length, ...list)
@@ -228,11 +228,14 @@ async function verify() {
     receipt.grants = cua.elicitations.map(e => e.result.action)
     if (uwp) assert.deepEqual(receipt.grants, ['accept', 'accept'])
     else if (mode.v030T1) {
-      assert.ok(receipt.grants.length >= 1 && receipt.grants.length <= 4)
-      assert.ok(receipt.grants.every(g => g === 'accept'))
-      for (const e of cua.elicitations) assert.match(JSON.stringify(e.params), /dsh-cua-fixture03\.exe/i)
+      assert.deepEqual(receipt.grants, ['accept'])
+      assert.deepEqual(cua.elicitations[0].result.content, { decision: 'Allow for this session' })
     } else if (!dpi) assert.deepEqual(receipt.grants, ['accept'])
-  } finally { await cua.close() }
+  } finally {
+    // Keep only the outcome even when application binding failed before the first action.
+    if (mode.v030T1) receipt.grants = cua.elicitations.map(e => e.result.action)
+    await cua.close()
+  }
   receipt.end = await desktop()
   receipt.finalSession = session()
   checkDoctor({ ...receipt, session: receipt.finalSession, desktop: receipt.end, feature: 'doctor', ready: true })
