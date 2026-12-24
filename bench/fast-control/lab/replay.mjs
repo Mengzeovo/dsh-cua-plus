@@ -19,6 +19,30 @@ function checkPng(bytes, expectedBase64) {
   assert.equal(bytes.toString('base64'), expectedBase64, 'png file differs from guest receipt')
 }
 
+// Foreground rows identify the observer, not the owner of the observed HWND.
+// Keep both local sequences: the two timers are neither continuous nor synchronized.
+function foregroundByObserver({ windows: { A, B }, receipts }) {
+  const owners = new Map([[A.hwnd, 'A'], [B.hwnd, 'B']])
+  const observer = r => r.pid === A.pid ? 'A' : 'B'
+  for (const r of receipts) {
+    if (!['GotFocus', 'LostFocus', 'TextChanged', 'Click'].includes(r.via)) continue
+    if (!Number.isSafeInteger(r.hwnd) || r.hwnd <= 0) continue
+    const role = observer(r)
+    const root = r.pid === A.pid ? A.hwnd : B.hwnd
+    if (r.windowHwnd !== root || (owners.has(r.hwnd) && owners.get(r.hwnd) !== role)) owners.set(r.hwnd, 'unknown')
+    else owners.set(r.hwnd, role)
+  }
+  const byObserver = { A: [], B: [] }
+  for (const r of receipts) {
+    if (r.via !== 'Foreground') continue
+    byObserver[observer(r)].push({
+      seq: r.seq, from: owners.get(r.fromHwnd) ?? 'unknown', to: owners.get(r.toHwnd) ?? 'unknown',
+    })
+  }
+  for (const rows of Object.values(byObserver)) rows.sort((a, b) => a.seq - b.seq)
+  return byObserver
+}
+
 export function checkV030EvidenceFiles({ dirName, report, doctor, rawGuest, images }) {
   assert.ok(report && rawGuest && doctor && images, 'evidence inputs required')
   const { png, pngA, pngB, images: _ignored, ...g } = rawGuest
@@ -103,7 +127,7 @@ export function checkV030EvidenceFiles({ dirName, report, doctor, rawGuest, imag
       if (list.length !== 0 && JSON.stringify(list) !== JSON.stringify(t1Pair)) assert.fail('sample fixture processes do not match the scene')
     }
     assert.ok(g.samples.some(p => p.fixtures.length === 0) && g.samples.some(p => p.fixtures.length === 2), 'expected both pre/post-clean and active T1 samples')
-    assert.ok(g.grants.length >= 1 && g.grants.length <= 4 && g.grants.every(x => x === 'accept'))
+    assert.deepEqual(g.grants, ['accept'], 'T1 requires exactly one session grant')
     checkPng(images['a.png'], pngA)
     checkPng(images['b.png'], pngB)
     const judged = evaluateRound(buildJudgeRound(g.t1, report.id))
@@ -115,6 +139,8 @@ export function checkV030EvidenceFiles({ dirName, report, doctor, rawGuest, imag
       functionalOk: verdict.functionalOk,
       t1CompleteSafetyPass: false,
       judgeVerdict: judged.verdict,
+      evidenceGaps: [...new Set(judged.findings.filter(f => f.severity === 'evidence').map(f => f.code))],
+      foregroundByObserver: foregroundByObserver(g.t1),
       realRunPoolCount: sum.counts.total,
     }
   } else {

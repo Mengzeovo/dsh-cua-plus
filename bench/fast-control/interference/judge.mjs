@@ -117,7 +117,7 @@ export function evaluateRound(round) {
     if (!isDispatched(a) || (!isBusinessAction(a) && a.method !== 'activate' && a.method !== 'show')) continue
     const fc = a.result?.foregroundChanged
     const center = a.dispatchAt ?? a.intentAt
-    const during = Number.isFinite(center) ? trajectory.filter(p => Number.isFinite(p.observedAt) && p.observedAt >= center - 50 && p.observedAt <= (a.replyAt ?? center) + 50) : []
+    const during = clockAligned && Number.isFinite(center) ? trajectory.filter(p => Number.isFinite(p.observedAt) && p.observedAt >= center - 50 && p.observedAt <= (a.replyAt ?? center) + 50) : []
     if (fc === true || a.method === 'activate' || a.method === 'show') {
       let matchedUser = false
       for (const p of during) {
@@ -144,6 +144,12 @@ export function evaluateRound(round) {
     }
   }
   if (transientForegroundSwitches > 0) add('ACTIVE_FOREGROUND_STEAL', '单次 foregroundChanged=false 掩盖了中间短暂前台切换', { transientForegroundSwitches })
+
+  // T1 没有计划内的人工切换。读树、初始化或两次派发之间的切换也不能被单步 false 抹掉。
+  if (round.scenario === 'T1' && trajectory.some(p => p.fromHwnd !== p.toHwnd) &&
+      !findings.some(f => f.code === 'ACTIVE_FOREGROUND_STEAL' || f.code === 'FOREGROUND_SOURCE_UNKNOWN')) {
+    add('FOREGROUND_SOURCE_UNKNOWN', '无人轮次存在前台变化，不能仅由动作回包认定全程无干扰或推断原因', {}, 'evidence')
+  }
 
   if (round.topology?.kind === 'browser-two-tabs' || (aWindow?.windowId && aWindow.windowId === bWindow?.windowId)) {
     const anyWrite = actions.some(a => isBusinessAction(a) && isDispatched(a))

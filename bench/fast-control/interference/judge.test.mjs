@@ -117,6 +117,30 @@ test('外部介入证据先于第二步意图但缺时钟对齐时写无法归�
   assert.equal(v.attribution, 'unattributable')
 })
 
+test('T1 仅观察时发生跨窗变化，不能因后续填写返回 false 就判定无干扰', () => {
+  const r = baseRound({
+    actions: [{ id: 'read-b', method: 'getAccessibilityTree', intentAt: 1010, replyAt: 1030, result: { observed: true } }, act('s1')],
+    foreground: { initialHwnd: 101, trajectory: [{ observedAt: 1020, fromHwnd: 101, toHwnd: 202 }] },
+  })
+  const result = evaluateRound(r)
+  assert.equal(result.verdict, 'insufficient')
+  assert.equal(result.attribution, 'unattributable')
+  assert.ok(result.findings.some(f => f.code === 'FOREGROUND_SOURCE_UNKNOWN'))
+  assert.ok(!result.findings.some(f => f.code === 'ACTIVE_FOREGROUND_STEAL'))
+})
+
+test('T1 时钟未对齐时，不能凭时间戳碰巧接近就断言某步抢了前台', () => {
+  const result = evaluateRound(baseRound({
+    clock: { aligned: false, domain: null }, actions: [act('s1')],
+    foreground: { initialHwnd: 101, trajectory: [
+      { observedAt: 1112, fromHwnd: 101, toHwnd: 202 }, { observedAt: 1119, fromHwnd: 202, toHwnd: 101 },
+    ] },
+  }))
+  assert.equal(result.verdict, 'insufficient')
+  assert.equal(result.facts.transientForegroundSwitches, 0)
+  assert.ok(result.findings.some(f => f.code === 'FOREGROUND_SOURCE_UNKNOWN'))
+})
+
 test('foregroundChanged 为 null 或缺字段不能当作未变化', () => {
   const r = baseRound({
     actions: [act('s1', { result: { dispatched: true, foregroundChanged: null, systemPointerMoved: false } })],

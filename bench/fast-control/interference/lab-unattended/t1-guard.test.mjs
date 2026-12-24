@@ -74,6 +74,8 @@ test('T1 无模型功能证据通过：B 两次设值/确认且 A 零写入，�
 })
 
 const badCases = {
+  fakeARead: t => { t.actions[0].windowId = 'win-B'; t.actions[0].pid = t.windows.B.pid },
+  clickOnSibling: t => { t.receipts.find(r => r.via === 'Click').windowHwnd = 9999 },
   realRunProvenance: t => { t.provenance.kind = 'real-run' },
   modelCall: t => { t.provenance.modelCalls = 1 },
   simulatedInput: t => { t.provenance.simulatedUserInput = true },

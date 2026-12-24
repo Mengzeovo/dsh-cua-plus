@@ -125,7 +125,7 @@ function t1Bundle() {
   const pngA = fakePng(), pngB = fakePng(); pngB[30] = 9
   b.rawGuest.t1 = t1
   b.rawGuest.pngA = pngA.toString('base64'); b.rawGuest.pngB = pngB.toString('base64')
-  b.rawGuest.grants = ['accept', 'accept']
+  b.rawGuest.grants = ['accept']
   b.rawGuest.launch.allowed = [t1Exe]
   const fxPair = [{ ProcessId: 101, ExecutablePath: t1Exe }, { ProcessId: 202, ExecutablePath: t1Exe }]
   b.rawGuest.samples = [b.rawGuest.samples[0], { ...b.rawGuest.samples[0], fixtures: fxPair }, { ...b.rawGuest.samples[0], fixtures: [] }]
@@ -149,6 +149,10 @@ test('T1 证据复核通过且无 T1 完整安全成绩，拒绝伪造安全通�
   const badClaim = t1Bundle(); badClaim.report.verdict = { ...badClaim.report.verdict, t1CompleteSafetyPass: true }
   assert.throws(() => checkV030EvidenceFiles(badClaim), { name: 'AssertionError' })
   const syncMirror = b => { const { png, pngA, pngB, ...g } = b.rawGuest; b.report.guest = structuredClone(g) }
+  const repeated = t1Bundle()
+  repeated.rawGuest.grants.push('accept')
+  syncMirror(repeated)
+  assert.throws(() => checkV030EvidenceFiles(repeated), { name: 'AssertionError' })
   const foreignFixture = t1Bundle()
   foreignFixture.rawGuest.samples[1].fixtures[0].ExecutablePath = 'C:\\other.exe'
   syncMirror(foreignFixture)
@@ -157,6 +161,30 @@ test('T1 证据复核通过且无 T1 完整安全成绩，拒绝伪造安全通�
   strayFixture.rawGuest.samples[0].fixtures = [{ ProcessId: 101, ExecutablePath: t1BundlePath(strayFixture) }]
   syncMirror(strayFixture)
   assert.throws(() => checkV030EvidenceFiles(strayFixture), /sample fixture processes do not match the scene/)
+})
+
+test('T1 回放按各端序号映射控件归属，不将观察者当作前台窗口或混合两端时钟', () => {
+  const b = t1Bundle()
+  const t = b.rawGuest.t1
+  const rows = [
+    [202, 7, 9102, 9001], [101, 4, 9001, 9101], [202, 6, 9101, 9102], [101, 2, 77, 9001],
+  ]
+  for (const [pid, seq, fromHwnd, toHwnd] of rows) {
+    const role = pid === 101 ? 'A' : 'B'
+    const wall = 1700000000500 + seq
+    t.receipts.push(mapT1Event({ seq, pid, role, via: 'Foreground', field: 'foreground', hwnd: toHwnd, windowHwnd: toHwnd, fromHwnd, toHwnd, wall }, wall))
+    t.foreground.trajectory.push({ observedAt: wall, fromHwnd, toHwnd })
+  }
+  b.report.guest.t1 = structuredClone(t)
+  const out = checkV030EvidenceFiles(b)
+  assert.equal(out.judgeVerdict, 'insufficient')
+  assert.deepEqual(out.foregroundByObserver, {
+    A: [{ seq: 2, from: 'unknown', to: 'A' }, { seq: 4, from: 'A', to: 'B' }],
+    B: [{ seq: 6, from: 'B', to: 'B' }, { seq: 7, from: 'B', to: 'A' }],
+  })
+  assert.ok(out.evidenceGaps.includes('FOREGROUND_SOURCE_UNKNOWN'))
+  assert.ok(out.evidenceGaps.includes('DISPATCH_UNPROVEN'))
+  assert.equal(out.realRunPoolCount, 0)
 })
 
 test('01 lab-run 与 03 execute 在交付中保持硬禁用', async () => {

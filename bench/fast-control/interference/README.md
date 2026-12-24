@@ -1,6 +1,6 @@
 # 03 双窗口干扰与真实接管验证装置（v0.3.0 审查修正版）
 
-本目录提供**离线判据、离线原生组件核对、T1–T8 场景/拓扑计划与只读回放**。当前未获实机与人机试验授权，且受控窗口接缝缺少安全的模态/批内让权门禁，因此 **VM/桌面真实执行已硬禁用**，只保留计划预览（plan）与独立离线判读（judge / replay）。
+本目录提供**离线判据、组件核对、T1–T8 场景计划与只读回放**。这里的 `execute` 始终禁用。另一个[封闭实验入口](../lab/README.md)仅有冻结版 T1 无人功能回执，既不是新版保护验收，也不是继续试验的授权。
 
 ## 硬性边界
 
@@ -18,7 +18,7 @@ node bench/fast-control/interference/lab.mjs plan --mode human
 node bench/fast-control/interference/replay.mjs <guest.json 路径或目录>
 ```
 
-`replay.mjs` 只读重算 `guest.json` 内 traces 并核对已存 verdict、classification 和 counts；不一致退出非零，绝不写证据文件。
+本目录的 `replay.mjs` 只读重算含 traces 的 `guest.json`。对冻结 T1 证据目录请用 `node bench/fast-control/lab/replay.mjs <目录>`。初始化、读树及两步之间若存在未解释的前台变化，T1 不能因单步回包为 `false` 而通过；前台记录本身不能证明是谁触发了切换。
 
 ## 证据契约（判读纪律）
 

@@ -157,6 +157,15 @@ function progressEvents() {
   }
 }
 
+test('每次确认后先核对同一 B 窗口收件，不能等下一次写入后才发现错窗', () => {
+  const p = progressEvents()
+  p.expectedClicks.push('1')
+  p.bEvents.push({ seq: 3, pid: 202, field: 'submitB', via: 'Click', value: '1', windowHwnd: 9999 })
+  assert.throws(() => checkT1Progress(p), { name: 'AssertionError' })
+  p.bEvents[2].windowHwnd = p.bHwnd
+  assert.doesNotThrow(() => checkT1Progress(p))
+})
+
 test('checkT1Progress 分段即时检查放行合法前缀并当场拦截异常收件', () => {
   const ok = progressEvents()
   assert.doesNotThrow(() => checkT1Progress(ok))

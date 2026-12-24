@@ -99,7 +99,7 @@ function buildGuest(id, archive, kind, feature, build) {
   const fxPair = [{ ProcessId: 101, ExecutablePath: t1Exe }, { ProcessId: 202, ExecutablePath: t1Exe }]
   const sampleEmpty = providerSample(scratch, patch, [])
   return {
-    ...base, t1, pngA: fakePng(11), pngB: fakePng(19), grants: ['accept', 'accept'],
+    ...base, t1, pngA: fakePng(11), pngB: fakePng(19), grants: ['accept'],
     launch: { dshExe, home, profile: 'cua-mcp', patch, allowed: process.env.OFFLINE_WRONG_ALLOWED === '1' ? [win32.join(scratch, 'bench/tmp/bin/dsh-cua-fixture.exe')] : [t1Exe] },
     provider: { server: sampleEmpty.helpers[0], host: sampleEmpty.hosts[0] },
     samples: [sampleEmpty, providerSample(scratch, patch, fxPair), providerSample(scratch, patch, [])],

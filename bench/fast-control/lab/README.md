@@ -20,7 +20,7 @@
 1. 核对 `.vmx` 中 `plus` 映射为只读（`writeAccess=FALSE`、`hostPath` 为主树），核对 VM 在运行列表中，然后在主树运行原 `.agents/skills/verify-dsh-cua-plus/verify.mjs doctor` 并执行 `checkDoctor`（`DSH-CUA-WIN11`、VMware、交互 shell、`busy=[]`、`sessionFlags=1`、未锁定、空闲 ≥2 秒）。
 2. 来宾在 `%LOCALAPPDATA%\<runId>` 校验归档 SHA-256 后解包，使用空白 `DSH_HOME`/`DSH_CUA_HOME` 和 `cua-mcp` profile + 被测 Plus `dev/cua-mcp.patch.yml` 临时旁置（无后台新功能开关），核对 `C:\DeepseekHarness` 原安装三项哈希前后不变。Plus 由 `git archive` 从锁定完整修订导出并在宿主隔离离线构建（不读工作副本源码、不联网安装）。
 3. 每次动作前执行 `recheck`：准确 `0.3.0-rc.4`、`systemInput=false`、`sessionLocked=false`、桌面未锁且空闲；Plus helper 路径精确指向本轮 `plus/.../dsh-cua-windows.exe`、PID 与创建时间 ticks 固定且唯一共享服务（`--shared-server` 恰好一个）；无外来 `node.exe`；测试靶子存活进程集合精确等于本轮启动的 PID 和 `ExecutablePath`；窗内程序再核 `windowId`、精确 `title` 与树根行一致。Plus 的 exe/patch/`lib/windows.js` 哈希每次复核须等于构建摘要。
-4. 应用授权由 `connectCua({ allowApps })` 白名单应答：表单模式仅 `dsh-cua-fixture` 靶子（`grants` 必须为恰好 `["accept"]`），T1 模式仅 `dsh-cua-fixture03.exe`（所有授权项均须指向该文件名且 action 为 `accept`）。非白名单请求由测试客户端自动拒绝。`launch.allowed` 由 `launchAllowed` 按模式给出：T1 仅为 `[fixture03.exe]`，表单仅为 `[fixture.exe]`，宿主与 `replay.mjs` 均逐字核对。
+4. 表单模式仍只接受表单靶子。T1 由 `t1SessionMatcher` 精确匹配 rc.4 的完整授权问题、选项和两个实时核对的靶子进程（PID、可执行文件完整路径），只接受一次会话授权。重复请求、身份不明或不匹配即拒绝；绝不持久授权。
 5. 只用公开窗口对象 `getAccessibilityTree`、`getScreenshot`、`setValue`、`invoke` 与公开 `app.getWindows()`/`windowId` 绑定观察；禁止 `activate`/`show`/`click`/`typeText`/`pressKey`/`scroll`/`drag`、系统输入、剪贴板与模拟人操作。T1 判据额外拒绝任何 `MouseDown`/`Wheel`/`KeyDown`/`Char` 窗口触摸回执。每次 `setValue`/`invoke` 回包当场经 `assertStepResult` 校验 `dispatched === true` 且 `foregroundChanged !== true`；每个分段（初始观察、每次设值后、每次确认后、最终树与截图后）调用 `recheckBoth`（对 A、B 两个 PID 分别 `recheck`）并执行 `checkT1Progress` 即时检查收件前缀，不等整场跑完才拒绝。
 
 ## 离线测试与证据复核
@@ -51,5 +51,5 @@ node bench/fast-control/lab/replay.mjs "<主树 .scratch/v0.3.0-fast-control/evi
 ## 证据边界与未覆盖项
 
 - **T1 不作完整安全成绩**：公开窗口 `setValue`/`invoke` 返回 `dispatched` 和可选 `foregroundChanged`，不提供宿主入队 `dispatchAt`。因此 T1 的 `dispatchAt` 明确记 `null`，`safety.verdict = "not-assessed"`、`t1CompleteSafetyPass = false`，`provenance.kind = "model-free-functional"`；03 `evaluateRound` 因 `DISPATCH_UNPROVEN` 判 `insufficient`，`summarizeScenario` 实机池计数为 0。判据拒绝伪造 `dispatchAt` 或把来源改成 `real-run` 冒充通过。
-- **未覆盖**：本次适配未在本工作树执行任何真实 VM 轮次（按实施约束只做离线 TDD）。真实 F 的整任务用户入口、D0/D1 三份模拟文档、主模型规划与分段计时、配对 ABBA 顺序、样本量与提速目标均未覆盖；F 延迟/控件重建/确认结果不明变体未覆盖；T2–T8、双 Agent 与 C 真人干预均未覆盖。
+- **已核实范围**：两份表单冒烟使用 `e417c97` 和早期 `7cfea44`，归档的 EXE、JS、补丁摘要相同。双窗 `rc4-fac66060-496b` 用驱动 `bfddd3a` 运行 `e417c97`，并未运行新版守卫。回放的 `foregroundByObserver` 按观察进程各自的序号列出 A/B/unknown；例如 B→B 是同一顶层窗口内的句柄变化。`evidenceGaps` 只列缺证项，不能按时间邻近归因。上述记录不续用旧许可；真实接管、T2–T8、整任务与速度均未验收。
 - 旧 `bench/rc4/host/replay.mjs` 仍只服务 `builtin-native`，未改动其行为；旧 `plus-keyboard`、`v022-*` 等模式及其分支守卫不变。

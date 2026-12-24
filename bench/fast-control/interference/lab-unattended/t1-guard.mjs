@@ -62,17 +62,16 @@ export function checkT1Run(g, { expectedBackendRevision, expectedExePath } = {})
     assert.equal(x.precheckOk, true, 'every action must be preceded by a successful recheck')
     assert.ok(Number.isFinite(x.intentAt) && Number.isFinite(x.replyAt) && x.replyAt >= x.intentAt)
     assert.ok(x.dispatchAt === null || x.dispatchAt === undefined, 'dispatchAt is not provided by public window actions; never fabricate it')
-    assert.ok(x.windowId === a.windowId || x.windowId === b.windowId, 'action targeted an untracked window')
+    assert.ok(x.windowRole === 'A' || x.windowRole === 'B')
+    const target = t.windows[x.windowRole]
+    assert.equal(x.windowId, target.windowId, 'action window instance does not match role')
+    assert.equal(x.pid, target.pid, 'action process does not match role')
     if (x.method === 'setValue' || x.method === 'invoke') {
       assert.equal(x.windowRole, 'B')
-      assert.equal(x.windowId, b.windowId)
-      assert.equal(x.pid, b.pid)
       assert.equal(x.result?.dispatched, true)
       assert.notEqual(x.result?.foregroundChanged, true, 'business action must not change foreground')
       if (x.method === 'setValue') assert.equal(x.control, 'textB')
       else assert.equal(x.control, 'submitB')
-    } else {
-      assert.ok(x.windowRole === 'A' || x.windowRole === 'B')
     }
   }
   assert.ok(t.actions.some(x => x.windowRole === 'A'), 'A must be observed')
@@ -109,6 +108,7 @@ export function checkT1Run(g, { expectedBackendRevision, expectedExePath } = {})
     }
   }
   const clicks = bEvents.filter(r => r.via === 'Click')
+  assert.ok(clicks.every(r => r.windowHwnd === b.hwnd), 'B confirmation landed on wrong top-level hwnd')
   assert.deepEqual(clicks.map(r => [r.field, String(r.value)]), [['submitB', '1'], ['submitB', '2']], 'expected exactly two confirmations on submitB')
   assert.ok(textChanges[0].seq < clicks[0].seq && clicks[0].seq < textChanges[1].seq && textChanges[1].seq < clicks[1].seq, 'B events out of order')
 
@@ -157,6 +157,7 @@ export function checkT1Progress({ aEvents, bEvents, aPid, bPid, bHwnd, expectedH
   assert.deepEqual(bText.map(e => e.valueHash), expectedHashes, 'B textB hashes diverge from expected sequence')
   assert.ok(bText.every(e => Number(e.windowHwnd ?? e.window ?? 0) === bHwnd), 'B text change on wrong hwnd')
   const bClicks = bEvents.filter(e => e.via === 'Click').sort((x, y) => x.seq - y.seq)
+  assert.ok(bClicks.every(e => Number(e.windowHwnd ?? e.window) === bHwnd), 'B confirmation on wrong hwnd')
   assert.deepEqual(bClicks.map(e => String(e.value)), expectedClicks, 'B submitB clicks diverge from expected sequence')
   if (bText.length && bClicks.length) {
     assert.ok(bText[0].seq < bClicks[0].seq, 'first token must precede first confirmation')
