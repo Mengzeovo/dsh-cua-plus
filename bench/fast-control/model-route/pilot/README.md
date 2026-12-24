@@ -1,7 +1,7 @@
 # 订阅专用小样本判断：用户本机入口与离线验收（仅准备，零真实请求）
 
 本目录交付工单 `02-model-route` 授权内的**订阅专用小样本入口准备**（共享任务 `task-37`）。
-截至本次提交：**真实模型请求 = 0 次，未读取任何真实密钥、既有凭据、用户 profile 或会话，未联网、未驱动桌面**。
+截至本次提交：**真实模型请求 = 0 次，未读取任何真实密钥、既有凭据、用户 profile 或会话，未联网、未驱动桌面、未调用被拒绝的客机应用/测试**。
 整套价格模块、价格测试、费用预算与最坏费用计算已全部删除；审计与账本均不含费用/预算字段（`cost` 恒为 `null`）。
 
 ## 1. 用户在您本机交互终端直接运行的命令
@@ -12,102 +12,102 @@
 
 ```powershell
 # 路线 1：火山方舟 Coding Plan（deepseek-v4.1-flash-1214，Low）
-# 默认就是 coding，也可显式写 --product coding
-node bench/fast-control/model-route/pilot/run-pilot.mjs --provider huoshan --product coding --ledger-dir D:/pilot-ledger-subscription
+node bench/fast-control/model-route/pilot/run-pilot.mjs --provider huoshan
+# 等价显式写法：--product coding
 
 # 可选：火山方舟新版 Agent Plan（独立显式选择，绝不自动探测或从 Coding 回退）
-# 注意：若同一模型在 coding 下已用满 3 个槽位，切换 agent-plan 也不能再发（同一 routeKey 共享配额）
-node bench/fast-control/model-route/pilot/run-pilot.mjs --provider huoshan --product agent-plan --ledger-dir D:/pilot-ledger-subscription
+# 注意：若同一模型已跑过任意槽位，切 agent-plan 也不能重开补跑（同一 routeKey 共享账本）
+node bench/fast-control/model-route/pilot/run-pilot.mjs --provider huoshan --product agent-plan
 
 # 路线 2：Kimi Code 国内订阅（k3.2-flash，必须 Low 思考）——请使用 Kimi Code 自己的临时订阅 Key，不要复用火山 Key
-node bench/fast-control/model-route/pilot/run-pilot.mjs --provider kimi-coding --ledger-dir D:/pilot-ledger-subscription
+node bench/fast-control/model-route/pilot/run-pilot.mjs --provider kimi-coding
 ```
 
-两家请**共用同一个 `--ledger-dir` 绝对路径**（例如 `D:/pilot-ledger-subscription`），这样单一持久账本同时约束每模型 ≤3 次与两模型合计 ≤6 次。
-每次运行只选一家提供方；程序只提示输入**这一家**的临时订阅 Key 一次（以 `*` 遮蔽回显，Ctrl+C 可取消），随后显示精确目标 URL/模型/剩余次数并要求输入 `y` 确认；不输入 `y` 或以非交互运行均零请求退出。
+**固定参数与路径（正式 CLI 不可覆盖）**：
+- 正式 CLI **只接受** `--provider huoshan|kimi-coding`、`--product coding|agent-plan`（仅火山）与 `--help`。
+- **拒绝** `--ledger-dir`、`--electron-exe`、`--dsh-install-dir`（一律 `FORBIDDEN_ARGUMENT`，退出码 2）以及任何命令行 Key（`--key`/`--api-key` 等，一律 `KEY_ARGUMENT_FORBIDDEN`）。这样不能通过可选程序接收 Key，也不能换账本目录绕过配额。
+- 安装锚点固定：Electron `E:/DeepseekHarness/DeepSeek Harness.exe`、DSH CLI 包 `E:/DeepseekHarness/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh`（子进程内校验 `name === '@deepseek-ai/dsh'` 且 `version === '0.3.0-rc.4'`）。
+- **本许可唯一持久账本固定为**：`D:/0-CodeVault/dsh-cua-plus/.scratch/v0.3.0-fast-control/evidence/subscription-pilot/2026-12-24-subscription-only`（只在真实交互运行、完成 Key 与确认门禁后才创建；本准备的离线测试**绝不写该路径**，测试只使用 `os.tmpdir()` 临时目录）。
 
-可选非密钥路径参数（均有本机默认值，绝不接受命令行 Key）：`--dsh-install-dir`、`--electron-exe`。可用 `node bench/fast-control/model-route/pilot/run-pilot.mjs --help` 查看用法（非交互下也可只看帮助）。
+每次运行只选一家提供方；程序先只读预检账本（未通过则不提示 Key），再提示输入**这一家**的临时订阅 Key 一次（以 `*` 遮蔽回显），随后显示精确目标 URL/模型/次数并要求输入 `y` 确认。运行中按 **Ctrl+C** 立即向子进程发送 abort 帧并 `kill('SIGKILL')` 强杀子进程，确保不会继续下一次判断。
 
 ## 2. 精确订阅路径与官方适配器
 
-| 候选 `provider/model` | 固定 HTTPS 端点（实际请求为 `…/chat/completions`） | 模型与思考 | 官方适配器与配置 |
+| 候选 `provider/model` | 固定 HTTPS 基址（实际请求为 `…/chat/completions`） | 模型与思考 | 官方适配器与配置 |
 | --- | --- | --- | --- |
-| `huoshan/deepseek-v4.1-flash-1214`（`product: 'coding'`，默认） | `https://ark.cn-beijing.volces.com/api/coding/v3`（含 `/coding`，绝不走 `/api/v3` 按量端点） | `deepseek-v4.1-flash-1214`，`reasoningEffort: 'low'` | 官方 `@deepseek-ai/dsh-llm-pi-ai`（`api: 'openai-completions'`），`retryPolicy.maxRetries: 0`，序列化出 `reasoning_effort: "low"`、`thinking: {type:"enabled"}`、`max_tokens: 512` |
-| `huoshan/deepseek-v4.1-flash-1214`（显式 `product: 'agent-plan'`） | `https://ark.cn-beijing.volces.com/api/plan/v3` | 同上 | 同上；只能显式选择，绝不与 Coding 互相自动探测或回退 |
-| `kimi-coding/k3.2-flash` | `https://api.kimi.com/coding/v1`（国内 Kimi Code 订阅地址） | `k3.2-flash`，`reasoningEffort: 'low'` | pi-ai 内置官方 `kimi-coding` 目录提供方复用（baseURL 精确锁定），显式声明 `k3.2-flash` 模型项 `reasoningEfforts: { low: 'low' }` 与 `maxTokensField: 'max_tokens'`，序列化出 `reasoning_effort: "low"`、`max_tokens: 512` |
+| `huoshan/deepseek-v4.1-flash-1214`（默认 `product: 'coding'`） | `https://ark.cn-beijing.volces.com/api/coding/v3`（含 `/coding`，绝不走 `/api/v3` 按量端点） | `deepseek-v4.1-flash-1214`，`low` | 官方 `@deepseek-ai/dsh-llm-pi-ai`（`api: 'openai-completions'`），离线序列化验证为 `reasoning_effort: "low"`、`thinking: {type:"enabled"}`、`max_tokens: 512` |
+| `huoshan/deepseek-v4.1-flash-1214`（显式 `--product agent-plan`） | `https://ark.cn-beijing.volces.com/api/plan/v3` | 同上 | 同上；只能显式选择，绝不与 Coding 自动探测或互相回退 |
+| `kimi-coding/k3.2-flash` | `https://api.kimi.com/coding/v1`（国内 Kimi Code 订阅地址） | `k3.2-flash`，`low` | pi-ai 内置官方 `kimi-coding` 目录提供方复用（baseURL 精确锁定），显式声明模型项 `reasoningEfforts: { low: 'low' }`、`maxTokensField: 'max_tokens'`，序列化出 `reasoning_effort: "low"`、`max_tokens: 512` |
 
-全部拒绝普通 API（如 `api.moonshot.cn`、`api.moonshot.ai`、`https://api.kimi.com/v1`）与任何自定义 `baseURL`/`url`/`endpoint` 覆盖；只接受 `low` 档，拒绝 `high`/`medium`/`off`。
-每次任务 `grant` 固定：`enabled: true`、`dataDestination` 等于该 `provider`、`reasoningEfforts: ['low']`、`maxInputBytes: 2048`、`maxOutputTokens: 512`、`timeoutMs: 20000`、`maxHistoryTurns: 2`、`maxCalls: 3`、`expiresAtMs` 10 分钟有效。
+全部拒绝普通 API（`api.moonshot.cn`、`api.moonshot.ai`、`https://api.kimi.com/v1` 等）与任何 `baseURL`/`url`/`endpoint` 覆盖；只接受 `low` 档。
 固定短合成输入（无真实页面、路径、账号、密钥或工具）：情境 S1 两次（同一任务 session，第 2 次带有界 `priorDecisions` 历史）→ 新情境 S2 一次（全新 `startTask` session、新候选编号空间、`priorDecisions` 为空）。
 
-## 3. 临时订阅 Key 的内存传递链与禁回退保证
+## 3. Key 的内存链路、Worker 握手与输出白名单
 
-1. **父进程遮蔽读取**：`run-pilot.mjs` 仅在 TTY 检查通过后弹出遮蔽提示，Key 只保存在父进程局部内存。
-2. **仅经 stdin 管道传入子进程**：父进程用 `ELECTRON_RUN_AS_NODE=1` 拉起本机 `E:/DeepseekHarness/DeepSeek Harness.exe`（`--expose-internals`），子进程命令行参数只有 worker 脚本路径；子进程 `env` 是白名单最小环境（仅 `PATH`/`SystemRoot`/`TEMP` 等基础项 + `ELECTRON_RUN_AS_NODE=1`），**不含 Key，也不含任何继承的 `*API_KEY*`/`TOKEN`**。Key 放在一次性 JSON 里写入 `child.stdin` 管道后关闭，**不写环境、命令行、配置、文件或日志**。
-3. **隔离的内存环境快照**：子进程读取 stdin 后先校验 Key 非空且为可打印 ASCII 无空白字符，再创建 `createLaunchEnvironmentSnapshot`，其中**只有本路线一个合成引用名**（`PILOT_HUOSHAN_SUBSCRIPTION_KEY` 或 `PILOT_KIMI_CODING_SUBSCRIPTION_KEY`）对应这把 Key，其余名字一律查询不到值。通过 `root.provide('launchEnvironment', snapshot)` 注入后，官方 `dsh-llm-pi-ai` 的 `launchEnvironmentOf(ctx)` 只查该快照，**不会回退到 `process.env`**。
-4. **官方 `apiKeyEnv` 解析**：provider profile 的 `apiKeyEnv` 指向该合成引用名，由官方 `dsh-llm-pi-ai` 解析成 `apiKey` 传给 pi-ai，最终仅作为请求 `Authorization: Bearer` 头发出。隔离上下文**没有挂载 `credentials` 服务、`settings` 服务、用户 profile 或会话加载器**，因此不会读凭据库或存储的 OAuth/API 凭据；不挂载任何电脑操作、工具、文件或子代理服务。
-5. **子进程出站白名单**：子进程在运行期间包装 `globalThis.fetch`——只允许向本路线精确 `<baseURL>/chat/completions` 发 `POST`，任何其他 URL（含模型列表探测、其他域名、遥测地址）在本地直接抛错，**零网络出站**；请求体若含非空 `tools` 也在本地阻断。
-6. **零重试与无回退**：`dsh-llm-pi-ai` 自身 `profileOptions` 固定传 `maxRetries: 0`，profile 另设 `retryPolicy: { mode: 'normal', maxRetries: 0 }`（已验证 `call.retryPolicy.maxRetries === 0`）；02 管理器每次判断一次 `prepareCall` + 一次 `stream`（宿主拒绝重复派发），绝不切模型、档位、端点或主模型。
-7. **输出与账本二次脱敏**：账本只存计数、槽位序号、脱敏状态/结果枚举码、token 数、耗时和候选序号，不存 Key、提示词正文或模型原文。父进程在转发子进程 stdout/stderr 或解析 JSON 前，先把出现过的 Key 字符串替换为 `[已脱敏密钥]` 并遮蔽 `Bearer` 值。
+1. **TTY 与 rawMode fail-closed**：先检查 stdin/stdout 为 TTY，再检查 `setRawMode` 存在且调用后 `input.isRaw === true`；`setRawMode` 抛错或未真正进入 raw 立即拒绝（`RAW_MODE_FAILED`，退出码 2），**绝不绑定读取键入**，避免终端回显 Key。
+2. **仅经 stdin 管道传 Key**：子进程命令行只有 `--expose-internals <worker.mjs> --pilot-child <64位随机令牌>`（令牌不是 Key）；子进程 `env` 是白名单最小环境（仅基础系统路径变量 + `ELECTRON_RUN_AS_NODE=1`），不含 Key 或任何继承的 `*API_KEY*`/`TOKEN`。Key 只放在握手后的首条 JSON 消息里经 stdin 管道写入。
+3. **Worker 拒绝任意 stdin 直跑**：`host-worker.mjs` 无 `--pilot-child <64hex>` 参数直接退出 2（`PILOT_WORKER_ERROR=DIRECT_WORKER_RUN_FORBIDDEN`）。启动后输出随机 `PILOT_CHALLENGE`，只接受带正确 `token` 与 `proof = sha256(challenge:token)` 的 `start` 消息；错误即退出 2（`WORKER_HANDSHAKE_FAILED`），不触碰账本或网络。`job` 白名单字段只有 `routeKey`/`product`/`key`，携带多余字段（如 `ledgerDir`/`dshInstallDir`/`fetchImpl`）直接拒绝（`UNEXPECTED_JOB_FIELD`）；账本与安装锚点在 worker 内硬编码使用固定常量，stdin 无法改向。
+4. **内存环境快照零凭据回退**：子进程先校验 Key 非空、长度与字符格式（`MISSING_OR_INVALID_KEY` 在创建账本前抛出），再建 `createLaunchEnvironmentSnapshot`——其中**只有本路线一个合成引用名**对应这把 Key，其余名字一律查不到值，经 `ctx.provide('launchEnvironment', ...)` 注入后官方 `dsh-llm-pi-ai` 只查该快照，不回退 `process.env`。隔离上下文不挂载 `credentials`/`settings` 服务、用户 profile 或会话，也不挂载任何电脑操作/工具/文件/子代理服务。
+5. **父进程输出严格白名单**：父进程**绝不转发子进程原始 stdout 或 stderr**，也不回显堆栈、响应正文或任意错误文本。子进程异常时只从 stderr 中匹配 `PILOT_WORKER_ERROR=<code>` 且 `code` 必须在 `WORKER_ERROR_WHITELIST` 白名单集合内，否则统一 `CHILD_FAILED`。子进程成功输出也只经 `sanitizePilotSummary` 逐字段拷贝白名单键（数值范围/枚举/`SAFE_CODE_RE`/安全 model ID 校验），并强制写入固定策略来源标签，最后再做一次 Key 字符串替换脱敏。
 
-## 4. 宿主策略交集、持久账本与防重放
+## 4. 出站传输守卫（每槽最多放行一次实际请求）与命中判读
 
-- **真实 rc.4 策略交集**：子进程从只读安装锚点 `E:/DeepseekHarness/resources/app.asar/dsh/node_modules/@deepseek-ai/dsh`（校验 `0.3.0-rc.4`）挂载真实 Cordis `Context`、`LlmRuntime`、宿主 `SubagentModelSelectionConfig`（默认仅放行当前目标精确 `provider/model`）、官方 `dsh-llm-pi-ai` 插件与既有 `fast-control/model-route/plugin.mjs`（服务 `fastModelRoute`）。
-  管理器使用默认 `defaultHostPolicyResolver` 实时读取 `subagentModelSelection.allowedRoutes()`，与任务 `grant` 取交集；未注入任何伪造 `policyResolver`。策略在每槽预留前、判断前、`prepareCall` 后及流结束前均会检查；策略关闭/未知/不允许时在预留前拦截（只写持久 `skip` 记录，**不消耗配额**，零请求）。
-- **账本配额**：`permitId = '2026-12-24-subscription-only'`，固定 `routeKeys` 为两条候选路线，`maxPerRoute = 3`、`maxTotalCalls = 6`，跨重开持久保持。
-- **槽位身份与防重放**：槽位 `stepId = pilot-v1:<routeKey>:s<0|1|2>` **不含产品名**。每次 `judge` 前先原子 `reserveStep` 落盘（哈希链 + 临时文件原子重命名 + `.pilot-lock` 独占锁），随后立即调用 `judge` 并 `settleStep`。一旦预留即永久占用名额：失败、超时、取消、异常、崩溃均**不退还、不补发**。
-- **何时停止后续槽位**：任一步结果不是 `proposal`（如 `failed`/`timeout`/`refused`/`invalid-output`）或发生取消/中止时，本次运行立即停止该路线后续步骤；尚未预留的槽位不扣配额，留待用户决定是否另行手动运行（重跑时只会跳过已记录槽位、尝试未记录槽位，仍受每路 3 / 合计 6 与 `REPLAY_REJECTED` 硬约束）。
-- **陈旧锁人工处理（绝不自动删锁）**：进程崩溃或超时强杀后 `.pilot-lock` 保留，重开报 `LEDGER_LOCKED` 拒绝。先确认没有任何 pilot / Electron 子进程仍在运行并核实账本目录路径，再人工删除 `<ledgerDir>/.pilot-lock` 目录：
-  ```powershell
-  Remove-Item -LiteralPath 'D:\pilot-ledger-subscription\.pilot-lock' -Recurse
-  ```
-  下次打开账本时，上次遗留的 `reserved` 记录会自动对账为 `state: 'interrupted'`、`code: 'INTERRUPTED_IN_FLIGHT'`、`possiblyDispatched: true`，**该槽名额仍然被占用、永不重发**。篡改 `ledger.json` 或哈希链断裂、许可 ID/配额配置不一致均拒绝打开且不覆盖原文件。
+`fast-control/model-route/pilot/egress.mjs` 在全局 `fetch` 边界做传输层强制，不依赖 `maxRetries: 0` 配置才生效：
+- **每槽一次配额**：`beginSlot(stepId)` 开启一个槽位窗口，**只有窗口内第一次 `fetch` 调用**可能到达底层 fetch；该槽内任何第二次 `fetch`（重试、并发或后台请求）以及无活动槽时的任何 `fetch` 都在本地抛 `PILOT_SLOT_REQUEST_CAP` 阻断，**底层网络调用数为 0**，并累计 `blockedExtraFetches` 供审计核对。`endSlot` 后窗口关闭。
+- **强制 POST 与禁重定向跟随**：向下游真实 fetch 发起时显式传入 `method: 'POST'` 与 `redirect: 'error'`（即使调用方传 `redirect: 'follow'` 也覆盖）；若调用方显式传非 POST method 直接本地拒绝。
+- **严格请求体白名单核验**（不通过即抛错且 `httpAttempts = 0`、零触网）：URL 必须精确等于 `<baseURL>/chat/completions`；`body` 必须非空字符串且可解析为对象；`model` 精确等于目标模型；`reasoning_effort === 'low'`；`max_tokens === 512`；不含 `tools`/`tool_choice`/`functions`/`function_call`（即使空数组也拒绝）；`stream === true`；`thinking` 若存在必须 `type === 'enabled'`；`messages` 为 1–4 条且内容仅文本（禁止图片/文件/URL 块）。
+- **双层零重试**：`dsh-llm-pi-ai` `profileOptions` 自带 `maxRetries: 0`，profile 另设 `retryPolicy: { mode: 'normal', maxRetries: 0 }`（实测 `call.retryPolicy.maxRetries === 0`）；02 管理器每次一次 `prepareCall` + 一次 `stream`（宿主拦截一次性句柄重用），绝不自动切模型、档位、端点或回退主模型。
+- **响应 model 透传观测与诚实状态**：守卫用 `TransformStream` 原样转发响应字节，同时解析 SSE `data:` 中的 `model` 字段（仅保留安全字符集 model ID，异常字符串不复制）。每步给出：
+  - `httpAttempts`（真正到达底层 fetch 的次数）、`httpStatus`、`returnedModel`（观测不到或不一致时如实为 `null`）、`requestConfigVerified`（出站请求体是否全过守卫）、`blockedExtraFetches`；
+  - `verificationState`：`confirmed-response`（2xx + 响应 model 精确等于请求模型 + `proposal` + 请求配置已核验）、`model-seen-unusable`（响应 model 对但非 proposal）、`unknown-model`（2xx 但缺 model/多值/未观测到）、`model-mismatch`、`http-failure`、`network-failure`、`not-dispatched-refused`、`not-dispatched-cancelled`、`not-dispatched-failed`；
+  - 顶层 `realModelTested`：**只有 `fetchStubbed === false`（非注入替身）且至少一步为 `confirmed-response` 时才为 `true`**；`modelHitStatus` 相应区分 `confirmed` / `unknown` / `refused` / `failed` / `not-dispatched`。离线测试中即使 3 步全部返回正确 JSON，`realModelTested` 也严格为 `false`、`modelHitStatus` 为 `unknown`。
 
-## 5. 退出码与脱敏结果
+## 5. 宿主策略交集、持久账本与“绝不自动续跑”
 
-- `0`：已执行隔离宿主序列（逐步 `outcome`/`code` 需看输出 JSON；单步模型/网络失败在序列摘要里体现，不伪装成模型通过），或 `--help`。
-- `2`：门禁阻断、**未发起请求**——`NON_INTERACTIVE_BLOCKED`（非交互）、`KEY_ARGUMENT_FORBIDDEN`（试图在命令行传 Key）、`MISSING_KEY` / `MISSING_OR_INVALID_KEY`（无 Key/空 Key/格式非法）、`ABORTED_BY_USER`（未输入 `y`）、`ROUTE_SLOTS_EXHAUSTED`（该模型槽位已用完，在提示 Key 前阻断）、`LEDGER_LOCKED`/`LEDGER_CORRUPT` 等账本预检失败，或宿主 worker 在出网前拒绝（`PILOT_WORKER_ERROR=<code>`）。
-- `1`：隔离宿主或子进程运行异常/超时（`CHILD_FAILED`、`CHILD_TIMEOUT`、`PILOT_WORKER_ERROR=<code>` 等；stderr 已经父进程脱敏）。
+- **真实 rc.4 本地策略交集（非日用策略继承）**：子进程在独立 `ELECTRON_RUN_AS_NODE=1` 进程中挂载真实 Cordis `Context`、`LlmRuntime`、宿主 `SubagentModelSelectionConfig`（本进程显式配置本地允许列表，默认仅含当前目标精确 `provider/model`）、官方 `dsh-llm-pi-ai` 插件与既有 `fast-control/model-route/plugin.mjs`。管理器使用默认 `defaultHostPolicyResolver` 实时读取 `subagentModelSelection.allowedRoutes()` 并与任务 `grant` 取交集，**未注入伪造 `policyResolver`**。
+  摘要明确标注：`policySource: 'local-isolated:subagentModelSelection'`、`dailyHostPolicyInherited: false`、`policyAllowedRoutes`（当前隔离进程本地列表）。它**不读取、不自动继承也不修改**用户日用 DSH 的模型选择设置；若本地策略关闭/未知/不在列表，预检在预留前拒绝并写 `skip` 记录（不耗配额、零请求），运行中途策略关闭也立即停发。
+- **主模型占位非证据**：02 管理器要求传入一个与候选不同的 `mainRoute` 哨兵对象仅用于自检非自身；该哨兵不注册适配器，**不是也不声称是用户原主会话不变的证据**（`mainSessionInvariantEvidence: 'not-applicable-isolated-process'`）。隔离宿主不加载主会话模型，也不会碰用户正在运行的桌面会话。
+- **账本配额与槽位身份**：固定 `permitId = '2026-12-24-subscription-only'`、`routeKeys` 为两条精确候选、`maxPerRoute = 3`、`maxTotalCalls = 6`，跨重开持久保持。槽位 `stepId = pilot-v1:<routeKey>:s<0|1|2>` **不含产品名**。每次 `judge` 前先原子 `reserveStep` 落盘（SHA-256 哈希链 + 原子文件重命名 + `.pilot-lock` 独占锁），预留即永久占额：失败、超时、取消、异常、崩溃均不退还、不补发。
+- **绝不自动续跑或补跑**：任一步非 `proposal` 或取消/中止，本次运行立即停止该路线后续步骤（未预留槽位不扣额）。**只要该 `routeKey` 在账本中已有任意预留记录**（无论成功、失败、撤销、中断、崩溃对账后 `interrupted` 或只完成了一部分），后续任何重开进程或切换 `coding`↔`agent-plan` 都在提示 Key 前（CLI）或 `startTask` 前（序列）返回 `ROUTE_ALREADY_ATTEMPTED_NO_RESUME`、**零新请求**。这样部分完成或失败的同情境永远不会重开凑成“连续两次成功”。
+- **陈旧锁人工处理（绝不自动删锁）**：进程崩溃或被 Ctrl+C 强杀后 `.pilot-lock` 保留，重开报 `LEDGER_LOCKED` 拒绝。确认没有任何相关 Electron 进程仍在运行并核实路径后，人工删除该固定账本目录下的 `.pilot-lock` 子目录。下次打开账本时，遗留 `reserved` 自动对账为 `interrupted` / `INTERRUPTED_IN_FLIGHT` / `possiblyDispatched: true`，名额仍被占用且因路线已有记录而永久阻止续跑。篡改哈希链、许可 ID 或配额配置均拒绝打开且不覆盖原文件。
 
-输出 JSON 摘要包含：每步 `slotIndex`、`outcome`、`code`、`durationMs`、`usage`（token 数）、`proposalKind`/`candidateIndex`、`matchesExpected`、`httpAttempts`（该次判断底层实际到达 fetch 的次数）、`possiblyDispatched`，以及路线累计已用名额 `routeCountAfter`、合计 `totalAdmittedAfter`、子进程 `httpAttemptsTotal`、`expectedChatUrl` 与 `fetchStubbed`（真实运行为 `false`）。不含 Key、Authorization 头、提示词正文、模型原始文本或错误正文。
+## 6. 退出码
 
-## 6. 离线复验（全程无网、无真实 Key、无桌面、无 profile）
+- `0`：隔离宿主序列已执行（逐步结果看白名单 JSON 的 `outcome`/`verificationState`，不代表模型已真实验证通过），或 `--help`。
+- `2`：门禁阻断未继续——`NON_INTERACTIVE_BLOCKED`、`FORBIDDEN_ARGUMENT`、`KEY_ARGUMENT_FORBIDDEN`、`MISSING_KEY`/`MISSING_OR_INVALID_KEY`/`INVALID_KEY_FORMAT`、`RAW_MODE_FAILED`、`ABORTED_BY_USER`、`USER_INTERRUPTED`（Ctrl+C 已杀子进程）、`ROUTE_ALREADY_ATTEMPTED_NO_RESUME`、`ROUTE_SLOTS_EXHAUSTED`、`LEDGER_LOCKED`/`LEDGER_CORRUPT`/`LEDGER_HALTED`，或白名单内的 `PILOT_WORKER_ERROR` 码（如 `WORKER_HANDSHAKE_FAILED`、`DIRECT_WORKER_RUN_FORBIDDEN`）。
+- `1`：子进程异常/超时/握手超时/输出超限（`CHILD_FAILED`、`CHILD_TIMEOUT`、`CHILD_HANDSHAKE_TIMEOUT` 等，仅错误码，无子进程 stderr 原文）。
+
+## 7. 离线复验（全程无网、无真实 Key、无桌面、无 profile）
 
 在本检出根目录用普通 Node v24 运行：
 
 ```powershell
 node --test --test-timeout=35000 bench/fast-control/model-route/pilot/*.test.mjs
-# 同时复验 02 管理器既有回归（不联网、不挂载真实模型）：
 node --test --test-timeout=8000 bench/fast-control/model-route/*.test.mjs
 ```
 
-`host.test.mjs` 会自动拉起 `ELECTRON_RUN_AS_NODE=1` 的真实 DSH `0.3.0-rc.4` 子进程，挂载真实 `LlmRuntime`、真实 `SubagentModelSelectionConfig`、官方 `dsh-llm-pi-ai` 与 `fastModelRoute` 插件；仅在子进程内把 `globalThis.fetch` 换成进程内合成 SSE/HTTP 429/挂起响应替身，并在 `process.env` 放入诱饵环境 Key 以证明它们不会被读取。若机器缺少本机 Electron 或 `app.asar` 锚点，该套件明确 `t.skip` 而非静默冒充通过。
+`host.test.mjs` 自动拉起 `ELECTRON_RUN_AS_NODE=1` 的真实 DSH `0.3.0-rc.4` 子进程（真实 `LlmRuntime`、真实 `SubagentModelSelectionConfig`、官方 `dsh-llm-pi-ai`、`fastModelRoute` 插件）；只在子进程内注入进程内 SSE/429/挂起 fetch 替身，并在 `process.env` 放诱饵 Key 证明不被读取。缺少本机 Electron 或 `app.asar` 锚点时明确 `t.skip` 而非冒充通过。
 
-本次实测结果：**`pilot/*.test.mjs` 共 29 项通过、0 失败、0 跳过**（P1–P5 计划与端点 5 项、L1–L6 账本 6 项、S1–S4 序列单测 4 项、H1–H7 隔离真实宿主集成 7 项、C1–C7 CLI/worker 门禁 7 项）。
+当前 `pilot/*.test.mjs` 共 **39 项通过、0 失败、0 跳过**（E1–E5 出站守卫 5 项、C1–C9/C5b CLI/worker/交互 10 项、H1–H8 真实隔离宿主集成 8 项、L1–L6 账本 6 项、P1–P5 计划端点 5 项、S1–S5 序列与禁续跑 5 项）。
 
-## 7. 当前真实阻断与尚未验证事项（不放行 04）
+## 8. 当前真实阻断与尚未验证事项（不放行 04）
 
-1. **现无临时订阅密钥，真实调用被门禁阻断在接口之外**：真实样本必须等用户在自己本机交互终端运行上述命令、输入该提供方的临时订阅 Key 并输入 `y`。第一个真实出站接口是官方 `LlmRuntime` → `dsh-llm-pi-ai` 发出的 `POST https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions`（或显式 Agent Plan `/api/plan/v3/chat/completions`）与 `POST https://api.kimi.com/coding/v1/chat/completions`。本次准备未发任何真实请求，订阅配额消耗/会员共享额度限制均未实测。
-2. **火山参数线上接受度未实测**：离线已在真实 pi-ai 序列化层验证 Coding Plan URL 含 `/api/coding/v3` 且同时携带 `thinking: {type:"enabled"}` 与 `reasoning_effort: "low"`。`deepseek-v4.1-flash-1214` 在火山 Coding Plan / Agent Plan 订阅端点上是否同时接受这两个思考字段，需用户首次真实调用确认；若端点返回 4xx 参数拒绝，本次按零重试失败并消耗该槽名额，**绝不自动改参或换端点**。届时需离线复核的精确位置是 `fast-control/model-route/pilot/plan.mjs` 中火山模型 `compat.thinkingFormat` / `supportsReasoningEffort` 配置（改参须重新审查授权，不在运行时自动降级）。
-3. **Kimi `k3.2-flash` 目录与会员权益**：pi-ai `1.9.0` 内置 `kimi-coding` 目录尚未列出 `k3.2-flash`（有 `k3`、`k3.1-pro` 等），本入口在官方 `kimi-coding` 提供方上显式声明该模型且 `baseURL` 固定为 `https://api.kimi.com/coding/v1`。线上该模型对订阅 Key 的开放权限、思考档位响应与限流码未实测；若用户只有一家的 Key，只能测对应一家，不能跨提供方借用或代跑。
-4. **这不是主会话实时宿主内调用**：按安全边界，本入口在独立本地 `ELECTRON_RUN_AS_NODE` 子进程内挂载隔离 rc.4 官方服务与真实策略服务，不接入用户正在运行的桌面会话、不启动 GUI、不读日用配置。宿主设置层面若把 `subagentModelSelection` 视为仅子代理委派许可，这里在隔离宿主内以显式 `enabled: true` + 精确候选 `allowedModels` 挂载该真实策略服务来验证策略交集，不代表用户日用桌面设置已被修改或 04 比选已获准。
-5. **样本性质与判读**：只有 3 个固定合成小样本（S1 两连判 + S2 新任务一次），用来验证订阅路径可用性、Low 档位与有界隔离行为，**不是 04 比选、不证明窗口安全或端到端提速**。模型若返回 `stop`/`handoff`/非预期候选，原样按真实结果记录；账本 `possiblyDispatched` 依据底层 fetch 是否实际被调用（`httpAttempts > 0`）或崩溃时对在途槽位的保守标记得出。
+1. **现无临时订阅密钥，真实请求数为 0**：真实样本须由用户在自己本机交互终端运行上述命令、输入临时订阅 Key 并输入 `y`。第一个真实出站接口是 `LlmRuntime` → `dsh-llm-pi-ai` 的 `POST https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions`（或显式 `/api/plan/v3/chat/completions`）与 `POST https://api.kimi.com/coding/v1/chat/completions`。订阅配额/共享额度限制未实测。
+2. **火山思考字段线上接受度未实测**：离线真实 pi-ai 序列化同时带 `thinking: {type:"enabled"}` 与 `reasoning_effort: "low"`。若火山订阅端点对该模型只接受其中一种并返回 4xx 拒绝，守卫只放行这一次、零重试，该槽占额且路线停止并永久不可自动重开；届时需离线复核改动的精确位置是 `fast-control/model-route/pilot/plan.mjs` 火山模型 `compat.thinkingFormat`/`supportsReasoningEffort`（须重新审查授权，不在运行时自动降级或换产品）。
+3. **Kimi `k3.2-flash` 目录与会员权益**：pi-ai `1.9.0` 内置 `kimi-coding` 目录暂未列出 `k3.2-flash`，本入口在官方 `kimi-coding` 提供方上显式声明该模型并固定 `https://api.kimi.com/coding/v1`；线上模型权限、Low 思考响应与限流码未实测。一把 Key 不一定能测两家，本入口也不支持跨提供方重用。
+4. **样本性质与宿主边界**：只有 3 个固定合成小样本，用来验证订阅路径可用性、Low 档位与有界隔离行为，不是 04 比选、不证明窗口安全或端到端提速。策略来自本隔离进程的本地显式列表（不继承日用设置），原主会话未挂载也未观测，故不提供“原主会话未变”的实测证据。
 
-## 8. 文件与 TDD 红→绿记录
+## 9. 文件与 TDD 红→绿记录
 
-| 文件 | 作用 |
-| --- | --- |
-| `fast-control/model-route/pilot/ledger.mjs` | 去费用化的持久账本（哈希链、原子写、独占锁、崩溃对账、槽位预留与结算、skip 记录） |
-| `fast-control/model-route/pilot/plan.mjs` | 两条精确订阅路线/产品端点/档位/固定合成输入/grant 与 PiAi profile 定义；拒绝端点覆盖 |
-| `fast-control/model-route/pilot/pilot.mjs` | 槽位预留驱动的 S1×2（同 session）→ S2×1（新 session）序列编排；异常占名额不补发 |
-| `fast-control/model-route/pilot/host-runner.mjs` | 隔离 rc.4 Cordis 官方服务挂载、内存环境快照、出站 fetch 白名单与实时策略预检交集 |
-| `bench/fast-control/model-route/pilot/run-pilot.mjs` | 用户本机交互终端 CLI：参数/非交互/满额预检、遮蔽读 Key、确认、最小子进程环境与二次脱敏 |
-| `bench/fast-control/model-route/pilot/host-worker.mjs` | 子进程入口：从 stdin 管道读一次性任务 JSON 并调用 `runIsolatedPilotHost`（真实 fetch） |
-| `bench/fast-control/model-route/pilot/{plan,ledger,pilot,host,cli}.test.mjs`、`offline-host-worker.mjs` | 无网离线测试（单测 + 真实隔离 rc.4 + 离线 fetch 替身 + 非交互真实进程测试） |
+- `fast-control/model-route/pilot/`：`ledger.mjs`（去费用化账本）、`plan.mjs`（端点/模型/合成样本/grant/profile）、`contract.mjs`（固定锚点/许可账本常量、摘要与错误码白名单）、`pilot.mjs`（序列与禁续跑）、`egress.mjs`（槽位单次出站守卫与响应 model 观测）、`host-runner.mjs`（隔离 rc.4 挂载与本地策略交集）。
+- `bench/fast-control/model-route/pilot/`：`run-pilot.mjs`（正式交互 CLI）、`host-worker.mjs`（令牌+挑战握手的固定配置 worker）、`README.md`、各测试与离线测试 worker。
 
-按纵向切片先红后绿、分小步提交（均只写 `pilot` 指定范围）：
-- **S0 去费用化**（`b9249d0`）：继承前任两个 ledger 去预算改动，删除 `budget.mjs` 与 `budget.test.mjs`；账本测试 L1–L6 6/6 通过。
-- **S1 订阅路线与端点计划**：新增 `plan.test.mjs` 首跑 RED（`ERR_MODULE_NOT_FOUND: plan.mjs`），实现 `plan.mjs` 后 P1–P5 通过（提交 `7fcf3fc`）。
-- **S2 槽位预留序列**：新增 `pilot.test.mjs` 首跑 RED（`ERR_MODULE_NOT_FOUND: pilot.mjs`），实现 `pilot.mjs` 后 S1–S4 通过（提交 `765cd75`）。
-- **S3 真实隔离 rc.4 与官方适配器**：新增 `host.test.mjs` 与离线宿主测试 worker，首跑 RED（`ERR_MODULE_NOT_FOUND: host-runner.mjs`）；实现 `host-runner.mjs` 后 6/7 通过，剩余 H3 为测试替身恒选第 0 个候选导致与预期序号不符，修正测试替身对 S2 选择第 2 个候选后 22/22 全过（提交 `6d7bab1`），并同时验证了线上真实序列化参数与诱饵环境 Key 隔离。
-- **S4 用户交互 CLI 与 worker**：新增 `cli.test.mjs` 首跑 RED（`ERR_MODULE_NOT_FOUND: run-pilot.mjs`）；实现后 6/7 通过，C6 抓到父进程在零化局部 Key 后未保留脱敏引用导致子输出模拟泄露未被过滤——改为在子进程关闭前用闭包引用统一清洗输出并随即清空缓冲，最终全部 **29/29** 通过、0 跳过（提交 `29e38ed`）。
+红→绿小步提交（均只写 `pilot` 指定目录，测试账本全部用 `os.tmpdir()` 临时目录）：
+1. `b9249d0` 删除 `budget.mjs`/`budget.test.mjs` 并继承前任 ledger 去费用改动（L1–L6 绿）。
+2. `7fcf3fc` `plan.test.mjs` 首跑 RED（缺 `plan.mjs`）→ 实现后 P1–P5 绿。
+3. `765cd75` `pilot.test.mjs` 首跑 RED（缺 `pilot.mjs`）→ 实现后 S1–S4 绿。
+4. `6d7bab1` `host.test.mjs` 首跑 RED（缺 `host-runner.mjs`）→ 实现后修正测试替身 S2 候选下标，22/22 绿。
+5. `29e38ed` 初版交互 CLI（后续已被复核修正替代）。
+6. **复核修正 R1**（`341ccd7`）：重写 `cli.test.mjs` 首跑 RED（缺 `contract.mjs`）→ 实现固定锚点/固定许可账本常量、CLI 禁路径参数、worker 令牌+挑战握手、rawMode fail-closed、白名单错误码与严格摘要清洗、SIGINT 立即 abort+kill 后全绿。
+7. **复核修正 R2**（`cb4b26a`）：新增 `egress.test.mjs` 与 H8 首跑 RED（缺 `egress.mjs`）→ 实现每槽单次实际请求放行、强制 POST + `redirect:'error'`、请求体字段白名单、透传 SSE model 观测与 `realModelTested`/`verificationState` 诚实判读（离线替身 0 跳过全绿，含 H1 离线 stub 下 `realModelTested === false` 断言）。
+8. **复核修正 R3**（`97d1353`）：更新 S1/S2 并新增 S5、H1/H4/H6 禁续跑断言与 C5b 预检测试，首跑 RED（旧版仍补跑 1–2 个槽）→ 实现 `routeCountBefore > 0` 一律 `ROUTE_ALREADY_ATTEMPTED_NO_RESUME`、CLI 提示 Key 前阻断与本地策略来源标签后 **39/39 通过、0 跳过**。
