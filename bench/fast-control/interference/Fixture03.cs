@@ -38,6 +38,47 @@ sealed class Fixture03 : Form, IMessageFilter
 #if GUARD05_FIXTURE
     protected override bool ShowWithoutActivation { get { return role == "B"; } }
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+    [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
+    [DllImport("user32.dll")] static extern IntPtr GetFocus();
+    [DllImport("user32.dll")] static extern IntPtr GetShellWindow();
+    [DllImport("user32.dll")] static extern bool IsWindowVisible(IntPtr hwnd);
+    [DllImport("user32.dll")] static extern bool IsIconic(IntPtr hwnd);
+    [DllImport("kernel32.dll", ExactSpelling = true)] static extern void GetStartupInfoW(out StartupInfo info);
+
+    // Native STARTUPINFOW layout. Never dereference or log strings or standard handles.
+    [StructLayout(LayoutKind.Sequential)]
+    struct StartupInfo
+    {
+        public uint cb;
+        public IntPtr reserved, desktop, title;
+        public uint x, y, xSize, ySize, xChars, yChars, fill, flags;
+        public ushort showWindow, reservedSize;
+        public IntPtr reservedBytes, stdin, stdout, stderr;
+    }
+
+    static IntPtr beforeCreateHwnd;
+    static uint beforeCreatePid;
+    static string Flag(bool value) { return value ? "true" : "false"; }
+
+    // One diagnostic on A.Shown, not an extra event or a substitute for foreground evidence.
+    string StartupEvidence(IntPtr foreground)
+    {
+        const uint STARTF_USESHOWWINDOW = 1;
+        StartupInfo info;
+        GetStartupInfoW(out info);
+        IntPtr shell = GetShellWindow();
+        string desktop = shell == IntPtr.Zero || foreground == IntPtr.Zero ? "null" : Flag(foreground == shell);
+        string command = (info.flags & STARTF_USESHOWWINDOW) == 0 ? "null" : info.showWindow.ToString();
+        return ",\"startup\":{\"beforeCreateHwnd\":" + beforeCreateHwnd.ToInt64() +
+            ",\"beforeCreatePid\":" + beforeCreatePid +
+            ",\"showCommand\":" + command +
+            ",\"showWithoutActivation\":" + Flag(ShowWithoutActivation) +
+            ",\"visibleStyle\":" + Flag(IsWindowVisible(Handle)) +
+            ",\"minimized\":" + Flag(IsIconic(Handle)) +
+            ",\"threadActiveHwnd\":" + GetActiveWindow().ToInt64() +
+            ",\"threadFocusHwnd\":" + GetFocus().ToInt64() +
+            ",\"shellDesktop\":" + desktop + "}";
+    }
 
     // PID is evidence; the short process name is diagnostic only. No foreign title or path.
     static string ForegroundIdentity(IntPtr fg, bool describe)
@@ -295,7 +336,11 @@ sealed class Fixture03 : Form, IMessageFilter
         Shown += delegate {
             lastFg = GetForegroundWindow();
             fgTimer.Start();
-            Emit("ready", "Shown", role, Handle, Handle, null, lastFg);
+            string startup = null;
+#if GUARD05_FIXTURE
+            if (role == "A") startup = StartupEvidence(lastFg);
+#endif
+            Emit("ready", "Shown", role, Handle, Handle, startup, lastFg);
         };
     }
 
@@ -330,6 +375,12 @@ sealed class Fixture03 : Form, IMessageFilter
         int h = args.Length > 5 ? int.Parse(args[5]) : 320;
         SetProcessDPIAware();
         Application.EnableVisualStyles();
+#if GUARD05_FIXTURE
+        if (mode == "a") {
+            beforeCreateHwnd = GetForegroundWindow();
+            if (GetWindowThreadProcessId(beforeCreateHwnd, out beforeCreatePid) == 0) beforeCreatePid = 0;
+        }
+#endif
         var fixture = new Fixture03(mode, title, x, y, w, h);
         Application.AddMessageFilter(fixture);
         Application.Run(fixture);

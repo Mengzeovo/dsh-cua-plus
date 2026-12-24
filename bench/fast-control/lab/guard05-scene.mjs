@@ -31,6 +31,7 @@ export async function runGuard05({ cua, id, receipt, recheck, trackFixtures }) {
   const file = name => join(root, 'guard05-' + name)
   const fx = {}, windows = {}, streams = {}, before = {}, after = {}
   const row = receipt.guard05 = { setup: { status: 'not-ready' }, streams, before, after, exe, closed: false }
+  row.launcher = { pid: process.pid, parentPid: process.ppid } // guest Node, not the VM host or an authorization source
   const roles = ['A', 'B']
   const run = async (program, label) => JSON.parse((await cua.run(program, label)).text.split('\n')[0])
   const guard = role => guardWindow('lab05' + role, windows[role].windowId, windows[role].title)

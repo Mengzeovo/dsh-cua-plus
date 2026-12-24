@@ -25,6 +25,8 @@ for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'la
       const pulses = Array.from({ length: 26 }, (_, i) => ({ ...a[1], ...foreign, seq: i + 2,
         tick: 110 + i * 200, wall: a[1].wall - 5000 + i * 200 }))
       a.splice(0, a.length, { ...a[0], ...foreign, wall: a[0].wall - 5010 }, ...pulses)
+      a[0].startup = { beforeCreateHwnd: 65796, beforeCreatePid: 303, showCommand: 10, visibleStyle: true,
+        minimized: false, threadActiveHwnd: 9001, threadFocusHwnd: 9100, shellDesktop: true }
     }
     if (outcome === 'unknown') a[0].foregroundPid = 0
     if (outcome === 'wrong-pid') a[0].pid++
@@ -45,7 +47,8 @@ for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'la
     t.mock.method(fs, 'readFileSync', path => files.get(basename(path)))
     t.mock.method(fs, 'existsSync', path => files.has(basename(path)))
     t.mock.method(cp, 'spawnSync', (_, args) => { assert.ok(args.includes('/define:GUARD05_FIXTURE')); return { status: 0 } })
-    t.mock.method(cp, 'spawn', (_, [name, title]) => {
+    t.mock.method(cp, 'spawn', (_, [name, title], options) => {
+      assert.deepEqual(options, { stdio: ['ignore', 'pipe', 'pipe'] }, 'direct spawn; do not change activation or shell options')
       const role = name.toUpperCase(), w = sample.request.windows[role]
       assert.equal(title, w.title)
       const stdout = new PassThrough()
@@ -93,6 +96,11 @@ for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'la
     if (['not-ready', 'unknown', 'lost-A', 'wrong-pid'].includes(outcome)) {
       await assert.rejects(run, /A foreground not ready/)
       assert.equal(receipt.guard05.setup.status, 'not-ready')
+      assert.deepEqual(receipt.guard05.launcher, { pid: process.pid, parentPid: process.ppid })
+      if (outcome === 'not-ready') {
+        assert.deepEqual(receipt.guard05.streams.A[0].startup, a[0].startup)
+        assert.deepEqual(JSON.parse(files.get('guard05-A.jsonl').split('\n')[0]).startup, a[0].startup)
+      }
       assert.deepEqual(receipt.guard05.streams.A.map(e => e.foregroundHwnd), a.map(e => e.foregroundHwnd))
       assert.deepEqual(started, ['A'])
       assert.deepEqual(closed, ['A'])

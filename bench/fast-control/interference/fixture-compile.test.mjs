@@ -21,7 +21,13 @@ for (const guard05 of [false, true]) test('Fixture03.cs 离线编译，不启动
       csPath,
     ], { encoding: 'utf8', timeout: 60000, windowsHide: true })
     assert.equal(r.status, 0, r.stdout + '\n' + r.stderr)
-    assert.ok(existsSync(join(tmp, 'Fixture03.dll')))
+    const dll = readFileSync(join(tmp, 'Fixture03.dll'))
+    for (const api of ['GetStartupInfoW', 'GetShellWindow', 'GetActiveWindow', 'GetFocus', 'IsWindowVisible', 'IsIconic']) {
+      assert.equal(dll.includes(Buffer.from(api)), guard05, '05-only import: ' + api)
+    }
+    for (const field of ['beforeCreateHwnd', 'beforeCreatePid', 'showCommand', 'visibleStyle', 'threadActiveHwnd', 'threadFocusHwnd', 'shellDesktop']) {
+      assert.equal(dll.includes(Buffer.from(field, 'utf16le')), guard05, '05-only evidence: ' + field)
+    }
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
@@ -30,7 +36,7 @@ for (const guard05 of [false, true]) test('Fixture03.cs 离线编译，不启动
 test('05 靶子记录前台进程归属，不抓取其他窗口标题或主动切换', () => {
   const src = readFileSync(csPath, 'utf8')
   for (const marker of ['GetWindowThreadProcessId', 'foregroundPid', 'foregroundProcess', 'ShowWithoutActivation']) assert.ok(src.includes(marker), marker)
-  assert.doesNotMatch(src, /GetWindowText|MainWindowTitle|SetActiveWindow|BringWindowToTop|AttachThreadInput/)
+  assert.doesNotMatch(src, /GetWindowText|MainWindowTitle|SetActiveWindow|BringWindowToTop|AttachThreadInput|AllowSetForegroundWindow|SystemParametersInfo|SetFocus\(|ShowWindow\(/)
 })
 
 test('Fixture03 靶子源码含 A/B/归属模态/无关弹窗/重建/延迟控件与哈希脱敏回执，且无系统输入注入', () => {
