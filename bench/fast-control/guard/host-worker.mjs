@@ -51,6 +51,8 @@ try {
       contents: [
         'export { installBatchGuardBridge } from "./upstream/computer-use/cua-windows/src/batch-guard-bridge.ts";',
         'export { watchWindowActivity } from "./upstream/computer-use/cua-windows/src/recent-activity.ts";',
+        'export { installGuard05Request } from "./bench/fast-control/lab/guard05-host.mjs";',
+        'export { guard05Command } from "./bench/fast-control/lab/guard05-contract.mjs";',
         'export { Config, name, inject, apply } from "./upstream/computer-use/cua-windows/src/index.ts";',
       ].join('\n'),
       resolveDir: worktree, loader: 'ts',
@@ -277,7 +279,7 @@ try {
 
   const results = []
   const runScenario = async (id, name, fn) => {
-    if (dedicated && !/^S[123]-/.test(id)) return
+    if (dedicated ? !/^S(1|2|3|15)-/.test(id) : id.startsWith('S15-')) return
     await clearLedger()
     const t0 = Date.now()
     try {
@@ -771,6 +773,34 @@ try {
       check(!dis2.error, 'S14_RECONNECTED_DISARM_FAILED', dis2)
       return { liveBefore: beforeClose.liveConnectionCount, liveAfterClose: afterClose.liveConnectionCount, closedBefore: beforeClose.closedConnectionCount, closedAfter: afterClose.closedConnectionCount, stopReasonAfterClose: st.stopReason, oldChannelRejectedAfterClose: oldRejected, reconnectedSameKeyFreshChannel: true, rearmNewGuardIdDifferent: arm2.result.guardId !== arm1.result.guardId }
     } finally { e2.close() }
+  })
+
+  await runScenario('S15-isolated-request', '候选请求通过原宿主程序执行后才接入；重放与普通写入均拒绝', async () => {
+    const id = 'rc4-00000000-0000'
+    const seed = await callProgram("globalThis.lab05B = {app:{appHandle:'appB'},win:{windowId:'202'}};", 'seed-05')
+    check(!seed.isError, 'SEED_FAILED')
+    let saved, stages = []
+    plusBundle.installGuard05Request(root, bridge, {
+      id, prepare(state) {
+        check(state.windowId === '202' && state.appHandle === 'appB', 'ACTUAL_OBSERVATION_REQUIRED')
+        return { elementId: '1/2/101', foreground: 101 }
+      },
+      async beforeWrite({ index, state, params }) {
+        const ledger = await snap()
+        check(ledger.deliveries.length === index && state.snapshotId === params.snapshotId, 'RECEIPT_GATE')
+        stages.push(index)
+      },
+      save(report) { saved = report },
+    })
+    const { code, description } = plusBundle.guard05Command(id)
+    const request = async n => (await root.tools.execute({ calls: [{ id: 'cua-mcp-' + n, name: programTool, arguments: JSON.stringify({ code, description }) }], agent, signal: AbortSignal.timeout(15000) })).results[0].result
+    const result = await request(81)
+    check(!result.isError && saved?.outcome === 'verified-completed' && saved.guardDisarmed && stages.join() === '0,1', 'ISOLATED_BATCH_FAILED', { error: result.error, reason: saved?.stopReason, stages })
+    check((await request(82)).isError, 'REPLAY_ACCEPTED')
+    const plain = await callMainCua('setValue', { appHandle: 'appB', windowId: '202', elementId: '1/2/101', value: 'unguarded' }, 'deny-plain')
+    const ledger = await snap()
+    check(plain.isError && ledger.businessArrivals.length === 2 && ledger.deliveries.map(d => d.text).join() === 'g05-' + id + '-1,g05-' + id + '-2', 'UNGUARDED_FALLBACK', ledger.deliveries)
+    return { stages, replayRejected: true }
   })
 
   await agent._disposeScope().catch(() => {})

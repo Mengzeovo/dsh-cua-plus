@@ -54,7 +54,7 @@ async function runHost(t, dedicated) {
   assert.equal(payload.provenance?.realDesktopTested, false)
   assert.equal(payload.provenance?.realModelTested, false)
   assert.equal(payload.provenance?.realHumanInterventionTested, false)
-  if (dedicated) assert.deepEqual(payload.results.map(r => r.id), ['S1-normal-two-step', 'S2-touch-between-steps', 'S3-intent-touch-dispatch-B'])
+  if (dedicated) assert.deepEqual(payload.results.map(r => r.id), ['S1-normal-two-step', 'S2-touch-between-steps', 'S3-intent-touch-dispatch-B', 'S15-isolated-request'])
 
   for (const r of payload.results) {
     await t.test(r.id + ' ' + r.name, () => {

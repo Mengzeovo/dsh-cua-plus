@@ -1,4 +1,4 @@
-// 05 批内让权服务：仅离线 harness 显式构造调用，不挂载任何 Cordis 服务，生产 src/index.ts 完全不引用本模块。
+// 05 批内让权：仅离线或隔离验证包显式构造，常规入口不引用本模块。
 import { randomUUID } from 'node:crypto'
 import {
   BUSINESS_ALLOWED_METHODS, BUSY_CODES, KNOWN_ERROR_CODES, OUTCOME_LABELS, READ_METHODS,
@@ -75,7 +75,8 @@ function codeOfError(err) {
 export function installFastControlGuard(ctx, options = {}) {
   const enabled = options.enabled === true
   const provenance = Object.freeze({
-    kind: options.provenanceKind === 'offline-real-component' ? 'offline-real-component' : 'offline-contract',
+    kind: options.provenanceKind === 'isolated-vm-candidate' ? 'isolated-vm-candidate' :
+      options.provenanceKind === 'offline-real-component' ? 'offline-real-component' : 'offline-contract',
     transportLabel: String(options.transportLabel ?? 'unlabeled'),
     realDesktopTested: false,
     realModelTested: false,
@@ -151,7 +152,12 @@ export function installFastControlGuard(ctx, options = {}) {
   if (preHookInstalled) {
     disposers.push(ctx.on('tools/pre-execute', async (exec, next) => {
       const t = taskFor(exec)
-      if (!t) return next()
+      if (!t) {
+        // Dedicated candidate: a lost rootCallId or an ordinary program must never bypass this gate.
+        if (options.beforeCandidateWrite && exec.name === 'cua' && !['getCapabilities', 'listApps', 'getApp', 'listWindows', 'getState', 'screenshot'].includes(exec.arguments?.method))
+          return denyDecision('BATCH_GUARD_STOPPED: UNBOUND_CANDIDATE_CALL')
+        return next()
+      }
       const method = exec.arguments?.method
       const params = exec.arguments?.params ?? {}
       if (t.preExecute.length < 256) {
@@ -162,6 +168,10 @@ export function installFastControlGuard(ctx, options = {}) {
           seq: ++t.preSeq,
           atMs: Date.now(),
         })
+      }
+      if (options.beforeCandidateWrite && method !== 'getState' && method !== 'setValue') {
+        t.abort('FORBIDDEN_METHOD_IN_BATCH', 'source-unknown', 'unknown')
+        return denyDecision('BATCH_GUARD_STOPPED: FORBIDDEN_METHOD_IN_BATCH')
       }
       const businessOrAction = !isReleaseAction(method, params.direction) && !READ_SET.has(method)
       if (!businessOrAction) return next()
@@ -210,6 +220,16 @@ export function installFastControlGuard(ctx, options = {}) {
         const reason = st.guardId !== t.guardId ? 'GUARD_LEASE_MISMATCH' : 'GUARD_BINDING_MISMATCH'
         t.abort(reason, 'window-changed', 'unknown')
         return denyDecision('BATCH_GUARD_STOPPED: ' + reason)
+      }
+      if (options.beforeCandidateWrite) {
+        try {
+          await options.beforeCandidateWrite({ exec, params, status: st, index: t.checkedWrites ?? 0 })
+          t.checkedWrites = (t.checkedWrites ?? 0) + 1
+        } catch {
+          t.abort('CANDIDATE_EVIDENCE_MISMATCH', 'source-unknown', 'unknown')
+          return denyDecision('BATCH_GUARD_STOPPED: CANDIDATE_EVIDENCE_MISMATCH')
+        }
+        if (t.taskAbort.signal.aborted || Date.now() >= t.deadlineAt) return denyDecision('BATCH_GUARD_STOPPED: CANDIDATE_EXPIRED')
       }
       return next()
     }))

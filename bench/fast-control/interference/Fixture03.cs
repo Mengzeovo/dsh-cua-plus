@@ -35,6 +35,10 @@ sealed class Fixture03 : Form, IMessageFilter
     Timer lateTimer;
     int seq;
 
+#if GUARD05_FIXTURE
+    protected override bool ShowWithoutActivation { get { return role == "B"; } }
+#endif
+
     static string Q(string s)
     {
         var b = new StringBuilder("\"");
@@ -78,6 +82,10 @@ sealed class Fixture03 : Form, IMessageFilter
             ",\"ownerHwnd\":" + owner +
             ",\"tick\":" + NowTick() +
             ",\"wall\":" + WallMs() +
+#if GUARD05_FIXTURE
+            ",\"title\":" + Q(Text) + ",\"foregroundHwnd\":" + GetForegroundWindow().ToInt64() +
+            ",\"controlHwnd\":" + (textB == null || !textB.IsHandleCreated ? 0 : textB.Handle.ToInt64()) +
+#endif
             (extra ?? "") + "}";
         lock (roots)
         {
@@ -242,8 +250,17 @@ sealed class Fixture03 : Form, IMessageFilter
         mainForm.Controls.Add(status);
 
         fgTimer = new Timer { Interval = 20 };
+#if GUARD05_FIXTURE
+        ulong lastSample = 0;
+#endif
         fgTimer.Tick += delegate {
             IntPtr fg = GetForegroundWindow();
+#if GUARD05_FIXTURE
+            if (NowTick() - lastSample >= 200) {
+                lastSample = NowTick();
+                Emit("pulse", "Sample", role, Handle, Handle, null);
+            }
+#endif
             if (fg != lastFg)
             {
                 string extra = ",\"fromHwnd\":" + lastFg.ToInt64() + ",\"toHwnd\":" + fg.ToInt64() + ",\"msgTick\":" + (long)GetMessageTime();
