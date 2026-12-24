@@ -50,6 +50,9 @@ test('H1 真实 rc.4 隔离宿主＋官方 PiAi 适配器：火山 Coding 同任
   assert.notEqual(out.records[0].candidateIds[0], out.records[2].candidateIds[0], '新任务候选命名空间不同')
   assert.equal(out.r1.desktopServicesPresent, false)
   assert.equal(out.r1.fetchStubbed, true)
+  assert.equal(out.r1.realModelTested, false, '离线替身绝不能标 realModelTested 为真')
+  assert.equal(out.r1.modelHitStatus, 'unknown', '离线替身不能声称真实模型命中')
+  assert.ok(out.r1.steps.every((s) => s.verificationState === 'confirmed-response' && s.httpStatus === 200 && s.returnedModel === 'deepseek-v4.1-flash-1214' && s.requestConfigVerified === true))
 })
 
 test('H2 火山显式 Agent Plan 走独立 plan/v3 地址，不回退 coding 或普通按量地址', (t) => {
@@ -100,6 +103,17 @@ test('H6 在途取消保留已用名额且不补发，取消后未执行槽位�
   assert.ok(out.afterCancelFetch <= 2, '取消后未发出第 3 个槽位')
   assert.ok(out.r2.routeCountAfter <= 3)
   assert.equal(out.r2.steps.some((s) => s.slotIndex === 1), false, '已取消槽位 1 不被重发')
+})
+
+test('H8 响应回传 model 不匹配或缺失时如实标 model-mismatch / unknown-model，不冒充命中', (t) => {
+  const mm = runScenario(t, 'model-mismatch').out
+  assert.equal(mm.r1.realModelTested, false)
+  assert.ok(mm.r1.steps.every((s) => s.verificationState === 'model-mismatch' && s.returnedModel === 'deepseek-other-returned-model'))
+  assert.equal(mm.r1.modelHitStatus, 'unknown')
+  const ms = runScenario(t, 'model-missing').out
+  assert.equal(ms.r1.realModelTested, false)
+  assert.ok(ms.r1.steps.every((s) => s.verificationState === 'unknown-model' && s.returnedModel === null))
+  assert.equal(ms.r1.modelHitStatus, 'unknown')
 })
 
 test('H7 无密钥或空密钥在创建账本/适配器/出网前阻断', (t) => {

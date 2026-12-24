@@ -7,6 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { openPilotLedger } from './ledger.mjs'
 import { PILOT_LIMITS, PILOT_PERMIT_ID, PILOT_ROUTE_KEYS, buildPiAiProfile, resolveRouteTarget } from './plan.mjs'
 import { runPilotSequence } from './pilot.mjs'
+import { createSlotEgressGuard } from './egress.mjs'
 
 export class PilotHostError extends Error {
   constructor(code, message = code) {
@@ -29,35 +30,13 @@ export async function runIsolatedPilotHost({ dshInstallDir, target, key, ledgerD
   if (target.baseURL !== canonicalTarget.baseURL) throw new PilotHostError('INVALID_ROUTE_TARGET')
   const fetchStubbed = typeof fetchImpl === 'function'
   const expectedChatUrl = canonicalTarget.baseURL + '/chat/completions'
-  let httpAttemptsTotal = 0
-  const realFetch = globalThis.fetch
-  const guardedFetch = async (input, init) => {
-    const url = typeof input === 'string' ? input : input instanceof URL ? input.href : input?.url
-    if (url !== expectedChatUrl || (init?.method && String(init.method).toUpperCase() !== 'POST')) {
-      const err = new Error('pilot egress blocked non-allowlisted URL')
-      err.code = 'PILOT_EGRESS_URL_BLOCKED'
-      throw err
-    }
-    if (init?.body) {
-      try {
-        const parsed = JSON.parse(String(init.body))
-        if (Array.isArray(parsed.tools) && parsed.tools.length > 0) {
-          const err = new Error('pilot tools forbidden')
-          err.code = 'PILOT_TOOLS_FORBIDDEN'
-          throw err
-        }
-      } catch (e) {
-        if (e && (e.code === 'PILOT_TOOLS_FORBIDDEN')) throw e
-      }
-    }
-    httpAttemptsTotal += 1
-    return (fetchStubbed ? fetchImpl : realFetch)(input, init)
-  }
+  const guard = createSlotEgressGuard({ target: canonicalTarget, fetchImpl })
+  const globalFetch = globalThis.fetch
 
   const requireFromDsh = createRequire(path.join(dshInstallDir, 'package.json'))
   const importDsh = async (spec) => import(pathToFileURL(requireFromDsh.resolve(spec)).href)
   let root, llmFiber, policyFiber, piAiFiber, pluginFiber, consumerFiber, ledger, service, disposeLaunchEnv
-  globalThis.fetch = guardedFetch
+  globalThis.fetch = guard.fetch
   try {
     ledger = openPilotLedger({
       ledgerDir, permitId: PILOT_PERMIT_ID, routeKeys: [...PILOT_ROUTE_KEYS],
@@ -83,7 +62,7 @@ export async function runIsolatedPilotHost({ dshInstallDir, target, key, ledgerD
     await policyFiber
     piAiFiber = root.plugin(piAiMod, { providers: { [canonicalTarget.provider]: buildPiAiProfile(canonicalTarget) } })
     await piAiFiber
-    pluginFiber = root.plugin(pluginMod, { dedicatedRequestCounter: () => httpAttemptsTotal })
+    pluginFiber = root.plugin(pluginMod, { dedicatedRequestCounter: () => guard.totalAttempts() })
     await pluginFiber
     consumerFiber = root.plugin({
       name: 'pilot-fast-model-route-consumer',
@@ -114,16 +93,24 @@ export async function runIsolatedPilotHost({ dshInstallDir, target, key, ledgerD
     const seq = await runPilotSequence({
       service, ledger, target: canonicalTarget,
       mainRoute: { provider: 'pilot-main-baseline', model: 'main-model-not-called' },
-      preflightStep: wrappedPreflight, signal,
+      preflightStep: wrappedPreflight, slotGate: guard, signal,
     })
     const desktopServicesPresent = ['computerUse', 'cua', 'tools', 'subagents', 'subprocess'].some((k) => Boolean(root.get(k)))
+    const httpAttemptsTotal = guard.totalAttempts()
+    const confirmedModelResponses = seq.steps.filter((s) => s.verificationState === 'confirmed-response').length
+    const realModelTested = !fetchStubbed && confirmedModelResponses > 0
+    const modelHitStatus = realModelTested ? 'confirmed'
+      : httpAttemptsTotal === 0
+        ? (seq.steps.some((s) => s.outcome === 'refused') || /POLICY|ROUTE_NOT_ALLOWED/.test(seq.stopReason) ? 'refused' : (seq.steps.some((s) => s.outcome === 'failed') ? 'failed' : 'not-dispatched'))
+        : 'unknown'
     return {
       ...seq,
+      modelHitStatus, confirmedModelResponses,
       dshVersion: manifest.version,
       expectedChatUrl,
       httpAttemptsTotal,
       fetchStubbed,
-      realModelTested: !fetchStubbed && httpAttemptsTotal > 0,
+      realModelTested,
       desktopServicesPresent,
       routeCounts: ledger.routeCounts(),
       skips: ledger.skips().map((s) => ({ routeKey: s.routeKey, code: s.code })),
@@ -135,7 +122,7 @@ export async function runIsolatedPilotHost({ dshInstallDir, target, key, ledgerD
     }
     if (typeof disposeLaunchEnv === 'function') { try { await disposeLaunchEnv() } catch {} }
     if (ledger) { try { ledger.close() } catch {} }
-    globalThis.fetch = realFetch
+    globalThis.fetch = globalFetch
     key = ''
   }
 }

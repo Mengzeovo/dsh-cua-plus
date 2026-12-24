@@ -40,8 +40,9 @@ function makeFetchStub(records, key, behavior = {}) {
     }
     const defaultCid = payload.subgoal.includes('S2') && payload.candidates[1] ? payload.candidates[1].candidateId : payload.candidates[0].candidateId
     const content = JSON.stringify(behavior.actionFor ? behavior.actionFor(n, payload) : { action: 'choose', candidateId: defaultCid })
-    const sse = `data: ${JSON.stringify({ id: 'chatcmpl-offline', object: 'chat.completion.chunk', created: 1700000000, model: body.model, choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })}\n\n` +
-      `data: ${JSON.stringify({ id: 'chatcmpl-offline', object: 'chat.completion.chunk', created: 1700000000, model: body.model, choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 12, total_tokens: 62 } })}\n\n` +
+    const sseModel = Object.hasOwn(behavior, 'responseModel') ? behavior.responseModel : body.model
+    const sse = `data: ${JSON.stringify({ id: 'chatcmpl-offline', object: 'chat.completion.chunk', created: 1700000000, ...(sseModel !== undefined ? { model: sseModel } : {}), choices: [{ index: 0, delta: { role: 'assistant', content }, finish_reason: null }] })}\n\n` +
+      `data: ${JSON.stringify({ id: 'chatcmpl-offline', object: 'chat.completion.chunk', created: 1700000000, ...(sseModel !== undefined ? { model: sseModel } : {}), choices: [{ index: 0, delta: {}, finish_reason: 'stop' }], usage: { prompt_tokens: 50, completion_tokens: 12, total_tokens: 62 } })}\n\n` +
       'data: [DONE]\n\n'
     return new Response(sse, { status: 200, headers: { 'content-type': 'text/event-stream' } })
   }
@@ -90,6 +91,10 @@ const main = async () => {
     const afterCancelFetch = records.length
     const r2 = await runIsolatedPilotHost({ dshInstallDir, target: resolveRouteTarget(HS), key: HS_KEY, ledgerDir, fetchImpl: makeFetchStub(records, HS_KEY) })
     out.r1 = r1; out.r2 = r2; out.afterCancelFetch = afterCancelFetch; out.records = records
+  } else if (scenario === 'model-mismatch') {
+    out.r1 = await runIsolatedPilotHost({ dshInstallDir, target: resolveRouteTarget(HS), key: HS_KEY, ledgerDir, fetchImpl: makeFetchStub(records, HS_KEY, { responseModel: 'deepseek-other-returned-model' }) })
+  } else if (scenario === 'model-missing') {
+    out.r1 = await runIsolatedPilotHost({ dshInstallDir, target: resolveRouteTarget(HS), key: HS_KEY, ledgerDir, fetchImpl: makeFetchStub(records, HS_KEY, { responseModel: undefined }) })
   } else if (scenario === 'missing-key') {
     let code = null
     try { await runIsolatedPilotHost({ dshInstallDir, target: resolveRouteTarget(KM), key: '', ledgerDir, fetchImpl: makeFetchStub(records, KM_KEY) }) }

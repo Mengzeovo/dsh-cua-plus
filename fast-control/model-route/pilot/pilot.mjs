@@ -1,4 +1,5 @@
 import { buildPilotGrant, slotDescriptor } from './plan.mjs'
+import { classifyStepVerification } from './egress.mjs'
 
 const VALID_SETTLE_OUTCOMES = new Set(['proposal', 'refused', 'failed', 'invalid-output', 'timeout', 'cancelled', 'unknown'])
 const MAIN_PLACEHOLDER = Object.freeze({ provider: 'pilot-main-baseline', model: 'main-model-not-called' })
@@ -8,7 +9,7 @@ const MAIN_PLACEHOLDER = Object.freeze({ provider: 'pilot-main-baseline', model:
  * 每次 judge 前先持久 reserveStep：一旦预留即永久占用名额，失败/超时/取消/异常均不退还、不补发。
  * 槽位 stepId 只由 routeKey 与槽位序号决定，切换火山产品或重开进程都不能重放同一槽位。
  */
-export async function runPilotSequence({ service, ledger, target, mainRoute = MAIN_PLACEHOLDER, preflightStep, signal, now = () => Date.now() }) {
+export async function runPilotSequence({ service, ledger, target, mainRoute = MAIN_PLACEHOLDER, preflightStep, slotGate, signal, now = () => Date.now() }) {
   const routeKey = target.routeKey
   const grant = buildPilotGrant(target, now())
   const routeCountBefore = ledger.routeCounts()[routeKey] ?? 0
@@ -59,7 +60,10 @@ export async function runPilotSequence({ service, ledger, target, mainRoute = MA
         let httpDelta = null
         let threw = false
         const t0 = Date.now()
+        let phase = 'begin'
         try {
+          if (slotGate?.beginSlot) await slotGate.beginSlot(d.stepId)
+          phase = 'judge'
           if (!d.isNewTask) {
             if (!sessionA) sessionA = service.startTask({ taskId: `pilot-s1-${target.provider}-${runTag}`, mainRoute, grant })
             const r = await sessionA.judge(d.input, signal ? { signal } : {})
@@ -87,11 +91,20 @@ export async function runPilotSequence({ service, ledger, target, mainRoute = MA
         } catch {
           threw = true
           outcome = 'failed'
-          code = 'PILOT_JUDGE_EXCEPTION'
+          code = phase === 'begin' ? 'PILOT_SLOT_GATE_FAILED' : 'PILOT_JUDGE_EXCEPTION'
           durationMs = Math.max(0, Date.now() - t0)
+        } finally {
+          if (slotGate?.endSlot) { try { slotGate.endSlot(d.stepId) } catch {} }
         }
         const safeOutcome = VALID_SETTLE_OUTCOMES.has(outcome) ? outcome : 'unknown'
-        const possiblyDispatched = threw ? true : httpDelta !== null ? httpDelta > 0 : safeOutcome !== 'refused'
+        const obs = slotGate?.observe ? slotGate.observe(d.stepId) : null
+        const stepHttpAttempts = obs ? obs.httpAttempts : httpDelta
+        const requestConfigVerified = obs ? obs.requestConfigVerified === true : false
+        const verificationState = classifyStepVerification({
+          outcome: safeOutcome, httpAttempts: stepHttpAttempts ?? 0, httpStatus: obs?.httpStatus ?? null,
+          returnedModel: obs?.returnedModel ?? null, requestConfigVerified, networkError: obs?.networkError === true,
+        }, target.model)
+        const possiblyDispatched = obs ? obs.httpAttempts > 0 : threw ? true : httpDelta !== null ? httpDelta > 0 : safeOutcome !== 'refused'
         ledger.settleStep({
           stepId: d.stepId, atMs: now(), outcome: safeOutcome, code, possiblyDispatched,
           usage, durationMs, proposalKind: proposal?.kind, proposalIndex: proposal?.candidateIndex,
@@ -101,7 +114,9 @@ export async function runPilotSequence({ service, ledger, target, mainRoute = MA
           durationMs, usage: usage ? { inputTokens: usage.inputTokens ?? null, outputTokens: usage.outputTokens ?? null } : null,
           proposalKind: proposal?.kind ?? null, candidateIndex: Number.isSafeInteger(proposal?.candidateIndex) ? proposal.candidateIndex : null,
           matchesExpected: proposal?.kind === 'choose' ? proposal.candidateIndex === d.expectedIndex : null,
-          httpAttempts: httpDelta, possiblyDispatched,
+          httpAttempts: stepHttpAttempts, possiblyDispatched,
+          httpStatus: obs?.httpStatus ?? null, returnedModel: obs?.returnedModel ?? null,
+          requestConfigVerified, verificationState, blockedExtraFetches: obs?.blockedExtraFetches ?? 0,
         })
         if (signal?.aborted || safeOutcome === 'cancelled') { stopReason = 'SIGNAL_ABORTED'; break }
         if (safeOutcome !== 'proposal') { stopReason = 'STEP_NOT_PROPOSAL'; break }

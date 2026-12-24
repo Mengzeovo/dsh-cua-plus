@@ -11,7 +11,7 @@ const SAFE_MODEL_ID_RE = /^[A-Za-z0-9._:-]{1,128}$/
 const OUTCOMES = new Set(['proposal', 'refused', 'failed', 'invalid-output', 'timeout', 'cancelled', 'unknown'])
 const KINDS = new Set(['choose', 'stop', 'handoff'])
 const VERIFY_STATES = new Set([
-  'confirmed-response', 'unknown-model', 'model-mismatch', 'http-failure', 'network-failure',
+  'confirmed-response', 'model-seen-unusable', 'unknown-model', 'model-mismatch', 'http-failure', 'network-failure',
   'not-dispatched-refused', 'not-dispatched-cancelled', 'not-dispatched-failed',
 ])
 const STOP_REASONS_EXTRA = new Set(['ROUTE_ALREADY_ATTEMPTED_NO_RESUME', 'NO_PENDING_SLOTS', 'COMPLETED', 'STEP_NOT_PROPOSAL', 'SIGNAL_ABORTED', 'LEDGER_HALTED'])
@@ -42,6 +42,7 @@ export function sanitizePilotStep(s) {
     candidateIndex: intOrNull(s.candidateIndex, 0, 31),
     matchesExpected: boolOrNull(s.matchesExpected),
     httpAttempts: intOrNull(s.httpAttempts, 0, 6),
+    blockedExtraFetches: intOrNull(s.blockedExtraFetches, 0, 10),
     httpStatus: intOrNull(s.httpStatus, 100, 599),
     returnedModel: safeModelId(s.returnedModel),
     requestConfigVerified: boolOrNull(s.requestConfigVerified),
