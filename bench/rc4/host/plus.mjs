@@ -5,13 +5,13 @@ import { appendFileSync, lstatSync, mkdirSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { run, sha } from './runtime.mjs'
 import { revisions } from '../abba/plan.mjs'
-import { previousDispatch } from './scenarios.mjs'
+import { previousDispatch, v030Backends } from './scenarios.mjs'
 
 export const backendRevision = revisions.B
 export function buildRevision(source, driverRevision) {
   assert.match(driverRevision, /^[0-9a-f]{40}$/)
   if (source === 'clean-head') return driverRevision // only statically registered candidates, never a caller-supplied ref
-  assert.ok(source === previousDispatch || source === revisions.V || source === revisions.B, 'unknown backend')
+  assert.ok(source === previousDispatch || source === revisions.V || source === revisions.B || Object.values(v030Backends).includes(source), 'unknown backend')
   return source
 }
 export const plusExe = 'native/bin/win-x64/dsh-cua-windows.exe'

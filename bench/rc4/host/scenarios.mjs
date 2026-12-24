@@ -1,10 +1,57 @@
 import assert from 'node:assert/strict'
+import { join, resolve } from 'node:path'
 import { nativeSource, revisions } from '../abba/plan.mjs'
 
 export const previousDispatch = '1aba533faebd3dddbfcf394755cdbef2881f0cc1'
 
 // Shared, closed mapping: no script names, command lines or external Git refs as input.
+// v0.3.0 model-free functional lab: fixed full Plus commits, never a branch name or clean-head.
+export const v030Backends = Object.freeze({
+  v022: 'e417c971cffff76ce776121b6bb4977cb0375591',
+  integration: '7cfea443047494e2ab0e01fdce6f4de2e0fa2782',
+})
+
+export function requireV030Branch(branch) {
+  assert.equal(typeof branch, 'string', 'v030 branch must be a string')
+  assert.ok(branch === 'integration/v030-fast-control' || /^v030\/[a-z0-9][a-z0-9-]*$/.test(branch), 'branch is not a v030 review or integration branch')
+}
+
+export function v030EvidenceDir(main, mode, id) {
+  assert.ok(mode?.v030 === true, 'v030 evidence directory only for v030 modes')
+  assert.match(id, /^rc4-[0-9a-f]{8}-[0-9a-f]{4}$/, 'run id format')
+  const base = resolve(main, '.scratch/v0.3.0-fast-control/evidence/lab')
+  const dir = resolve(join(base, id))
+  assert.equal(resolve(dir, '..'), base)
+  return dir
+}
+
+export function checkV030GitFacts({ branch, revision, integrationHead, isAncestor, clean }) {
+  requireV030Branch(branch)
+  assert.match(revision, /^[0-9a-f]{40}$/, 'revision must be a full commit id')
+  assert.match(integrationHead, /^[0-9a-f]{40}$/, 'integration head must be a full commit id')
+  assert.equal(isAncestor, true, 'v030 integration branch must be an ancestor of HEAD')
+  assert.equal(clean, true, 'v030 run requires a clean worktree')
+}
+
+export function launchAllowed(mode, nativeFixtureExe, t1FixtureExe) {
+  return mode?.v030T1 ? [t1FixtureExe] : [nativeFixtureExe]
+}
+
+export function v030ExtraSources(mode) {
+  assert.equal(mode?.v030, true, 'v030ExtraSources only for v030 modes')
+  if (mode.labKind === 'form') return []
+  if (mode.labKind === 't1') return [
+    'bench/fast-control/interference/Fixture03.cs',
+    'bench/fast-control/interference/lab-unattended/t1-guard.mjs',
+    'bench/fast-control/interference/lab-unattended/t1-scene.mjs',
+  ]
+  throw new Error('unregistered v030 labKind')
+}
+
 export function scenario(feature) {
+  if (feature === 'v030-form-v022') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, labKind: 'form', backendRevision: v030Backends.v022 }
+  if (feature === 'v030-form-integration') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, labKind: 'form', backendRevision: v030Backends.integration }
+  if (feature === 'v030-t1-v022') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030T1: true, labKind: 't1', backendRevision: v030Backends.v022 }
   if (feature === 'builtin-native') return { partition: '02', keyboard: false, plus: false, backendRevision: null }
   if (feature === 'plus-keyboard') return { partition: '03', keyboard: true, plus: true, backendRevision: revisions.B }
   if (feature === 'plus-dpi') return { partition: '10', keyboard: false, plus: true, backendRevision: revisions.B }
