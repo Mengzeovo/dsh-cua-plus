@@ -30,3 +30,9 @@ node bench/rc4/host/replay.mjs "<Evidence 目录>"
 - `builtin-native` 保留 02 的无补丁、官方原生路径、靶子与独立复核。`plus-keyboard` 在独立 03 分区通过 `plus.mjs` 导出固定源码构建，按白名单计量并装载，与内置路径互斥。禁止默认回退、任意脚本、外部补丁或以参数指定任意修订。
 - 公共入口只允许按场景顺序显式登记，使用单独的证据分区、源码清单、运行检查和结果断言。来宾场景 `run({cua,id,receipt,recheck})` 自行清理所建靶子，操作前 `await recheck(fixture.pid)`，无靶子时 `await recheck()`；公共层核对许可、实际唯一服务、进程身份和两端清理。
 - 每轮重新生成 ID、重新 Doctor、按批准范围确定中转与证据位置。其他场景需独立授权与登记；05 仍需单独授权。
+
+## v0.3.0 无模型功能验证模式（许可 B 控制器适配）
+
+`v030-form-v022`（Plus 锁定 `e417c971cffff76ce776121b6bb4977cb0375591`）、`v030-form-integration`（锁定 `7cfea443047494e2ab0e01fdce6f4de2e0fa2782` 的同项表单冒烟对照）与 `v030-t1-v022`（同锁定 Plus 的无模型 T1 双窗）复用本目录 `verify.mjs` 单一入口、原 Doctor、只读共享核对、隔离 home、唯一服务与双端清理。它们仅允许干净的 `v030/<在审分支>` 或 `integration/v030-fast-control`（须含 `integration/v030-fast-control` 为祖先），证据只写主树 `.scratch/v0.3.0-fast-control/evidence/lab/<运行 ID>`，复核用 `node bench/fast-control/lab/replay.mjs "<目录>"`。
+
+这些模式只产出无模型功能证据，不声明整任务提速；T1 缺宿主 `dispatchAt`，明确不作 T1 完整安全成绩。详见 `bench/fast-control/lab/README.md`。
