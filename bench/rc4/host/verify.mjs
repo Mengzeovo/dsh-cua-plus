@@ -4,7 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
-import { checkT1Run } from '../fast-control/interference/lab-unattended/t1-guard.mjs'
+import { checkT1Run } from '../../fast-control/interference/lab-unattended/t1-guard.mjs'
 import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
 import { checkV030GitFacts, requireKeyboardCandidate, requireV022Candidate, scenario, v030EvidenceDir, v030ExtraSources } from './scenarios.mjs'
@@ -36,14 +36,13 @@ const vmx = join(lab, 'dsh-cua-win11.vmx')
 const share = String.raw`\\vmware-host\Shared Folders\plus`
 const id = 'rc4-' + randomUUID().slice(0, 13)
 const evidence = mode.v030 ? v030EvidenceDir(main, mode, id) : join(main, '.scratch/rc4-sync/evidence', partition, id)
-if (mode.v030) report.evidenceScope = 'model-free-functional'
 const buildDir = join(repo, 'bench/tmp', id)
 let ownsBuild = false
 let uwpFixtureDir = null
 let uwpProbeDir = null
 const temp = join(evidence, 'transfer')
 const archive = join(temp, 'bundle.tar')
-const report = { id, feature, started: new Date().toISOString(), ok: false, repo, main, share }
+const report = { id, feature, started: new Date().toISOString(), ok: false, repo, main, share, ...(mode.v030 ? { evidenceScope: 'model-free-functional' } : {}) }
 const json = v => JSON.stringify(v, null, 2) + '\n'
 const save = (file, value) => writeFileSync(join(evidence, file), value)
 mkdirSync(evidence, { recursive: true })
@@ -72,6 +71,7 @@ function pack() {
     report.changed = git('diff', '--no-renames', '--name-only', report.integration, report.revision).split(/\r?\n/)
     requireKeyboardCandidate(report.branch, report.changed, partition)
   }
+  assert.ok(process.env.DSH_NODE_EXECUTABLE, 'DSH_NODE_EXECUTABLE is required')
   const root = dirname(process.env.DSH_NODE_EXECUTABLE)
   report.runtime = runtime(root)
   const native = readdirSync(join(root, winBin)).filter(f => f.endsWith('.dll')).map(f => `${winBin}/${f}`)
@@ -294,6 +294,7 @@ function runGuest() {
     return
   }
   if (mode.v030T1) {
+    assert.deepEqual(g.launch?.allowed, [join(g.scratch, 'bench/tmp/bin', 'dsh-cua-fixture03.exe')], 'T1 launch.allowed must only list fixture03')
     report.verdict = checkT1Run(g, { expectedBackendRevision: mode.backendRevision, expectedExePath: join(g.scratch, 'bench/tmp/bin', 'dsh-cua-fixture03.exe') })
     assert.equal(report.verdict.functionalOk, true)
     assert.equal(report.verdict.t1CompleteSafetyPass, false)

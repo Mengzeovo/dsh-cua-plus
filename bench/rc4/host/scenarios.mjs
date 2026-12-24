@@ -33,6 +33,10 @@ export function checkV030GitFacts({ branch, revision, integrationHead, isAncesto
   assert.equal(clean, true, 'v030 run requires a clean worktree')
 }
 
+export function launchAllowed(mode, nativeFixtureExe, t1FixtureExe) {
+  return mode?.v030T1 ? [t1FixtureExe] : [nativeFixtureExe]
+}
+
 export function v030ExtraSources(mode) {
   assert.equal(mode?.v030, true, 'v030ExtraSources only for v030 modes')
   if (mode.labKind === 'form') return []

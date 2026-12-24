@@ -5,7 +5,7 @@ import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
 import { checkDesktop, checkDoctor, checkProvider, helper, version } from './guard.mjs'
 import { emit, run, runtime, sha } from './runtime.mjs'
-import { scenario } from './scenarios.mjs'
+import { launchAllowed, scenario } from './scenarios.mjs'
 
 const [id, digest] = process.argv.slice(2)
 const env = process.env
@@ -98,7 +98,8 @@ async function verify() {
   const { nativeFixtureExe } = await import('../../harness/native-fixture.mjs')
   assert.equal(dshHome, home)
   assert.equal(dshExe, join(root, 'DeepSeek Harness.exe'))
-  receipt.launch = { dshExe, dshCli, home, profile: 'cua-mcp', patch: env.DSH_CUA_PATCH ?? null, allowed: [nativeFixtureExe] }
+  const t1FixtureExe = join(root, 'bench/tmp/bin', 'dsh-cua-fixture03.exe')
+  receipt.launch = { dshExe, dshCli, home, profile: 'cua-mcp', patch: env.DSH_CUA_PATCH ?? null, allowed: launchAllowed(mode, nativeFixtureExe, t1FixtureExe) }
   receipt.session = session()
   receipt.desktop = await desktop()
   checkDoctor({ ...receipt, feature: 'doctor', ready: true })
@@ -123,7 +124,7 @@ async function verify() {
     assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
   }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
-  const scene = mode.v030T1 ? (await import('../fast-control/interference/lab-unattended/t1-scene.mjs')).runT1
+  const scene = mode.v030T1 ? (await import('../../fast-control/interference/lab-unattended/t1-scene.mjs')).runT1
     : uwp ? (await import('../uwp/adapter.mjs')).run
     : mode.mouse ? (await import('../mouse/scenario.mjs')).run
     : mode.recipient ? (await import('../keyboard/recipient.mjs')).runRecipient
@@ -163,7 +164,7 @@ async function verify() {
       if (mode.v030T1) {
         const expected = [...trackedFixtures].sort((x, y) => x.ProcessId - y.ProcessId)
         const actual = [...live.fixtures].sort((x, y) => x.ProcessId - y.ProcessId)
-        const exe = join(root, 'bench/tmp/bin/dsh-cua-fixture03.exe')
+        const exe = t1FixtureExe
         assert.ok(expected.every(f => f.ExecutablePath === exe && Number.isSafeInteger(f.ProcessId)))
         assert.deepEqual(actual, expected)
         if (pid != null) assert.ok(expected.some(f => f.ProcessId === pid), 'active fixture is not tracked')

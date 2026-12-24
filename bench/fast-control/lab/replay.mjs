@@ -94,6 +94,7 @@ export function checkV030EvidenceFiles({ dirName, report, doctor, rawGuest, imag
     extra = { scope: 'native-form-setValue-invoke-once', grants: g.grants.length }
   } else if (mode.labKind === 't1') {
     const t1Exe = win32.join(root, 'bench/tmp/bin', 'dsh-cua-fixture03.exe')
+    assert.deepEqual(g.launch.allowed, [t1Exe], 'T1 launch.allowed must only list fixture03 exe')
     const verdict = checkT1Run(g, { expectedBackendRevision: mode.backendRevision, expectedExePath: t1Exe })
     assert.deepEqual(report.verdict, verdict, 'host verdict differs from replayed T1 verdict')
     const t1Pair = [{ ProcessId: g.t1.windows.A.pid, ExecutablePath: t1Exe }, { ProcessId: g.t1.windows.B.pid, ExecutablePath: t1Exe }].sort((x, y) => x.ProcessId - y.ProcessId)
