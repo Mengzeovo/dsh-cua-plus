@@ -21,6 +21,11 @@ test('guard05: compile the pinned plugin and net48 helper together without start
   mkdirSync(dir)
   const { cwd, backendRevision } = exportPlusInputs(repo, dir, revision, head)
   assert.equal(backendRevision, revision)
+  for (const name of ['guard05-contract', 'guard05-vm']) {
+    const file = 'bench/fast-control/lab/' + name + '.mjs'
+    const source = base => readFileSync(join(base, file), 'utf8').replaceAll('\r\n', '\n')
+    assert.ok(source(cwd) === source(repo), 'pinned candidate disagrees with driver: ' + name)
+  }
   const main = dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir'))
   const esbuild = createRequire(import.meta.url).resolve('esbuild', { paths: [repo, main] })
   const entry = join(cwd, 'bench/fast-control/lab/build-guard05.mjs')
@@ -40,7 +45,7 @@ test('guard05: compile the pinned plugin and net48 helper together without start
   for (const op of ['armBatchGuard', 'getBatchGuardStatus', 'cancelBatchGuard', 'disarmBatchGuard'])
     assert.ok(protocol.includes(Buffer.from(op, 'utf16le')), 'missing candidate protocol admission: ' + op)
   const text = readFileSync(join(cwd, 'lib/windows.js'), 'utf8')
-  for (const token of [revision, 'cua-mcp/guard05', 'armBatchGuard', 'beforeCandidateWrite', 'DSH-CUA-WIN11']) assert.ok(text.includes(token), token)
+  for (const token of [revision, 'cua-mcp/guard05', 'armBatchGuard', 'beforeCandidateWrite', 'DSH-CUA-WIN11', 'A baseline mismatch', 'foregroundPid']) assert.ok(text.includes(token), token)
   assert.equal(existsSync(join(cwd, 'bench/rc4/host/guest.mjs')), false)
   assert.equal(existsSync(join(cwd, 'fast-control/guard/receipt-check.mjs')), false)
 })

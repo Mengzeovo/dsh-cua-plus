@@ -9,7 +9,7 @@ export const previousDispatch = '1aba533faebd3dddbfcf394755cdbef2881f0cc1'
 export const v030Backends = Object.freeze({
   v022: 'e417c971cffff76ce776121b6bb4977cb0375591',
   integration: '7cfea443047494e2ab0e01fdce6f4de2e0fa2782',
-  guard05: 'f17ebc3fb0cd3713e98395dfd77be8fc96e34316',
+  guard05: '44ae0f37272e8a7587dbdfec33dfa276b3945d38',
 })
 
 export function requireV030Branch(branch) {

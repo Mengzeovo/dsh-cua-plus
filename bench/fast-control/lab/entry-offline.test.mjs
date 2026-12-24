@@ -198,7 +198,7 @@ for (const [feature, expectedBackend, kind] of [
   ['v030-form-v022', 'e417c971cffff76ce776121b6bb4977cb0375591', 'form'],
   ['v030-form-integration', '7cfea443047494e2ab0e01fdce6f4de2e0fa2782', 'form'],
   ['v030-t1-v022', 'e417c971cffff76ce776121b6bb4977cb0375591', 't1'],
-  ['v030-guard05', 'f17ebc3fb0cd3713e98395dfd77be8fc96e34316', 'guard05'],
+  ['v030-guard05', '44ae0f37272e8a7587dbdfec33dfa276b3945d38', 'guard05'],
 ]) {
   test(`临时非 worktree 全编排零子进程走通：${feature}`, () => {
     const { sb, r, callsLog, sourcesJson } = runOrchestrator(feature)

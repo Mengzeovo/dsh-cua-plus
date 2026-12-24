@@ -1,4 +1,4 @@
-# v0.3.0 独占 Win11 无模型功能控制器适配（01/03 许可 B）
+# v0.3.0 独占 Win11 无模型功能控制器（01 / 03 / 05）
 
 本目录与 `bench/rc4/host`、`bench/fast-control/interference/lab-unattended` 仅提供**无模型（model-free）功能证据**的控制器适配与离线复核。它不启用 01 `lab-run`、不启用 03 `execute`，不调用任何主模型或轻量模型，不产生 `provenance: "measured"` 或 `real-run` 成绩，也不授权 C（真人干预）。
 
@@ -11,9 +11,19 @@
 | `v030-form-v022` | `e417c971cffff76ce776121b6bb4977cb0375591`（已发布 v0.2.2） | 原生表单 `setValue` 一次 + `invoke` 确认一次、独立窗体事件、前后树、窗口截图 |
 | `v030-form-integration` | `7cfea443047494e2ab0e01fdce6f4de2e0fa2782` | 同项原生表单功能冒烟对照（只作功能对照，不作速度对照） |
 | `v030-t1-v022` | `e417c971cffff76ce776121b6bb4977cb0375591` | 无真人 T1 双窗：A 只读观察不点击；B 两次 `setValue`/`invoke` 定点设值并各确认一次 |
+| `v030-guard05` | `44ae0f37272e8a7587dbdfec33dfa276b3945d38` | 仅隔离候选：先确认 A 持续在前台，再启动 B，只请求一次受保护的双步 `setValue`，不点击确认 |
 
 - 发起约束：必须在干净的 `integration/v030-fast-control` 或 `v030/<在审短名>` 分支检出内运行（`git status --porcelain` 为空），且 `refs/heads/integration/v030-fast-control` 为 `HEAD` 祖先；拒绝 `main`、detached HEAD、旧 `fix/v022-rc4-com` 分支名、标签和任意 ref。
 - 证据目录：只能写主树 `D:/0-CodeVault/dsh-cua-plus/.scratch/v0.3.0-fast-control/evidence/lab/<runId>/`（`<runId>` 为每次新生成的 `rc4-<hex>-<hex>`），不再写入 `.scratch/rc4-sync/evidence`。`transfer/` 临时中转目录在 `finally` 移除；`report.json`、`doctor.json`、`guest.json`、`build.log` 与 PNG 无论成功或失败均保留。
+
+## 05 的启动和停止条件
+
+仅在另获单轮无人试验许可后使用。先启动 A。`Shown` 只证明窗口已显示；`GotFocus` 只说明控件焦点，二者都不代表系统前台。首次显示后最多等 5 秒，不激活、不模拟输入、不重试。
+
+- 保留从首条事件开始的两侧原始记录。05 在每条事件记录前台句柄与进程号，显示和前台切换时尽量附进程短名作诊断；不读取外部窗标题、路径或内容。进程名不作为授权依据。
+- 如果最初是同一个已知非靶窗，只允许它自然转到 A。首次观测到 A 后失去前台即停，不得重置起点。A 必须在显示后至少有 3 个前台采样、跨度至少 400 毫秒，且有完整切换记录；采样中断达到 1.5 秒、归属未知或意外输入都拒绝。未建立基准时记录 `guard05.setup.status=not-ready`，不启动 B、不申请应用授权、不发批次。
+- 成功建立基准后才打开 B。B 的首条事件必须晚于稳定点；两端都以客户机 `GetTickCount64` 排序。选窗、观察、每次写前、最终核验与回放都从原始事件重算最早基准，对照请求中的 `firstSeq`、`stableSeq`、`tick`。不能跳过初始化异常或把旧回执补成通过。
+- `ready` 仅表示 A 的实验起点成立。采样不等同于连续监测，双步功能通过也不是用户接管保护验收。
 
 ## 运行链路与安全门禁（沿用既有公开验证器）
 
