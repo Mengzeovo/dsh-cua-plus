@@ -6,7 +6,7 @@ import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSy
 import { dirname, join, relative, resolve } from 'node:path'
 import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
-import { requireKeyboardCandidate, requireV022Candidate, scenario } from './scenarios.mjs'
+import { checkV030GitFacts, requireKeyboardCandidate, requireV022Candidate, scenario, v030EvidenceDir, v030ExtraSources } from './scenarios.mjs'
 
 assert.equal(process.platform, 'win32')
 const feature = process.argv[2]
@@ -34,7 +34,8 @@ const lab = 'E:/VMMachine/dsh-cua-win11'
 const vmx = join(lab, 'dsh-cua-win11.vmx')
 const share = String.raw`\\vmware-host\Shared Folders\plus`
 const id = 'rc4-' + randomUUID().slice(0, 13)
-const evidence = join(main, '.scratch/rc4-sync/evidence', partition, id)
+const evidence = mode.v030 ? v030EvidenceDir(main, mode, id) : join(main, '.scratch/rc4-sync/evidence', partition, id)
+if (mode.v030) report.evidenceScope = 'model-free-functional'
 const buildDir = join(repo, 'bench/tmp', id)
 let ownsBuild = false
 let uwpFixtureDir = null
@@ -51,7 +52,12 @@ console.log('Evidence:', evidence)
 function pack() {
   assert.equal(git('status', '--porcelain'), '', 'run from a clean worktree')
   report.revision = git('rev-parse', 'HEAD')
-  if (mode.v022) {
+  if (mode.v030) {
+    report.integration = git('rev-parse', 'refs/heads/integration/v030-fast-control')
+    git('merge-base', '--is-ancestor', report.integration, report.revision)
+    report.branch = git('branch', '--show-current')
+    checkV030GitFacts({ branch: report.branch, revision: report.revision, integrationHead: report.integration, isAncestor: true, clean: git('status', '--porcelain') === '' })
+  } else if (mode.v022) {
     report.integration = git('rev-parse', 'refs/heads/integration/rc4-sync')
     git('merge-base', '--is-ancestor', report.integration, report.revision)
     git('merge-base', '--is-ancestor', plus.backendRevision, report.integration)
@@ -104,6 +110,7 @@ function pack() {
   else if (mode.probe || mode.business) sources.push('bench/rc4/dispatch/scene.mjs')
   if (mode.mixed) sources.push('bench/rc4/mouse/mixed.mjs')
   if (plus) sources.push('bench/rc4/host/plus.mjs')
+  if (mode.v030) sources.push(...v030ExtraSources(mode))
   git('ls-files', '--error-unmatch', ...sources)
   for (const name of files) assert.ok(lstatSync(join(root, name)).isFile())
   for (const name of sources) assert.ok(lstatSync(join(repo, name)).isFile())
@@ -116,6 +123,7 @@ function pack() {
     ownsBuild = true
     report.build = plus.buildPlus({ repo, dir: buildDir, driverRevision: report.revision,
       probe, source: mode.backendRevision, log: join(evidence, 'build.log') })
+    if (mode.v030) assert.equal(report.build.backendRevision, mode.backendRevision, 'Plus backend must equal the locked revision')
     manifest.build = report.build
     extra.push(...plus.payload.map(n => 'plus/' + n))
   }
@@ -296,7 +304,7 @@ try {
   report.ok = true
 } catch (e) { report.error = e.stack.replace(/(Users[\\/]+)[^\\/]+/gi, '$1<REDACTED>') } finally {
   try {
-    assert.equal(temp, resolve(main, '.scratch/rc4-sync/evidence', partition, id, 'transfer'))
+    assert.equal(temp, join(evidence, 'transfer'))
     rmSync(temp, { recursive: true, maxRetries: 5 })
     if (ownsBuild) {
       assert.equal(buildDir, resolve(repo, 'bench/tmp', id))

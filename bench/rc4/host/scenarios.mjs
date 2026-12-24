@@ -25,6 +25,25 @@ export function v030EvidenceDir(main, mode, id) {
   return dir
 }
 
+export function checkV030GitFacts({ branch, revision, integrationHead, isAncestor, clean }) {
+  requireV030Branch(branch)
+  assert.match(revision, /^[0-9a-f]{40}$/, 'revision must be a full commit id')
+  assert.match(integrationHead, /^[0-9a-f]{40}$/, 'integration head must be a full commit id')
+  assert.equal(isAncestor, true, 'v030 integration branch must be an ancestor of HEAD')
+  assert.equal(clean, true, 'v030 run requires a clean worktree')
+}
+
+export function v030ExtraSources(mode) {
+  assert.equal(mode?.v030, true, 'v030ExtraSources only for v030 modes')
+  if (mode.labKind === 'form') return []
+  if (mode.labKind === 't1') return [
+    'bench/fast-control/interference/Fixture03.cs',
+    'bench/fast-control/interference/lab-unattended/t1-guard.mjs',
+    'bench/fast-control/interference/lab-unattended/t1-scene.mjs',
+  ]
+  throw new Error('unregistered v030 labKind')
+}
+
 export function scenario(feature) {
   if (feature === 'v030-form-v022') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, labKind: 'form', backendRevision: v030Backends.v022 }
   if (feature === 'v030-form-integration') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, labKind: 'form', backendRevision: v030Backends.integration }
