@@ -257,6 +257,11 @@ try {
     check(r.ok, 'INDEPENDENT_RECEIPTS_CHECK_FAILED', r.failures)
     return r.metrics
   }
+  const checkWritePath = (report, expected) => {
+    const stages = report.nativeGuardEvents.filter(e => ['request-bound', 'write-check', 'self-dispatch', 'stop'].includes(e.kind))
+    check(stages.map(e => e.kind).join(',') === expected && stages.every((e, i) => e.windowId === '202' &&
+      Number.isFinite(e.atMs) && (!i || e.seq > stages[i - 1].seq)), 'GUARDED_WRITE_STAGES_MISMATCH', stages)
+  }
 
   await runScenario('S0-default-off', '默认关闭：生产 Config 无 fastGuardEnabled、无 cuaFastGuard 服务、显式 disabled 零副作用拒绝', async () => {
     const cfgDefault = plusBundle.Config({})
@@ -280,6 +285,7 @@ try {
     check(report.guardDisarmed === true && s.guardHasActiveLeases === false && report.nativeGuardEvents.length >= 2, 'NORMAL_GUARD_NOT_DISARMED')
     check(s.treeReads.length === 4 && report.treeReads.length === 3, 'NORMAL_REDUNDANT_TREE_READS', { native: s.treeReads.length, batch: report.treeReads.length })
     const m = receiptsOk(report, s)
+    checkWritePath(report, 'request-bound,write-check,self-dispatch,request-bound,write-check,self-dispatch')
     const selfEvents = (report.nativeGuardEvents || []).filter(e => e.kind === 'self-dispatch')
     check(selfEvents.length === 2, 'NATIVE_SELF_DISPATCH_NOT_RECORDED', (report.nativeGuardEvents || []).map(e => e.kind))
     return { outcome: report.outcome, businessDispatchedCount: report.businessDispatchedCount, metrics: m, nativeEventKinds: (report.nativeGuardEvents || []).map(e => e.kind) }
@@ -291,6 +297,7 @@ try {
     const s = await snap()
     check(report.stopReason === 'user-takeover' && report.outcome === 'yielded', 'S2_NOT_TAKEOVER', { outcome: report.outcome, stop: report.stopReason, cat: report.stopCategory })
     check(s.businessArrivals.length === 1 && s.deliveries.length === 1, 'S2_STEP2_REACHED_NATIVE_OR_DELIVERED', { arrivals: s.businessArrivals, deliveries: s.deliveries.length })
+    checkWritePath(report, 'request-bound,write-check,self-dispatch,stop')
     const m = receiptsOk(report, s, { expectTakeover: true })
     return { outcome: report.outcome, stopReason: report.stopReason, stopCategory: report.stopCategory, actorKind: report.actorKind, businessArrivals: s.businessArrivals.length, metrics: m }
   })
@@ -310,6 +317,7 @@ try {
     check(vetoAfterTouch.length >= 1 && Number(vetoAfterTouch[0].atMs) >= touchAt, 'S3_NATIVE_VETO_NOT_AFTER_TOUCH', { vetoes: s.vetoes, touchAt })
     check(report.stopReason === 'user-takeover' && report.outcome === 'yielded' && report.actorKind === 'external-input', 'S3_WRONG_STOP_OR_ACTOR', { stop: report.stopReason, cat: report.stopCategory, actor: report.actorKind })
     check(a2.dispatched === false && s.deliveries.filter(d => !d.isPeer).length === 1, 'S3_STEP2_SIDE_EFFECT_HAPPENED', { d2: a2.dispatched, deliveries: s.deliveries.length })
+    checkWritePath(report, 'request-bound,write-check,self-dispatch,request-bound,stop')
     const m = receiptsOk(report, s, { expectTakeover: true })
     return { clockDomain: s.clock.domain, arrivalDispatchAt2: dispatchAt2, touchEventAt: touchAt, nativeVetoAt: Number(vetoAfterTouch[0].atMs), orderingProven: dispatchAt2 < touchAt && Number(vetoAfterTouch[0].atMs) >= touchAt, stopReason: report.stopReason, actorKind: report.actorKind, metrics: m }
   })

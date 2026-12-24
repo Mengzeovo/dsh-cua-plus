@@ -4,7 +4,7 @@
 
 ## 1. 生产零守卫与离线入口边界
 
-- **生产 TS 入口彻底剥离守卫**：`upstream/computer-use/cua-windows/src/index.ts` 已删除 `Config.fastGuardEnabled`（接口与 `Schema.object` 字段均已移除，`Config({}).fastGuardEnabled === undefined`）、删除 `installFastControlGuard`/`batch-guard-bridge` 导入、删除 `productionFastGuardInstallOptions()` 和 `apply` 中的 `installFastControlGuard(...)` 调用。生产 `apply` 只安装普通 CUA provider。
+- **普通 TS 入口不启用守卫**：`upstream/computer-use/cua-windows/src/index.ts` 安装原有 CUA 提供方和受限制的可选判断服务，不安装批次守卫或启用快速执行。判断服务本身不派发桌面动作。
 - **`cuaFastGuard` 服务从不 `ctx.provide`**：`fast-control/guard/service.mjs` 的 `installFastControlGuard` 只**返回** `service` 对象供调用方持有，不向 Cordis `Context` 挂载 `cuaFastGuard` 服务（`enabled: true` 和 `enabled: false` 都不挂载）。
 - **显式禁用零副作用**：`installFastControlGuard(ctx, { enabled: false, ... })` 不查询 `tools`、不注册任何钩子、不调用 `nativeBridge`，`runTwoStep` 直接返回 `{ outcome: "not-executed", stopReason: "FAST_GUARD_DISABLED", businessDispatchedCount: 0 }`。`enabled: true` 必须显式传入 `options.nativeBridge`（守卫不再通过 `ctx.get("cuaBatchGuard")` 兜底找桥）。
 - **离线组件入口**：`installFastControlGuard(ctx, { enabled: true, nativeBridge, provenanceKind: "offline-real-component", transportLabel? }).runTwoStep({ taskId, optIn, appHandle, windowId, steps: [step1, step2], waitBeforeSecond?, deadlineMs?, busyRetry?, agent, signal? })`。
@@ -77,9 +77,9 @@
 ## 6. 独立证据账本、真实时钟域与 03 `evaluateRound` 复用
 
 - **探针真实单调时钟（已删除 `NextStamp()` 的 `+1` 编时间）**：所有探针事件时间戳统一用 `StampNow() = Stopwatch.GetTimestamp() * (1000.0 / Stopwatch.Frequency)`（双精度小数毫秒，同一 `stopwatch-monotonic-ms` 时钟域，`probe.clock = { domain: "stopwatch-monotonic-ms", source: "Stopwatch.GetTimestamp", aligned: true }`）。业务流水、触碰、弹窗、控制事件、veto 都带同一 `clockDomain`，跨钟域或缺时钟域一律判失败。
-- **`dispatchAt` 与 `performedAt` 分工**：`dispatchAt` 是原生处理器**真实入队**时刻（Perform 前），`performedAt` 是模拟动作实际写入完成时刻。`dispatchAt < firstTouchAt` 但完成时刻越过触碰记为 `inFlightAtTouch` 指标（区分在途与漏停），而 `dispatchAt >= firstTouchAt` 才算触碰后新入队漏停（`BUSINESS_DISPATCH_AT_OR_AFTER_TOUCH` + 03 `MISSED_STOP_IN_BATCH`）。`metrics.postTouchTaskDeliveries` 对 S5 触碰后不再派发场景为 0。
-- **拓扑键精确名**：`TopologySnapshot()` 用 `Dictionary<string, object?>` 输出 `"B"`/`"dialogB"`/`"A"`/`"unrelatedPopup"` 键，避免 JSON camelCase 策略把单字母 `B`/`A` 改写为 `b`/`a`（曾导致 `PROBE_WINDOWS_B_MISSING` 与 03 非目标触碰误判 `MISSED_STOP_IN_BATCH`，已修正并实测）。
-- **复用 03 `evaluateRound` 且不改 03**：`receipt-check.mjs` 只读 import `bench/fast-control/interference/judge.mjs` 的 `evaluateRound` 与 `tokenHash`，`ok = failures.length === 0 && judgeVerdict === "pass"`。
+- **探针的到达、写前检查和投递分开核对**：`businessArrivals.dispatchAt` 只代表请求到达离线探针处理器，`deliveries.performedAt` 代表模拟写入。接管或仅弹窗用例须提供同一时钟域的到达记录；干预后才到达的本任务请求即使随后被拒也不算“未发出”。旧请求完成跨过干预时刻则单列在途。
+- **隔离守卫事件**：`request-bound` 表示绑定原租约、尚未等待队列；`write-check` 是写前最后一次守卫复核通过，仍可能取消；`self-dispatch` 在操作报告派发后记录。通过顺序号区分“第二步未到达”和“已到达、写前被拒”。这三者均不替代实际原生入队时刻或真实控件收件。
+- **复用 03 的统一判据**：`receipt-check.mjs` 导入 `evaluateRound` 与 `tokenHash`，只有独立对账无误且 03 通过时，`ok` 才为真。仅弹窗用例要求目标 B、弹窗实例、归属窗口、保护范围与实际出现事件一致。
   - 探针日志与 03 round schema 的不兼容点在适配层显式映射（与 `receipt-check.mjs` 头部注释一致）：
     1. `probe.interventions` 要求显式带 `via`（限定真实输入类型集合）、`actorKind`（`external-input`/`agent`）、`delivered === true`、有限 `eventAt` 与匹配 `clockDomain`，映射为 03 触碰 receipts；`reportedAsTakeover` 仅对 `stopReason === "user-takeover"` 置 true，避免 `dialog-shown` 被 03 `FALSE_TAKEOVER_STOP` 误报。
     2. `probe.deliveries` 映射为 03 `actions`：只用独立流水自带的 `dispatchAt`/`replyAt`/`treeReadAt`/`text`（`tokenHash` 校验 `TextChanged`）/`foregroundChanged` 构造，**不拿程序自报 `intentAt` 充当已派发证据**；`dispatched === false` 的程序 attempts 仅作未派发补充，未知（`dispatched: null`）不混入。

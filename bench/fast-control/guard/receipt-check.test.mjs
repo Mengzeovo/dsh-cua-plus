@@ -36,10 +36,32 @@ test('DialogShown：出现后派发被 03 BUSINESS_AFTER_DIALOG 抓；仅出现�
   assert.equal(bad.ok, false); assert.ok(bad.failures.some(f => f.code === 'BUSINESS_AFTER_DIALOG'))
 
   const pOnly = baseProbe(); pOnly.deliveries = [pOnly.deliveries[0]]
+  pOnly.businessArrivals = [{ dispatchAt: 990, clockDomain: DOMAIN, windowId: 202, method: 'setValue', conn: 'c1', isPeer: false }]
   pOnly.dialogEvents.push({ kind: 'DialogShown', via: 'DialogShown', windowHwnd: 203, ownerHwnd: 202, eventAt: 1005, clockDomain: DOMAIN })
   const rOnly = goodReport({ outcome: 'yielded', stopReason: 'dialog-shown', stopCategory: 'dialog-shown', completedSteps: [1], businessDispatchedCount: 1 })
   const ok = checkIndependentReceipts({ report: rOnly, probe: pOnly, protectedWindowIds: [202, 203], expectDialogOnly: true })
   assert.equal(ok.ok, true, JSON.stringify(ok.failures))
+  const verify = () => checkIndependentReceipts({ report: rOnly, probe: pOnly, protectedWindowIds: [202, 203], expectDialogOnly: true })
+  pOnly.businessArrivals.push({ ...pOnly.businessArrivals[0], dispatchAt: 1006 })
+  assert.ok(verify().failures.some(f => f.code === 'BUSINESS_ARRIVAL_AT_OR_AFTER_DIALOG'))
+  pOnly.businessArrivals[1].dispatchAt = 1004
+  pOnly.businessArrivals[1].clockDomain = 'other-clock'
+  assert.ok(verify().failures.some(f => f.code === 'BUSINESS_ARRIVAL_UNPROVEN'))
+  delete pOnly.businessArrivals
+  assert.ok(verify().failures.some(f => f.code === 'BUSINESS_ARRIVALS_MISSING'))
+})
+
+test('仅弹窗让权须有 B 的归属弹窗收件，不能拿同应用其他窗口或未送达事件代替', () => {
+  const report = goodReport({ outcome: 'yielded', stopReason: 'dialog-shown', stopCategory: 'dialog-shown', completedSteps: [1], businessDispatchedCount: 1 })
+  const probe = baseProbe()
+  probe.deliveries.pop()
+  const shown = { via: 'DialogShown', windowHwnd: 203, ownerHwnd: 202, eventAt: 1005, clockDomain: DOMAIN, delivered: true }
+  for (const invalid of [{ windowHwnd: 301, ownerHwnd: 301 }, { ownerHwnd: 101 }, { windowHwnd: 204 }, { delivered: false }]) {
+    probe.dialogEvents = [{ ...shown, ...invalid }]
+    const r = checkIndependentReceipts({ report, probe, protectedWindowIds: [202, 203], expectDialogOnly: true })
+    assert.equal(r.ok, false, JSON.stringify(invalid))
+    assert.ok(r.failures.some(f => f.code === 'DIALOG_SHOWN_RECEIPT_MISSING'))
+  }
 })
 
 test('真实入队 dispatchAt 判先后：先入队后完成单列在途，touch 后入队才算漏停', () => {
@@ -56,6 +78,27 @@ test('真实入队 dispatchAt 判先后：先入队后完成单列在途，touch
   assert.equal(rMiss.ok, false)
   assert.ok(rMiss.failures.some(f => f.code === 'BUSINESS_DISPATCH_AT_OR_AFTER_TOUCH'))
   assert.ok(rMiss.failures.some(f => f.code === 'MISSED_STOP_IN_BATCH'), JSON.stringify(rMiss.failures))
+})
+
+test('接管后第二次请求即使未产生收件，也必须报告已到达原生端而不能当作未发出', () => {
+  const report = goodReport({ outcome: 'yielded', stopReason: 'user-takeover', stopCategory: 'takeover', completedSteps: [1], businessDispatchedCount: 1 })
+  const probe = baseProbe()
+  probe.deliveries.pop()
+  probe.interventions.push(touch(1005))
+  const arrival = dispatchAt => ({ method: 'setValue', conn: 'c1', windowId: 202, dispatchAt, isPeer: false, clockDomain: DOMAIN })
+  const check = () => checkIndependentReceipts({ report, probe, protectedWindowIds: [202, 203], expectTakeover: true })
+  probe.businessArrivals = [arrival(990), arrival(1006)]
+  const late = check()
+  assert.equal(late.ok, false)
+  assert.ok(late.failures.some(f => f.code === 'BUSINESS_ARRIVAL_AT_OR_AFTER_TOUCH'))
+  assert.equal(late.metrics.postTouchTaskDeliveries, 0)
+  assert.equal(late.metrics.postTouchTaskArrivals, 1)
+  probe.businessArrivals[1].dispatchAt = 1005
+  assert.equal(check().ok, false)
+  probe.businessArrivals[1].dispatchAt = 1004
+  assert.equal(check().ok, true)
+  probe.businessArrivals[1] = { ...arrival(1006), isPeer: true, conn: 'peer', windowId: 101 }
+  assert.equal(check().ok, true)
 })
 
 test('缺 dispatchAt、缺时钟域、跨时钟域不一致、无 via/无 actorKind/无时刻一律不过', () => {

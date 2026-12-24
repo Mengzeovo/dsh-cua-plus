@@ -333,7 +333,12 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             {
                 var exact = candidates.FirstOrDefault(l => !l.Stopped && InScope(l, tw))
                     ?? candidates.FirstOrDefault(l => InScope(l, tw));
-                if (exact is not null) return exact.GuardId;
+                if (exact is not null)
+                {
+                    // Binding precedes the queue wait. It is not evidence of a write.
+                    Add(exact, hooks.NowMs(), "request-bound", tw.ToString(CultureInfo.InvariantCulture), "before-queue", "task-self");
+                    return exact.GuardId;
+                }
             }
             return candidates[0].GuardId;
         }
@@ -394,6 +399,8 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             var lease = RequireLease(connection, window, guardId, now);
             if (lease.InFlightCount == 0 || lease.AppHandle != appHandle)
                 throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: guard-binding-mismatch");
+            // Cancellation or the UIA call itself can still fail after this check.
+            Add(lease, now, "write-check", window.ToString(CultureInfo.InvariantCulture), "before-setValue", "task-self");
         }
     }
 

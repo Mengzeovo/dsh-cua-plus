@@ -459,7 +459,8 @@ internal static class BatchGuardWireProbe
                     dispatchAt = StampNow();
                     treeReadAt = conn.LastTreeReadAt;
                     if (win == WindowB) myBIndex = ++touchCallCounterOnB;
-                    businessArrivals.Add(new { atMs = dispatchAt, dispatchAt, windowId = (long)win, method, conn = connKey, bSequenceOnThisConn = myBIndex });
+                    businessArrivals.Add(new { atMs = dispatchAt, dispatchAt, windowId = (long)win, method, conn = connKey,
+                        bSequenceOnThisConn = myBIndex, clockDomain = ClockDomain, isPeer = !IsGuardedClientLocked(conn) });
                 }
                 var capturedGuardId = guards.CaptureRequestGuard(conn.ConnectionGuid, win);
                 if (Volatile.Read(ref lockState) != 0) { Fail("SESSION_LOCKED", "SESSION_LOCKED: desktop locked or unknown"); return; }
@@ -509,6 +510,9 @@ internal static class BatchGuardWireProbe
                     bool fgChanged, isPeer;
                     lock (world)
                     {
+                        // Exercise the same last check as the isolated UIA callback, not just Perform admission.
+                        if (capturedGuardId is not null)
+                            guards.CheckDispatch(conn.ConnectionGuid, reqHandle!, win, capturedGuardId);
                         var performedAt = StampNow();
                         var fgBefore = fgRoot;
                         if (method == "setValue" && elementId is not null && valueText is not null) nodeVals[win][elementId] = valueText;

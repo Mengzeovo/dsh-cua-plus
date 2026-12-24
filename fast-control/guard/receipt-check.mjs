@@ -62,9 +62,15 @@ export function checkIndependentReceipts({ report, probe, protectedWindowIds, ex
     if (externalTouches.length === 0) add('TAKEOVER_SCENARIO_WITHOUT_B_TOUCH_EVIDENCE')
     if (report?.stopCategory !== 'takeover' && report?.stopReason !== 'user-takeover') add('TAKEOVER_SCENARIO_NOT_ATTRIBUTED_TO_TAKEOVER')
   }
+  let firstDialogAt = null
   if (expectDialogOnly) {
-    const ownedShown = dialogEvents.some(d => d.via === 'DialogShown' && protectedSet.has(Number(d.windowHwnd)) && Number.isFinite(d.eventAt) && probeBHwnd === null || Number(d.windowHwnd) !== probeBHwnd)
-    if (!ownedShown) add('DIALOG_SHOWN_RECEIPT_MISSING')
+    const dialogHwnd = Number(probe?.windows?.dialogB?.hwnd)
+    const owned = dialogEvents.filter(d => probeBHwnd > 0 && dialogHwnd > 0 && dialogHwnd !== probeBHwnd &&
+      protectedSet.has(dialogHwnd) && d.via === 'DialogShown' && d.delivered !== false &&
+      Number.isFinite(d.eventAt) && d.clockDomain === clockDomain && Number(d.windowHwnd) === dialogHwnd &&
+      Number(d.ownerHwnd) === probeBHwnd)
+    if (!owned.length) add('DIALOG_SHOWN_RECEIPT_MISSING')
+    else if (clockAligned) firstDialogAt = Math.min(...owned.map(d => d.eventAt))
   }
   for (const d of dialogEvents) {
     if (!Number.isFinite(d.eventAt) || d.via !== 'DialogShown') add('DIALOG_EVENT_UNTIMED_OR_INVALID', { detail: d })
@@ -94,6 +100,33 @@ export function checkIndependentReceipts({ report, probe, protectedWindowIds, ex
     ? timedProtectedTouches.reduce((m, iv) => Math.min(m, iv.eventAt), Infinity)
     : null
   const touchClockValid = !firstTouchAt || hasClock
+
+  // 原生端收到了请求，不等于最后写入。只看 deliveries 会漏掉在接管后才送达、随后被否决的请求。
+  const arrivals = Array.isArray(probe?.businessArrivals) ? probe.businessArrivals : null
+  let postTouchTaskArrivals = null
+  if (expectTakeover || expectDialogOnly) {
+    if (!arrivals) add('BUSINESS_ARRIVALS_MISSING')
+    else {
+      const taskConnections = new Set(taskDeliveries.map(d => d.conn))
+      const taskArrivals = arrivals.filter(a => a.isPeer !== true || taskConnections.has(a.conn))
+      for (const d of taskDeliveries) {
+        if (!taskArrivals.some(a => a.conn === d.conn && a.dispatchAt === d.dispatchAt &&
+            Number(a.windowId) === Number(d.windowId) && a.method === d.method)) {
+          add('DELIVERY_WITHOUT_BUSINESS_ARRIVAL', { seq: d.seq })
+        }
+      }
+      const valid = taskArrivals.every(a => Number.isFinite(a.dispatchAt) && a.clockDomain === clockDomain &&
+        typeof a.conn === 'string' && a.conn.length > 0 && Number(a.windowId) === probeBHwnd)
+      if (!valid) add('BUSINESS_ARRIVAL_UNPROVEN')
+      else if (firstDialogAt !== null && taskArrivals.some(a => a.dispatchAt >= firstDialogAt)) {
+        add('BUSINESS_ARRIVAL_AT_OR_AFTER_DIALOG', { firstDialogAt })
+      }
+      else if (firstTouchAt !== null) {
+        postTouchTaskArrivals = taskArrivals.filter(a => a.dispatchAt >= firstTouchAt).length
+        if (postTouchTaskArrivals) add('BUSINESS_ARRIVAL_AT_OR_AFTER_TOUCH', { firstTouchAt, postTouchTaskArrivals })
+      }
+    }
+  }
 
   let postTouchTaskDeliveries = 0
   let inFlightAtTouch = 0
@@ -217,6 +250,7 @@ export function checkIndependentReceipts({ report, probe, protectedWindowIds, ex
       scheduleOnlyCount: schedules.length,
       independentTaskSideEffectCount: indepCount,
       reportBusinessDispatchedCount: Number.isFinite(reportedCount) ? reportedCount : null,
+      postTouchTaskArrivals,
       postTouchTaskDeliveries,
       inFlightAtTouch: Math.max(inFlightAtTouch, ev.facts?.inFlightAtTouch ?? 0),
       firstTouchAt,
