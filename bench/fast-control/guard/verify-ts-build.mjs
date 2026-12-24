@@ -5,6 +5,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
+import { exportPlusInputs } from '../../rc4/host/plus.mjs'
 
 const worktree = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..', '..', '..')
 const gitCommon = execFileSync('git', ['rev-parse', '--path-format=absolute', '--git-common-dir'], { cwd: worktree, encoding: 'utf8', windowsHide: true }).trim()
@@ -23,6 +24,15 @@ const findForbidden = text => FORBIDDEN_PROD_TOKENS.filter(tok => text.includes(
 
 const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't05-ts-build-'))
 try {
+  // A successful in-place bundle does not prove that the sealed VM inputs are complete.
+  const revision = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8', windowsHide: true }).trim()
+  const { cwd } = exportPlusInputs(worktree, dir, 'clean-head', revision)
+  const archived = await esbuild.build({
+    entryPoints: [path.join(cwd, 'upstream/computer-use/cua-windows/src/index.ts')],
+    write: false, bundle: true, platform: 'node', format: 'esm', target: 'node22',
+    external: ['@deepseek-ai/*', 'zod'], logLevel: 'silent',
+  })
+  if (findForbidden(archived.outputFiles[0].text).length) throw new Error('隔离归档泄露守卫入口')
   const outfile = path.join(dir, 'windows.js')
   const res = await esbuild.build({
     entryPoints: [path.join(worktree, 'upstream/computer-use/cua-windows/src/index.ts')],

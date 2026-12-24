@@ -1,6 +1,8 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
+import os from 'node:os'
+import { exportPlusInputs } from '../../rc4/host/plus.mjs'
 import path from 'node:path'
 import { execFileSync, spawnSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
@@ -67,17 +69,35 @@ test('原生生产硬关闭：csproj 与构建脚本不定义 CUA_BATCH_GUARD_HA
   assert.equal(noHarness.includes('SyncGuardInputSink'), false, '非 harness 编译路径不得引用守卫汇')
 })
 
-test('原生生产二进制：离线构建 CuaWindows.csproj 后产物不含守卫端点/类型元数据字符串且检测器自证有效', { timeout: 120_000 }, () => {
+function buildNative(root, ...extra) {
   const localRoot = path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'dotnet')
   const dotnetRoot = process.env.DOTNET_ROOT || localRoot
   const localDotnet = path.join(dotnetRoot, 'dotnet.exe')
   const dotnet = fs.existsSync(localDotnet) ? localDotnet : 'dotnet'
-  const csproj = path.join(worktree, nativeRel, 'entry/CuaWindows.csproj')
+  const csproj = path.join(root, nativeRel, 'entry/CuaWindows.csproj')
   const b = spawnSync(dotnet, [
     'build', csproj, '--source', 'C:\\offline-nonexistent-feed', '--ignore-failed-sources',
-    '-p:NuGetAudit=false', '-p:EnableWindowsTargeting=true', '--nologo', '-v:q',
-  ], { cwd: worktree, encoding: 'utf8', timeout: 90_000, windowsHide: true, env: { ...process.env, DOTNET_ROOT: dotnetRoot, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' } })
-  assert.equal(b.status, 0, '生产 CuaWindows.csproj 离线构建失败:\n' + (b.stdout || '') + '\n' + (b.stderr || ''))
+    '-p:NuGetAudit=false', '-p:EnableWindowsTargeting=true', '--nologo', '-v:q', ...extra,
+  ], { cwd: root, encoding: 'utf8', timeout: 90_000, windowsHide: true, env: { ...process.env, DOTNET_ROOT: dotnetRoot, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' } })
+  assert.equal(b.status, 0, 'CuaWindows.csproj 离线构建失败:\n' + (b.stdout || '') + '\n' + (b.stderr || ''))
+}
+
+// Compile the Windows dispatch path, not just the portable probe. Never launch it here.
+test('隔离归档实际构建 net48 守卫助手，包含窗口授权与写前检查', { timeout: 120_000 }, t => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 't05-win-'))
+  t.after(() => fs.rmSync(dir, { recursive: true, force: true }))
+  const head = execFileSync('git', ['rev-parse', 'HEAD'], { cwd: worktree, encoding: 'utf8', windowsHide: true }).trim()
+  const { cwd } = exportPlusInputs(worktree, dir, 'clean-head', head)
+  const output = path.join(dir, 'guarded')
+  buildNative(cwd, '-c', 'Release', '-o', output, '-p:DefineConstants=CUA_BATCH_GUARD_HARNESS', '-p:RestoreLockedMode=true')
+  const exe = fs.readFileSync(path.join(output, 'dsh-cua-windows.exe'))
+  for (const token of ['armBatchGuard', 'getBatchGuardStatus', 'cancelBatchGuard', 'disarmBatchGuard', 'CaptureRequestGuard', 'CheckDispatch']) {
+    assert.ok(containsToken(exe, token), '真实助手缺少守卫入口: ' + token)
+  }
+})
+
+test('原生生产二进制：离线构建 CuaWindows.csproj 后产物不含守卫端点/类型元数据字符串且检测器自证有效', { timeout: 120_000 }, () => {
+  buildNative(worktree)
 
   const binRoot = path.join(worktree, nativeRel, '.build/CuaWindows/bin')
   const artifacts = []

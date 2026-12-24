@@ -91,15 +91,25 @@ export function measurePlus(root, driverRevision, inputs, source = revisions.B) 
   return { backendRevision, driverRevision, inputs, files, exe: files[plusExe], js: files['lib/windows.js'], patch: files[plusPatch] }
 }
 
-export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B, probe }) {
-  const backendRevision = buildRevision(source, driverRevision)
+// Export the accepted Git revision, never dependencies or loose files from the checkout.
+export function exportPlusInputs(repo, dir, source, driverRevision) {
   assert.equal(run('git', ['rev-parse', 'HEAD'], { cwd: repo }), driverRevision)
-  assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }), '', 'unclean driver checkout')
+  const backendRevision = buildRevision(source, driverRevision)
   const tar = join(dir, 'inputs.tar')
   const cwd = join(dir, 'plus')
   mkdirSync(cwd)
-  run('git', ['archive', '--format=tar', '--output=' + tar, backendRevision, '--', ...sources], { cwd: repo })
-  run('tar.exe', ['-xf', tar, '-C', cwd])
+  // Frozen backends predate the optional task model import. Preserve their original inputs.
+  const inputs = source === 'clean-head'
+    ? [...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs']
+    : sources
+  run('git', ['archive', '--format=tar', '--output=' + tar, backendRevision, '--', ...inputs], { cwd: repo })
+  run(process.platform === 'win32' ? 'tar.exe' : 'tar', ['-xf', tar, '-C', cwd])
+  return { cwd, backendRevision }
+}
+
+export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B, probe }) {
+  assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }), '', 'unclean driver checkout')
+  const { cwd, backendRevision } = exportPlusInputs(repo, dir, source, driverRevision)
   const names = readdirSync(cwd, { recursive: true }).filter(n => !lstatSync(join(cwd, n)).isDirectory())
     .map(name => name.replaceAll('\\', '/')).sort()
   const inputs = fingerprints(cwd, names)
