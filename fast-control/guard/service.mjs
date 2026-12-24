@@ -99,6 +99,8 @@ export function installFastControlGuard(ctx, options = {}) {
   }
 
   const active = new Map()
+  // The launching host fixes this once, never from task data. No retry on another registry.
+  const programTool = options.dedicatedCua === true ? 'cua_run_code' : 'run_code'
   const tools = typeof ctx.get === 'function' ? ctx.get('tools') : ctx.tools
   if (!tools || typeof tools.execute !== 'function') throw new Error('离线 installFastControlGuard 需要宿主 tools 服务')
   const inFlightDrainMs = Number.isInteger(options.inFlightDrainMs) && options.inFlightDrainMs >= 0 ? Math.min(5000, options.inFlightDrainMs) : 1000
@@ -299,7 +301,7 @@ export function installFastControlGuard(ctx, options = {}) {
       preBatch = await tools.execute({
         calls: [{
           id: 'guard05-pre-' + randomUUID(),
-          name: 'run_code',
+          name: programTool,
           arguments: JSON.stringify({ code: buildPreflightProgram({ appHandle: spec.appHandle, windowId: spec.windowId }), description: '核对快速任务目标窗口授权与当前观察' }),
         }],
         agent,
@@ -352,7 +354,7 @@ export function installFastControlGuard(ctx, options = {}) {
       batch = await tools.execute({
         calls: [{
           id: outerCallId,
-          name: 'run_code',
+          name: programTool,
           arguments: JSON.stringify({ code: buildTwoStepProgram(spec), description: '受保护批内最短两步路径' }),
         }],
         agent,

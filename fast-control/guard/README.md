@@ -8,7 +8,8 @@
 - **`cuaFastGuard` 服务从不 `ctx.provide`**：`fast-control/guard/service.mjs` 的 `installFastControlGuard` 只**返回** `service` 对象供调用方持有，不向 Cordis `Context` 挂载 `cuaFastGuard` 服务（`enabled: true` 和 `enabled: false` 都不挂载）。
 - **显式禁用零副作用**：`installFastControlGuard(ctx, { enabled: false, ... })` 不查询 `tools`、不注册任何钩子、不调用 `nativeBridge`，`runTwoStep` 直接返回 `{ outcome: "not-executed", stopReason: "FAST_GUARD_DISABLED", businessDispatchedCount: 0 }`。`enabled: true` 必须显式传入 `options.nativeBridge`（守卫不再通过 `ctx.get("cuaBatchGuard")` 兜底找桥）。
 - **离线组件入口**：`installFastControlGuard(ctx, { enabled: true, nativeBridge, provenanceKind: "offline-real-component", transportLabel? }).runTwoStep({ taskId, optIn, appHandle, windowId, steps: [step1, step2], waitBeforeSecond?, deadlineMs?, busyRetry?, agent, signal? })`。
-  - 以原 Agent（校验 `agent.ctx` 与 `ctx.agents.list()` 身份）调用宿主 `tools.execute` 执行外层 `run_code`；程序内串行调用公开 `tools.cua` 子调用，走完整宿主 `access.run`/`inputGap`/原生管线。
+  - 由宿主在构造守卫时固定入口：通用测试用 `run_code`，`dedicatedCua: true` 使用 `cua_run_code`。预检和两步程序都经原 Agent 的 `tools.execute` 与原授权通道；不可由任务指定工具，失败不换入口。程序用局部作用域，避免覆盖专用环境内的同名变量。
+  - 专用离线对照使用 rc.4 的原生工具注册器、持久 CUA 程序和 C# 线探针：只观察 A、B，正常时两次写 B 同一字段，另验步间接管及第二次请求到达后写前拦下。它不含虚拟机控制器、真实窗口收件或人工接管。
 - **原生守卫桥（仅隔离测试显式构造）**：`upstream/computer-use/cua-windows/src/batch-guard-bridge.ts` 的 `installBatchGuardBridge`（保留导出供离线 harness 使用，生产 `index.ts` 不引用）。懒创建独立控制连接（`recentActivityWindowMs: "off"`，串行队列，绝不调用 `takeWindowActivity`）。
 - **原生线协议方法**（`native/entry/DesktopExecutor.BatchGuard.cs`）：`armBatchGuard { appHandle, windowId, snapshotId, durationMs }`（1000–120000ms，严格拒绝多余字段）、`getBatchGuardStatus`/`disarmBatchGuard`/`cancelBatchGuard { guardId }`。
 - **生产原生构建级硬关闭**：

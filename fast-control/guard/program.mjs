@@ -12,7 +12,9 @@ function completeState(st, spec) {
 export function buildPreflightProgram({ appHandle, windowId }) {
   const specJson = JSON.stringify({ appHandle, windowId })
   const codesJson = JSON.stringify(KNOWN_ERROR_CODES)
+  // Keep task bindings local even in the persistent cua_run_code environment.
   const code = `
+await (async () => {
 const SPEC = __SPEC_JSON__;
 const completeState = ${completeState.toString()};
 const KNOWN_ERROR_CODES = __CODES_JSON__;
@@ -40,6 +42,7 @@ try {
 }
 const line = 'GUARD05_PREFLIGHT=' + JSON.stringify(out);
 if (typeof inspect === 'function') inspect(line); else console.log(line);
+})();
 `
   return code
     .replace('__SPEC_JSON__', () => specJson)
@@ -53,6 +56,7 @@ export function buildTwoStepProgram(spec) {
     waitBeforeSecond: spec.waitBeforeSecond, deadlineMs: spec.deadlineMs, busyRetry: spec.busyRetry,
   })
   const code = `
+await (async () => {
 const SPEC = __SPEC_JSON__;
 const completeState = ${completeState.toString()};
 const KNOWN_ERROR_CODES = __CODES_JSON__;
@@ -172,6 +176,7 @@ try {
 summary.treeReads = obsLog.slice(-80);
 const line = 'GUARD05_RESULT=' + JSON.stringify(summary);
 if (typeof inspect === 'function') inspect(line); else console.log(line);
+})();
 `
   return code
     .replace('__SPEC_JSON__', () => specJson)

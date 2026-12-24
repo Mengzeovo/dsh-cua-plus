@@ -1,5 +1,5 @@
 // 05 批内接管保护：在真实 DSH 宿主（Cordis + ToolsService + NodePtcRuntime + PtcToolRegistry + installCua）下，
-// 由原 Agent 公开 ctx.tools.execute 驱动 run_code -> tools.cua，配合真实 NativeClient 与 C# BatchGuard 探针做组件集成核验。
+// 由隔离 Agent 经公开 ctx.tools.execute 驱动 run_code 或专用 cua_run_code；两者都使用 C# 线探针。
 // 本进程须以 ELECTRON_RUN_AS_NODE=1 启动；不使用真实桌面/真实模型/真实人类介入，证据如实标 offline-real-component。
 import fs from 'node:fs'
 import os from 'node:os'
@@ -10,6 +10,8 @@ import { execFileSync } from 'node:child_process'
 import { createProbeRouter } from './probe-router.mjs'
 
 const outFile = process.env.T05_OUT_FILE
+const dedicated = process.argv[2] === '--cua-program'
+const programTool = dedicated ? 'cua_run_code' : 'run_code'
 const worktree = process.env.T05_WORKTREE || process.cwd()
 const finish = (obj, code) => { fs.writeFileSync(outFile, JSON.stringify(obj), 'utf8'); process.exit(code) }
 
@@ -94,16 +96,22 @@ try {
   await root.plugin(ToolsService)
   await root.plugin(LocalFs)
   await root.plugin(LocalSub)
-  await root.plugin(NodePtcRuntime, { executionMode: 'per-call', timeoutMs: 25000, maxTimeoutMs: 60000 })
   await root.plugin(ComputerUseRegistry)
 
-  const ptcRegistry = new PtcToolRegistry(root, { name: 'run_code', runtime: root.ptcRuntime, config: { maxParallelSubCalls: 2, maxSubCalls: 128 } })
-  root.tools.setRoot(ptcRegistry)
+  if (dedicated) {
+    await root.plugin(await importDsh('@deepseek-ai/dsh-tool-registry-native'))
+  } else {
+    await root.plugin(NodePtcRuntime, { executionMode: 'per-call', timeoutMs: 25000, maxTimeoutMs: 60000 })
+    const ptcRegistry = new PtcToolRegistry(root, { name: 'run_code', runtime: root.ptcRuntime, config: { maxParallelSubCalls: 2, maxSubCalls: 128 } })
+    root.tools.setRoot(ptcRegistry)
+  }
 
+  let taskContext = root
+  if (dedicated) await root.inject(['tools', 'systemPrompt'], ctx => { taskContext = ctx })
   const sessionLog = []
   const makeAgent = id => {
     const a = { id, session: { id: 'sess-' + id, append: (...x) => sessionLog.push(x), firstLiveSeq: 0, header: { isSeeded: false } } }
-    const sc = createScope(root, a)
+    const sc = createScope(taskContext, a)
     a.ctx = sc.ctx
     a._disposeScope = () => sc.dispose()
     agentMap.set(a.id, a)
@@ -132,7 +140,7 @@ try {
 
   const AppIdHex = 'b'.repeat(64)
   const cuaConfig = CuaConfig({
-    helperPath: 'Z:/offline-unused-helper.exe', agentPreset: false, offerSkill: false, blockSystemInput: true,
+    helperPath: 'Z:/offline-unused-helper.exe', agentPreset: dedicated ? 'ptc' : false, offerSkill: false, blockSystemInput: true,
     allowedApps: [
       { id: AppIdHex, name: 'FixtureB', executablePath: 'C:/fixture/FixtureB.exe' },
       { id: 'a'.repeat(64), name: 'FixtureA', executablePath: 'C:/fixture/FixtureA.exe' },
@@ -152,7 +160,7 @@ try {
   })
   const bridge = plusBundle.installBatchGuardBridge(root, { inputGap: InputGapCfg, maxDiffNotifications: 50 }, nativeConfig, winRuntime)
   const svcOff = installFastControlGuard(root, { enabled: false, nativeBridge: bridge })
-  const svcOn = installFastControlGuard(root, { enabled: true, nativeBridge: bridge, provenanceKind: 'offline-real-component', transportLabel: 'real-dsh-host-ptc-cua+nativeclient+csharp-batchguard' })
+  const svcOn = installFastControlGuard(root, { enabled: true, dedicatedCua: dedicated, nativeBridge: bridge, provenanceKind: 'offline-real-component', transportLabel: 'real-dsh-host-ptc-cua+nativeclient+csharp-batchguard' })
 
   const probeControl = new NativeClient(root, nativeConfig, () => winRuntime.connect())
   const probeReq = (method, params = {}) => probeControl.request(method, params, AbortSignal.timeout(8000))
@@ -188,17 +196,46 @@ try {
     }
   }
 
-  const callMainCua = async (method, params, tag) => {
-    const code = "const r = await tools.cua({ method: " + JSON.stringify(method) + ", params: " + JSON.stringify(params) + " }); inspect('CUA_OK=' + JSON.stringify(r));"
+  if (dedicated) {
+    // installCua publishes its private registry asynchronously when the program runtime is ready.
+    await new Promise((resolve, reject) => {
+      const timer = setTimeout(() => { off(); reject(new Error('CUA program registration timed out: ' + root.tools.getAll(agent).map(t => t.name))) }, 5000)
+      const ready = () => {
+        if (!root.tools.get('cua_run_code', agent)) return
+        clearTimeout(timer); off(); resolve()
+      }
+      const off = root.on('tools/change', ready)
+      ready()
+    })
+    if (!root.tools.get('cua_run_code', agent) || root.tools.get('run_code', agent)) throw new Error('Expected only the dedicated CUA program tool')
+  }
+  const callProgram = async (code, tag) => {
     const res = await root.tools.execute({
-      calls: [{ id: 'main-cua-' + tag + '-' + Math.random().toString(36).slice(2, 7), name: 'run_code', arguments: JSON.stringify({ code, description: '测试主连接选择/观察窗口' }) }],
+      calls: [{ id: 'main-cua-' + tag + '-' + Math.random().toString(36).slice(2, 7), name: programTool, arguments: JSON.stringify({ code, description: '测试主连接选择/观察窗口' }) }],
       agent, signal: AbortSignal.timeout(20000),
     })
     return res.results[0].result
   }
+  const callMainCua = (method, params, tag) => {
+    const code = "const r = await tools.cua({ method: " + JSON.stringify(method) + ", params: " + JSON.stringify(params) + " }); inspect('CUA_OK=' + JSON.stringify(r));"
+    return callProgram(code, tag)
+  }
 
-  const setupRes = await callMainCua('getApp', { selector: 'probeAppB' }, 'setup-b')
-  if (setupRes.isError) throw new Error('公开 getApp 设置失败: ' + JSON.stringify(setupRes.error))
+  if (dedicated) {
+    for (const [role, windowId] of [['A', '101'], ['B', '202']]) {
+      const app = await callMainCua('getApp', { selector: 'probeApp' + role }, 'bind-' + role)
+      if (app.isError) throw new Error('Could not bind fixture ' + role)
+      const read = await callMainCua('getState', { appHandle: 'app' + role, windowId, showDiff: false }, 'observe-' + role)
+      if (read.isError) throw new Error('Could not observe fixture ' + role)
+    }
+    const setup = await snap()
+    if (setup.treeReads.map(r => r.windowId).join(',') !== '101,202' || setup.businessArrivals.length || setup.deliveries.length) {
+      throw new Error('Expected read-only A and B observations before the guarded batch')
+    }
+  } else {
+    const setupRes = await callMainCua('getApp', { selector: 'probeAppB' }, 'setup-b')
+    if (setupRes.isError) throw new Error('公开 getApp 设置失败: ' + JSON.stringify(setupRes.error))
+  }
 
   async function armObservedB(durationMs) {
     const target = { appHandle: 'appB', windowId: '202' }
@@ -214,7 +251,7 @@ try {
     appHandle: 'appB', windowId: '202', agent,
     steps: [
       { method: 'setValue', params: { elementId: '1/2/101', value: 'VAL_ONE_05' } },
-      { method: 'setValue', params: { elementId: '1/2/102', value: 'VAL_TWO_05' } },
+      { method: 'setValue', params: { elementId: dedicated ? '1/2/101' : '1/2/102', value: 'VAL_TWO_05' } },
     ],
     busyRetry: { maxRetries: 1, delayMs: 40 },
     ...extra,
@@ -240,6 +277,7 @@ try {
 
   const results = []
   const runScenario = async (id, name, fn) => {
+    if (dedicated && !/^S[123]-/.test(id)) return
     await clearLedger()
     const t0 = Date.now()
     try {
@@ -278,9 +316,16 @@ try {
   })
 
   await runScenario('S1-normal-two-step', 'T1 正常批内两步 setValue+setValue 全部单节点核验完成且证据一致', async () => {
+    if (dedicated) await callProgram("const SPEC = 'existing-owner';", 'seed-local')
     const report = await svcOn.runTwoStep(makeTask())
     const s = await snap()
     check(report.outcome === 'verified-completed' && report.lastVerifiedStep === 2, 'NORMAL_NOT_COMPLETED', { outcome: report.outcome, stop: report.stopReason, steps: report.steps.map(x => ({ step: x.step, att: x.attempts })) })
+    if (dedicated) {
+      const scope = await callProgram("inspect(SPEC === 'existing-owner' && typeof summary === 'undefined' && typeof obsLog === 'undefined' ? 'isolated' : 'leaked')", 'check-local')
+      check(scope.value?.logs?.some(line => line.trim() === 'isolated'), 'GUARD_STATE_RETAINED_IN_PROGRAM')
+      check(s.deliveries.length === 2 && s.deliveries.every(d => d.windowId === 202 && d.elementId === '1/2/101') &&
+        s.deliveries[0].text === 'VAL_ONE_05' && s.deliveries[1].text === 'VAL_TWO_05', 'DEDICATED_SAME_FIELD_RECEIPTS')
+    }
     check(report.businessDispatchedCount === 2 && report.programDispatchedCount === 2 && report.guardHookCoverageOk === true, 'NORMAL_COUNT_OR_HOOK_COVERAGE', { b: report.businessDispatchedCount, p: report.programDispatchedCount, h: report.guardHookCoverageOk })
     check(report.guardDisarmed === true && s.guardHasActiveLeases === false && report.nativeGuardEvents.length >= 2, 'NORMAL_GUARD_NOT_DISARMED')
     check(s.treeReads.length === 4 && report.treeReads.length === 3, 'NORMAL_REDUNDANT_TREE_READS', { native: s.treeReads.length, batch: report.treeReads.length })

@@ -10,7 +10,10 @@ const worktree = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..'
 
 // 注意：DSH_NODE_EXECUTABLE（Electron 二进制）是 GUI 子系统程序，pwsh 用 & 调 stdout 会丢；
 // 这里必须用 Node child_process.spawn + stdio pipe + ELECTRON_RUN_AS_NODE=1 捕获真实输出。
-test('05 批内接管保护：真实 DSH PTC/CUA 宿主 + 真实 NativeClient + C# BatchGuard 组件集成', { timeout: 240_000 }, async t => {
+test('05 批内接管保护：真实 DSH PTC/CUA 宿主 + 真实 NativeClient + C# BatchGuard 组件集成', { timeout: 240_000 }, t => runHost(t, false))
+test('05 专用 cua_run_code 注册器：受保护填写及两种接管时序', { timeout: 240_000 }, t => runHost(t, true))
+
+async function runHost(t, dedicated) {
   const electron = process.env.DSH_NODE_EXECUTABLE || process.env.DSH_ELECTRON_EXECUTABLE
   const dshInstall = process.env.DSH_INSTALL_DIR
   if (!electron || !dshInstall) return t.skip('缺少 DSH_NODE_EXECUTABLE 或 DSH_INSTALL_DIR 环境锚点：拒绝默认启动 DSH/Electron 或任何真实设备')
@@ -30,7 +33,9 @@ test('05 批内接管保护：真实 DSH PTC/CUA 宿主 + 真实 NativeClient + 
   assert.equal(build.status, 0, '离线自动构建测试探针 Protocol.Tests.csproj 失败（可用 README 构建命令先构建）:\n' + (build.stdout || '').slice(-2000) + '\n' + (build.stderr || '').slice(-2000))
 
   const outFile = path.join(os.tmpdir(), 't05-host-integration-' + process.pid + '-' + Date.now() + '.json')
-  const child = spawn(electron, ['--expose-internals', path.join(worktree, 'bench/fast-control/guard/host-worker.mjs')], {
+  const args = ['--expose-internals', path.join(worktree, 'bench/fast-control/guard/host-worker.mjs')]
+  if (dedicated) args.push('--cua-program')
+  const child = spawn(electron, args, {
     cwd: worktree, windowsHide: true, stdio: ['ignore', 'pipe', 'pipe'],
     env: { ...process.env, ...(dotnetRoot ? { DOTNET_ROOT: dotnetRoot } : {}), ELECTRON_RUN_AS_NODE: '1', DSH_INSTALL_DIR: dshInstall, T05_WORKTREE: worktree, T05_OUT_FILE: outFile },
   })
@@ -49,6 +54,7 @@ test('05 批内接管保护：真实 DSH PTC/CUA 宿主 + 真实 NativeClient + 
   assert.equal(payload.provenance?.realDesktopTested, false)
   assert.equal(payload.provenance?.realModelTested, false)
   assert.equal(payload.provenance?.realHumanInterventionTested, false)
+  if (dedicated) assert.deepEqual(payload.results.map(r => r.id), ['S1-normal-two-step', 'S2-touch-between-steps', 'S3-intent-touch-dispatch-B'])
 
   for (const r of payload.results) {
     await t.test(r.id + ' ' + r.name, () => {
@@ -58,4 +64,4 @@ test('05 批内接管保护：真实 DSH PTC/CUA 宿主 + 真实 NativeClient + 
   t.diagnostic('真实宿主集成场景通过 ' + payload.passCount + '/' + payload.totalCount + '；证据性质 offline-real-component（非真机桌面、非真实模型、非真实人类介入）')
   assert.equal(code, 0, 'worker 退出码非 0: ' + code + ' stderr=' + stderrTail.slice(-800))
   assert.equal(payload.passCount, payload.totalCount)
-})
+}
