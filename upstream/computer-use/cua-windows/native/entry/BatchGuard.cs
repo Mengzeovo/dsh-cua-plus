@@ -3,7 +3,7 @@ using System.Globalization;
 using System.Text.Json;
 using DeepSeek.Cua.Protocol;
 
-// CUA_BATCH_GUARD_HARNESS is a build-time-only symbol defined solely by Protocol.Tests.csproj (offline test harness).
+// CUA_BATCH_GUARD_HARNESS is for the test project and the isolated verification archive only.
 // Production CuaWindows.csproj never defines it, so BatchGuard types are absent from the shipped helper binary.
 #if CUA_BATCH_GUARD_HARNESS
 namespace DeepSeek.Cua.Windows;

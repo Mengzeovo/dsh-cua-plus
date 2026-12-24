@@ -329,6 +329,10 @@ internal static class BatchGuardWireProbe
                 }
 
                 // Native CUA methods used by the host cua tool and guard bridge.
+                // Probe-only controls above have no public wire format. Real lease requests must pass
+                // the same admission as the candidate server before they reach the state machine.
+                if (method is "armBatchGuard" or "getBatchGuardStatus" or "disarmBatchGuard" or "cancelBatchGuard")
+                    p = NativeRequest.Parse(payload).Params;
                 if (method == "armBatchGuard")
                 {
                     try

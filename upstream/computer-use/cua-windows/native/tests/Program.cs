@@ -34,6 +34,15 @@ void Refuses(Action action, string code)
     catch (NativeFailure failure) { Check(failure.Code == code, "Unexpected refusal: " + failure.Code); }
 }
 
+// Same framework, same statically referenced CuaProtocol. Only the isolated candidate is built with the guard symbol globally.
+if (args is ["--guard05-admission"])
+{
+    Guard05AdmissionChecks.Run(Check, Refuses, candidate: true);
+    Console.WriteLine($"Guard05 candidate admission: {checks} checks passed");
+    return;
+}
+Guard05AdmissionChecks.Run(Check, Refuses, candidate: false);
+
 var editorId = "Fixture.Editor!App";
 var originalPath = Path.GetFullPath("Editor.exe");
 var movedPath = Path.GetFullPath(Path.Combine("moved", "Editor.exe"));

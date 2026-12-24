@@ -114,6 +114,7 @@ test('原生生产二进制：离线构建 CuaWindows.csproj 后产物不含守�
   for (const file of artifacts) {
     const buf = fs.readFileSync(file)
     assertNoGuardSurface(buf)
+    assertNoGuardSurface(fs.readFileSync(path.join(path.dirname(file), 'CuaProtocol.dll')))
     // 检测器自证：注入端点字符串后必须被识别为违规（非恒真测试）
     assert.throws(() => assertNoGuardSurface(Buffer.concat([buf, Buffer.from('armBatchGuard', 'utf8')])), /不应包含守卫/)
   }

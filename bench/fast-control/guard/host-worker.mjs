@@ -11,6 +11,7 @@ import { createProbeRouter } from './probe-router.mjs'
 
 const outFile = process.env.T05_OUT_FILE
 const dedicated = process.argv[2] === '--cua-program'
+const lostReceipt = dedicated && process.argv[3] === '--missing-receipt'
 const programTool = dedicated ? 'cua_run_code' : 'run_code'
 const worktree = process.env.T05_WORKTREE || process.cwd()
 const finish = (obj, code) => { fs.writeFileSync(outFile, JSON.stringify(obj), 'utf8'); process.exit(code) }
@@ -27,7 +28,7 @@ try {
   const dotnetRoot = process.env.DOTNET_ROOT || path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'dotnet')
   const dotnetLocal = path.join(dotnetRoot, 'dotnet.exe')
   const dotnet = fs.existsSync(dotnetLocal) ? dotnetLocal : 'dotnet'
-  const dll = path.join(worktree, 'upstream/computer-use/cua-windows/native/.build/Protocol.Tests/bin/Debug/net10.0-windows10.0.19041/Protocol.Tests.dll')
+  const dll = path.join(worktree, 'upstream/computer-use/cua-windows/native/.build/Protocol.Tests/bin/Guard05/net10.0-windows10.0.19041/Protocol.Tests.dll')
   if (!fs.existsSync(dll)) throw new Error('缺少已编译 Protocol.Tests.dll: ' + dll)
 
   let esbuild
@@ -279,6 +280,7 @@ try {
 
   const results = []
   const runScenario = async (id, name, fn) => {
+    if (lostReceipt && !id.startsWith('S15-')) return
     if (dedicated ? !/^S(1|2|3|15)-/.test(id) : id.startsWith('S15-')) return
     await clearLedger()
     const t0 = Date.now()
@@ -788,6 +790,7 @@ try {
       async beforeWrite({ index, state, params }) {
         const ledger = await snap()
         check(ledger.deliveries.length === index && state.snapshotId === params.snapshotId, 'RECEIPT_GATE')
+        if (lostReceipt && index === 1) throw new Error('first fixture receipt missing')
         stages.push(index)
       },
       save(report) { saved = report },
@@ -795,11 +798,16 @@ try {
     const { code, description } = plusBundle.guard05Command(id)
     const request = async n => (await root.tools.execute({ calls: [{ id: 'cua-mcp-' + n, name: programTool, arguments: JSON.stringify({ code, description }) }], agent, signal: AbortSignal.timeout(15000) })).results[0].result
     const result = await request(81)
-    check(!result.isError && saved?.outcome === 'verified-completed' && saved.guardDisarmed && stages.join() === '0,1', 'ISOLATED_BATCH_FAILED', { error: result.error, reason: saved?.stopReason, stages })
+    if (lostReceipt) {
+      check(result.isError && saved?.stopReason === 'CANDIDATE_EVIDENCE_MISMATCH' && saved.guardDisarmed && stages.join() === '0', 'MISSING_RECEIPT_NOT_STOPPED', { error: result.error, reason: saved?.stopReason, stages })
+    } else {
+      check(!result.isError && saved?.outcome === 'verified-completed' && saved.guardDisarmed && stages.join() === '0,1', 'ISOLATED_BATCH_FAILED', { error: result.error, reason: saved?.stopReason, stages })
+    }
     check((await request(82)).isError, 'REPLAY_ACCEPTED')
     const plain = await callMainCua('setValue', { appHandle: 'appB', windowId: '202', elementId: '1/2/101', value: 'unguarded' }, 'deny-plain')
     const ledger = await snap()
-    check(plain.isError && ledger.businessArrivals.length === 2 && ledger.deliveries.map(d => d.text).join() === 'g05-' + id + '-1,g05-' + id + '-2', 'UNGUARDED_FALLBACK', ledger.deliveries)
+    const values = ['g05-' + id + '-1', 'g05-' + id + '-2'].slice(0, lostReceipt ? 1 : 2)
+    check(plain.isError && ledger.businessArrivals.length === values.length && ledger.deliveries.map(d => d.text).join() === values.join(), 'UNGUARDED_FALLBACK', ledger.deliveries)
     return { stages, replayRejected: true }
   })
 

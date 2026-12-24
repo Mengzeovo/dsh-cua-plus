@@ -39,5 +39,9 @@ const child = spawnSync(existsSync(local) ? local : 'dotnet', [
 assert.equal(child.status, 0, 'candidate helper publish failed')
 const helper = readFileSync(join(output, 'dsh-cua-windows.exe'))
 assert.ok(helper.includes(Buffer.from('armBatchGuard', 'utf16le')), 'missing native candidate endpoint')
+const protocol = readFileSync(join(output, 'CuaProtocol.dll'))
+for (const method of ['armBatchGuard', 'getBatchGuardStatus', 'cancelBatchGuard', 'disarmBatchGuard']) {
+  assert.ok(protocol.includes(Buffer.from(method, 'utf16le')), 'missing candidate request schema: ' + method)
+}
 const js = readFileSync(join(root, 'lib/windows.js'), 'utf8')
 assert.ok(js.includes(revision) && js.includes('UNBOUND_CANDIDATE_CALL') && js.includes('cua-mcp/guard05'))

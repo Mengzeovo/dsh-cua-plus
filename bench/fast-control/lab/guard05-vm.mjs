@@ -29,6 +29,8 @@ export function installGuard05Vm(ctx, config, native, runtime, backendRevision) 
   assert.equal(manifest.build.backendRevision, backendRevision)
   assert.equal(digest(join(plus, 'lib/windows.js')), manifest.build.js)
   assert.equal(digest(join(plus, 'native/bin/win-x64/dsh-cua-windows.exe')), manifest.build.exe)
+  const protocol = 'native/bin/win-x64/CuaProtocol.dll'
+  assert.equal(digest(join(plus, protocol)), manifest.build.files[protocol])
   assert.equal(digest(env.DSH_CUA_PATCH), manifest.build.patch)
   assert.ok(!existsSync(path('request.json')) && !existsSync(path('result.json')))
   const bridge = installBatchGuardBridge(ctx, config, native, runtime)
