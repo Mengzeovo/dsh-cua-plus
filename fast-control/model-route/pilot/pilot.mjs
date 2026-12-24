@@ -2,14 +2,15 @@ import { buildPilotGrant, slotDescriptor } from './plan.mjs'
 import { classifyStepVerification } from './egress.mjs'
 
 const VALID_SETTLE_OUTCOMES = new Set(['proposal', 'refused', 'failed', 'invalid-output', 'timeout', 'cancelled', 'unknown'])
-const MAIN_PLACEHOLDER = Object.freeze({ provider: 'pilot-main-baseline', model: 'main-model-not-called' })
+// 仅用于满足 02 管理器“非主模型参数”校验的哨兵值：不注册任何适配器、不发起请求，绝不代表原主会话不变证据。
+const NON_SELF_SENTINEL = Object.freeze({ provider: 'pilot-nonself-sentinel', model: 'non-invoked-sentinel' })
 
 /**
  * 按预登记顺序执行一路候选：S1 两次（同一会话）→ 新情境 S2 一次（新会话）。
  * 每次 judge 前先持久 reserveStep：一旦预留即永久占用名额，失败/超时/取消/异常均不退还、不补发。
  * 槽位 stepId 只由 routeKey 与槽位序号决定，切换火山产品或重开进程都不能重放同一槽位。
  */
-export async function runPilotSequence({ service, ledger, target, mainRoute = MAIN_PLACEHOLDER, preflightStep, slotGate, signal, now = () => Date.now() }) {
+export async function runPilotSequence({ service, ledger, target, mainRoute = NON_SELF_SENTINEL, preflightStep, slotGate, signal, now = () => Date.now() }) {
   const routeKey = target.routeKey
   const grant = buildPilotGrant(target, now())
   const routeCountBefore = ledger.routeCounts()[routeKey] ?? 0
@@ -27,15 +28,21 @@ export async function runPilotSequence({ service, ledger, target, mainRoute = MA
   try {
     if (ledger.isHalted()) {
       stopReason = 'LEDGER_HALTED'
+    } else if (routeCountBefore > 0) {
+      // 该路线已有任意预留记录（成功/失败/撤销/中断/部分完成）：绝不重开续跑，避免冒充完整连续两连判。
+      for (let s = 0; s < 3; s++) {
+        const id = slotDescriptor(routeKey, s).stepId
+        if (ledger.hasStep(id)) {
+          const prev = ledger.getStep(id)
+          skippedSlots.push({ slotIndex: s, stepId: id, reasonCode: 'SLOT_ALREADY_RECORDED', priorState: prev?.state ?? 'unknown' })
+        }
+      }
+      stopReason = 'ROUTE_ALREADY_ATTEMPTED_NO_RESUME'
     } else {
       for (let slotIndex = 0; slotIndex < 3; slotIndex++) {
         if (signal?.aborted) { stopReason = 'SIGNAL_ABORTED'; break }
         const d = slotDescriptor(routeKey, slotIndex)
-        if (ledger.hasStep(d.stepId)) {
-          const prev = ledger.getStep(d.stepId)
-          skippedSlots.push({ slotIndex, stepId: d.stepId, reasonCode: 'SLOT_ALREADY_RECORDED', priorState: prev?.state ?? 'unknown' })
-          continue
-        }
+        if (ledger.hasStep(d.stepId)) { stopReason = 'SLOT_STATE_CONFLICT'; break }
         if (ledger.isHalted()) { stopReason = 'LEDGER_HALTED'; break }
         if (preflightStep) {
           const preCode = await preflightStep(d)

@@ -10,7 +10,7 @@ import { fileURLToPath } from 'node:url'
 import { parsePilotArgs, runPilotInteractive, promptMaskedKey } from './run-pilot.mjs'
 import { validateWorkerArgs, computeWorkerProof } from './host-worker.mjs'
 import { openPilotLedger } from '../../../../fast-control/model-route/pilot/ledger.mjs'
-import { PILOT_LIMITS, PILOT_PERMIT_ID, PILOT_ROUTE_KEYS } from '../../../../fast-control/model-route/pilot/plan.mjs'
+import { PILOT_LIMITS, PILOT_PERMIT_ID, PILOT_ROUTE_KEYS, slotStepId } from '../../../../fast-control/model-route/pilot/plan.mjs'
 import { PILOT_FIXED_DSH_INSTALL_DIR, PILOT_FIXED_ELECTRON_EXE, PILOT_FIXED_LEDGER_DIR } from '../../../../fast-control/model-route/pilot/contract.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -135,6 +135,31 @@ function startHandshakeFake(behavior) {
   }
   return { spawnImpl, captured }
 }
+
+test('C5b 账本已有满 3 槽或仅 1 槽失败预留时均在提示 Key 前阻断补跑', async (t) => {
+  const dir = tempDir(t)
+  for (const mode of ['full', 'partial']) {
+    const ledgerDir = path.join(dir, mode)
+    const l = openPilotLedger({ ledgerDir, permitId: PILOT_PERMIT_ID, routeKeys: [...PILOT_ROUTE_KEYS], maxPerRoute: 3, maxTotalCalls: 6 })
+    const n = mode === 'full' ? 3 : 1
+    for (let i = 0; i < n; i++) {
+      const stepId = slotStepId('huoshan/deepseek-v4.1-flash-1214', i)
+      l.reserveStep({ stepId, routeKey: 'huoshan/deepseek-v4.1-flash-1214', attemptIndex: i })
+      l.settleStep({ stepId, outcome: mode === 'partial' && i === 0 ? 'failed' : 'proposal', code: mode === 'partial' && i === 0 ? 'MODEL_PROVIDER_ERROR' : 'OK', possiblyDispatched: true, proposalKind: 'choose', proposalIndex: 0 })
+    }
+    l.close()
+    let prompted = 0
+    const res = await runPilotInteractive({
+      target: { routeKey: 'huoshan/deepseek-v4.1-flash-1214', provider: 'huoshan', product: 'agent-plan' },
+      ledgerDir, dshInstallDir: PILOT_FIXED_DSH_INSTALL_DIR, electronExe: PILOT_FIXED_ELECTRON_EXE,
+      isInteractive: true, promptSecret: async () => { prompted++; return 'sk-x' }, promptLine: async () => 'y',
+      spawnImpl: () => { throw new Error('must not spawn') }, stdout: new MemOut(), stderr: new MemOut(),
+    })
+    assert.equal(res.exitCode, 2)
+    assert.equal(res.code, 'ROUTE_ALREADY_ATTEMPTED_NO_RESUME')
+    assert.equal(prompted, 0)
+  }
+})
 
 test('C6 握手后子进程原始 stdout/stderr/额外响应字段一律丢弃，仅输出严格白名单字段', async (t) => {
   const dir = tempDir(t)

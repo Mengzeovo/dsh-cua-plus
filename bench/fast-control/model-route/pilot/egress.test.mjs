@@ -25,7 +25,7 @@ test('E1 每个已预留槽最多放行一次实际 HTTP 请求：第二次调�
   const net = []
   const g = createSlotEgressGuard({ target: HS, fetchImpl: async (url, init) => { net.push({ url, init }); return sseWithModel(HS.model) } })
   g.beginSlot('pilot-v1:s0')
-  const r1 = await g.fetch('https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions', { method: 'POST', body: goodBody(HS) })
+  const r1 = await g.fetch('https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions', { method: 'POST', redirect: 'follow', body: goodBody(HS) })
   assert.equal(net.length, 1)
   assert.equal(net[0].init.method, 'POST')
   assert.equal(net[0].init.redirect, 'error', '必须向下传 redirect:error')

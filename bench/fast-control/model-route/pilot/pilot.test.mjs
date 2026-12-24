@@ -54,13 +54,14 @@ test('S1 同任务两次判断复用同一 session，第三次换新 session；�
   const service2 = fakeService()
   const r2 = await runPilotSequence({ service: service2, ledger: l2, target: resolveRouteTarget(target.routeKey, { product: 'agent-plan' }), mainRoute: { provider: 'main-x', model: 'm-x' } })
   assert.equal(r2.steps.length, 0, '切 agent-plan 也不能重发已用槽位')
+  assert.equal(r2.stopReason, 'ROUTE_ALREADY_ATTEMPTED_NO_RESUME')
   assert.equal(r2.skippedSlots.length, 3)
   assert.equal(service2.sessions.length, 0, '无可执行槽位时不创建模型会话')
   assert.equal(l2.routeCounts()[target.routeKey], 3)
   l2.close()
 })
 
-test('S2 异常/取消保留已预留名额不补发，且默认不在同一失败序列上继续烧配额', async (t) => {
+test('S2 失败保留名额，且重开进程绝不自动补跑后续槽位（不冒充完整连续两连判）', async (t) => {
   const dir = tempDir(t)
   const ledger = openLedger(dir)
   const service = fakeService((s, idx) => idx === 0
@@ -74,10 +75,29 @@ test('S2 异常/取消保留已预留名额不补发，且默认不在同一失�
   assert.equal(ledger.routeCounts()[target.routeKey], 1, '失败已占 1 次')
   assert.equal(ledger.getStep(r.steps[0].stepId).possiblyDispatched, true)
 
-  const service2 = fakeService(() => ({ outcome: 'cancelled', code: 'TASK_CANCELLED', durationMs: 2, dedicatedRequests: 0 }))
+  const service2 = fakeService(() => ({ outcome: 'proposal', code: 'OK', durationMs: 2, dedicatedRequests: 1, proposal: { kind: 'choose', candidateIndex: 0 } }))
   const r2 = await runPilotSequence({ service: service2, ledger, target, mainRoute: { provider: 'main-x', model: 'm-x' } })
-  assert.equal(r2.steps.length, 1, '只补跑未记录的下一槽位，绝不补发失败槽位 0')
-  assert.equal(r2.steps[0].slotIndex, 1)
+  assert.equal(r2.steps.length, 0, '已有失败槽位的路线不得重开补跑槽位 1/2')
+  assert.equal(r2.stopReason, 'ROUTE_ALREADY_ATTEMPTED_NO_RESUME')
+  assert.equal(service2.sessions.length, 0)
+  assert.equal(ledger.routeCounts()[target.routeKey], 1, '名额保持 1 不补发')
+  ledger.close()
+})
+
+test('S5 首槽成功但第二槽撤销/失败后立即停止；后续重开不补第三槽也不凑成两连成功', async (t) => {
+  const dir = tempDir(t)
+  const ledger = openLedger(dir)
+  const target = resolveRouteTarget('huoshan/deepseek-v4.1-flash-1214')
+  const service = fakeService((s, idx) => idx === 0
+    ? { outcome: 'proposal', code: 'OK', durationMs: 4, dedicatedRequests: 1, proposal: { kind: 'choose', candidateIndex: 0 } }
+    : { outcome: 'refused', code: 'HOST_POLICY_DISABLED', durationMs: 1, dedicatedRequests: 0 })
+  const r1 = await runPilotSequence({ service, ledger, target, mainRoute: { provider: 'main-x', model: 'm-x' } })
+  assert.equal(r1.steps.length, 2)
+  assert.equal(r1.routeCountAfter, 2, '槽 0、1 已占名额')
+  const service2 = fakeService()
+  const r2 = await runPilotSequence({ service: service2, ledger, target, mainRoute: { provider: 'main-x', model: 'm-x' } })
+  assert.equal(r2.steps.length, 0)
+  assert.equal(service2.sessions.length, 0)
   assert.equal(ledger.routeCounts()[target.routeKey], 2)
   ledger.close()
 })

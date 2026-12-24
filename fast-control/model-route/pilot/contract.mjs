@@ -73,6 +73,7 @@ export function sanitizePilotSummary(raw, expected) {
     confirmedModelResponses: intOrNull(raw.confirmedModelResponses, 0, 3) ?? 0,
     modelHitStatus: ['confirmed', 'unknown', 'refused', 'failed', 'not-dispatched'].includes(raw.modelHitStatus) ? raw.modelHitStatus : 'unknown',
     policySource: 'local-isolated:subagentModelSelection',
+    policyAllowedRoutes: Array.isArray(raw.policyAllowedRoutes) ? raw.policyAllowedRoutes.slice(0, 4).map((r) => ({ provider: safeModelId(r?.provider), model: safeModelId(r?.model) })).filter((r) => r.provider && r.model) : [],
     dailyHostPolicyInherited: false,
     mainSessionInvariantEvidence: 'not-applicable-isolated-process',
     dshVersion: raw.dshVersion === '0.3.0-rc.4' ? '0.3.0-rc.4' : null,

@@ -36,6 +36,11 @@ test('H1 真实 rc.4 隔离宿主＋官方 PiAi 适配器：火山 Coding 同任
   assert.equal(out.records.length, 3)
   assert.equal(out.secondRunNewFetchCount, 0, '切 agent-plan 不能绕过同模型槽位防重放')
   assert.equal(out.r2.steps.length, 0)
+  assert.equal(out.r2.stopReason, 'ROUTE_ALREADY_ATTEMPTED_NO_RESUME')
+  assert.equal(out.r1.policySource, 'local-isolated:subagentModelSelection')
+  assert.equal(out.r1.dailyHostPolicyInherited, false)
+  assert.equal(out.r1.mainSessionInvariantEvidence, 'not-applicable-isolated-process')
+  assert.deepEqual(out.r1.policyAllowedRoutes, [{ provider: 'huoshan', model: 'deepseek-v4.1-flash-1214' }])
   for (const r of out.records) {
     assert.equal(r.url, 'https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions')
     assert.equal(r.model, 'deepseek-v4.1-flash-1214')
@@ -80,8 +85,10 @@ test('H4 HTTP 429 时零重试（底层仅 1 次请求），失败占名额且�
   assert.equal(out.r1.steps[0].httpAttempts, 1, '一次 judge 底层只能发出 1 个 HTTP 请求，绝不重试')
   assert.equal(out.callsAfter429, 1)
   assert.equal(out.r1.routeCountAfter, 1)
-  assert.equal(out.r2.steps.every((s) => s.slotIndex !== 0), true, '失败槽位 0 永不补发')
-  assert.ok(out.r2.routeCountAfter <= 3)
+  assert.equal(out.r2.steps.length, 0, '失败后重开零补跑')
+  assert.equal(out.r2.stopReason, 'ROUTE_ALREADY_ATTEMPTED_NO_RESUME')
+  assert.equal(out.totalFetchCalls, 1, '第二次运行零新增 HTTP 请求')
+  assert.equal(out.r2.routeCountAfter, 1)
 })
 
 test('H5 真实宿主 subagentModelSelection 策略交集：中途关闭策略立即停发且不预留下一槽', (t) => {
@@ -101,8 +108,9 @@ test('H6 在途取消保留已用名额且不补发，取消后未执行槽位�
   assert.equal(out.r1.steps[1].outcome, 'cancelled')
   assert.equal(out.r1.routeCountAfter, 2)
   assert.ok(out.afterCancelFetch <= 2, '取消后未发出第 3 个槽位')
-  assert.ok(out.r2.routeCountAfter <= 3)
-  assert.equal(out.r2.steps.some((s) => s.slotIndex === 1), false, '已取消槽位 1 不被重发')
+  assert.equal(out.r2.steps.length, 0, '中断后重开不补跑剩余槽位')
+  assert.equal(out.r2.routeCountAfter, 2)
+  assert.equal(out.records.length, 2, '取消后第二次运行零新增底层 fetch')
 })
 
 test('H8 响应回传 model 不匹配或缺失时如实标 model-mismatch / unknown-model，不冒充命中', (t) => {

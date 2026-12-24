@@ -186,12 +186,15 @@ export async function runPilotInteractive(opts = {}) {
       maxPerRoute: PILOT_LIMITS.maxPerRoute, maxTotalCalls: PILOT_LIMITS.maxTotalCalls,
     })
     let halted = false
+    let routeUsed = 0
     let anyFree = false
     try {
       halted = ledger.isHalted()
+      routeUsed = ledger.routeCounts()[target.routeKey] ?? 0
       anyFree = [0, 1, 2].some((s) => !ledger.hasStep(slotStepId(target.routeKey, s)))
     } finally { ledger.close() }
     if (halted) { stderr.write('阻断：LEDGER_HALTED\n'); return { exitCode: 2, code: 'LEDGER_HALTED' } }
+    if (routeUsed > 0) { stderr.write('阻断：ROUTE_ALREADY_ATTEMPTED_NO_RESUME —— 该路线已有执行记录（成功/失败/撤销/中断/部分完成均不自动补跑），未提示输入 Key。\n'); return { exitCode: 2, code: 'ROUTE_ALREADY_ATTEMPTED_NO_RESUME' } }
     if (!anyFree) { stderr.write('阻断：ROUTE_SLOTS_EXHAUSTED\n'); return { exitCode: 2, code: 'ROUTE_SLOTS_EXHAUSTED' } }
   } catch (e) {
     const code = safeCode(e, 'LEDGER_PREFLIGHT_FAILED')

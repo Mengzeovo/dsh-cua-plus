@@ -106,6 +106,10 @@ export async function runIsolatedPilotHost({ dshInstallDir, target, key, ledgerD
     return {
       ...seq,
       modelHitStatus, confirmedModelResponses,
+      policySource: 'local-isolated:subagentModelSelection',
+      dailyHostPolicyInherited: false,
+      mainSessionInvariantEvidence: 'not-applicable-isolated-process',
+      policyAllowedRoutes: (() => { try { return (root.get('subagentModelSelection')?.allowedRoutes() ?? []).map((r) => ({ provider: r.provider, model: r.model })) } catch { return [] } })(),
       dshVersion: manifest.version,
       expectedChatUrl,
       httpAttemptsTotal,
