@@ -14,24 +14,30 @@ import { assertStepResult, checkT1Progress, checkT1Run, mapT1Event, tokenHash } 
 
 const csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 
-function compileFixture() {
+export function compileFixture(guard05 = false) {
   const root = resolve(import.meta.dirname, '../../../..')
   const source = join(root, 'bench/fast-control/interference/Fixture03.cs')
   const exe = join(root, 'bench/tmp/bin/dsh-cua-fixture03.exe')
   mkdirSync(dirname(exe), { recursive: true })
-  const r = spawnSync(csc, ['/nologo', '/target:exe', '/codepage:65001', '/out:' + exe, '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', source], { encoding: 'utf8', windowsHide: true })
+  const r = spawnSync(csc, [...(guard05 ? ['/define:GUARD05_FIXTURE'] : []), '/nologo', '/target:exe', '/codepage:65001', '/out:' + exe, '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', source], { encoding: 'utf8', windowsHide: true })
   assert.equal(r.status, 0, 'Fixture03 compile failed: ' + (r.stdout || '') + (r.stderr || ''))
   return { root, exe }
 }
 
-async function startFixture(exe, roleArg, title, x) {
+export async function startFixture(exe, roleArg, title, x, mirror) {
   const child = spawn(exe, [roleArg, title, String(x), '60', '430', '320'], { stdio: ['ignore', 'pipe', 'pipe'] })
   const events = []
   let stderr = '', rlClosed = false
   child.stderr.setEncoding('utf8').on('data', d => { stderr = (stderr + d).slice(-20000) })
   const rl = createInterface({ input: child.stdout })
   rl.on('line', line => {
-    try { events.push({ ...JSON.parse(line), receivedAt: Date.now() }) } catch {}
+    let event
+    try { event = { ...JSON.parse(line), receivedAt: Date.now() } } catch {
+      if (!mirror) return
+      event = { invalid: true }
+    }
+    events.push(event)
+    try { mirror?.(event) } catch { events.push({ invalid: true }); child.kill() }
   })
   rl.on('close', () => { rlClosed = true })
   const until = Date.now() + 15000
@@ -41,18 +47,19 @@ async function startFixture(exe, roleArg, title, x) {
   }
   const ready = events.find(e => e.field === 'ready' && e.via === 'Shown')
   if (!ready) { child.kill(); throw new Error('fixture ready timeout: ' + stderr) }
-  assert.equal(Number(ready.pid), child.pid, 'fixture ready pid mismatch')
+  if (Number(ready.pid) !== child.pid) { child.kill(); throw new Error('fixture ready pid mismatch') }
   return {
     child, pid: child.pid, title, events, ready,
     async close() {
       if (child.exitCode === null) child.kill()
       if (child.exitCode === null) await Promise.race([once(child, 'exit'), delay(5000)])
       if (!rlClosed) await Promise.race([once(rl, 'close'), delay(2000)])
+      if (mirror) assert.ok((child.exitCode !== null || child.signalCode) && rlClosed, 'fixture output did not drain')
     },
   }
 }
 
-function guardWindow(varName, windowId, title, rootLine) {
+export function guardWindow(varName, windowId, title, rootLine) {
   return [
     `const W = globalThis.${varName}.win, APP = globalThis.${varName}.app;`,
     `const WID = ${JSON.stringify(windowId)}, TTL = ${JSON.stringify(title)};`,

@@ -5,6 +5,7 @@ import { readFileSync } from 'node:fs'
 import { basename, join, resolve, win32 } from 'node:path'
 import { checkDoctor, checkNative, checkProvider, version } from '../../rc4/host/guard.mjs'
 import { plusExe, plusPatch } from '../../rc4/host/plus.mjs'
+import { checkGuard05Run } from './guard05-verdict.mjs'
 import { scenario } from '../../rc4/host/scenarios.mjs'
 import { evaluateRound, summarizeScenario } from '../interference/judge.mjs'
 import { buildJudgeRound, checkT1Run } from '../interference/lab-unattended/t1-guard.mjs'
@@ -116,6 +117,13 @@ export function checkV030EvidenceFiles({ dirName, report, doctor, rawGuest, imag
     checkPng(images['native.png'], png)
     assert.deepEqual(report.image, { width: images['native.png'].readUInt32BE(16), height: images['native.png'].readUInt32BE(20), bytes: images['native.png'].length })
     extra = { scope: 'native-form-setValue-invoke-once', grants: g.grants.length }
+  } else if (mode.v030Guard05) {
+    const verdict = checkGuard05Run(g, mode)
+    assert.deepEqual(g.guard05.verdict, verdict)
+    assert.deepEqual(report.verdict, verdict)
+    checkPng(images['a.png'], pngA)
+    checkPng(images['b.png'], pngB)
+    extra = verdict
   } else if (mode.labKind === 't1') {
     const t1Exe = win32.join(root, 'bench/tmp/bin', 'dsh-cua-fixture03.exe')
     assert.deepEqual(g.launch.allowed, [t1Exe], 'T1 launch.allowed must only list fixture03 exe')

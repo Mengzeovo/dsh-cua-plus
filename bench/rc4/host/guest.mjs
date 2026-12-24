@@ -124,7 +124,9 @@ async function verify() {
     assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
   }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
-  const scene = mode.v030T1 ? (await import('../../fast-control/interference/lab-unattended/t1-scene.mjs')).runT1
+  const pair = mode.v030T1 || mode.v030Guard05
+  const scene = mode.v030Guard05 ? (await import('../../fast-control/lab/guard05-scene.mjs')).runGuard05
+    : mode.v030T1 ? (await import('../../fast-control/interference/lab-unattended/t1-scene.mjs')).runT1
     : uwp ? (await import('../uwp/adapter.mjs')).run
     : mode.mouse ? (await import('../mouse/scenario.mjs')).run
     : mode.recipient ? (await import('../keyboard/recipient.mjs')).runRecipient
@@ -132,7 +134,7 @@ async function verify() {
     : dpi ? (await import('../dpi/scenario.mjs')).run
     : (await import('./native.mjs')).smoke
   const trackedFixtures = []
-  const allowApps = mode.v030T1
+  const allowApps = pair
     ? [t1SessionMatcher(t1FixtureExe, trackedFixtures, () => processes().fixtures)]
     : uwp
       ? [/dsh-cua-fixture/i, new RegExp(`\\bUWP ${id}\\?`)]
@@ -144,7 +146,7 @@ async function verify() {
     receipt.samples = []
     let peerCaps
     function trackFixtures(list) {
-      assert.ok(mode.v030T1 && Array.isArray(list))
+      assert.ok(pair && Array.isArray(list))
       trackedFixtures.splice(0, trackedFixtures.length, ...list)
     }
     async function recheck(pid) {
@@ -159,9 +161,14 @@ async function verify() {
         assert.equal(sha(expectedPath), receipt.build.exe)
         assert.equal(sha(expectedPatch), receipt.build.patch)
         assert.equal(sha(join(root, 'plus/lib/windows.js')), receipt.build.js)
+        if (mode.v030Guard05) {
+          const protocol = 'native/bin/win-x64/CuaProtocol.dll'
+          p.protocol = sha(join(root, 'plus', protocol))
+          assert.equal(p.protocol, receipt.build.files[protocol])
+        }
       }
       assert.deepEqual(live.foreign, [])
-      if (mode.v030T1) {
+      if (pair) {
         const expected = [...trackedFixtures].sort((x, y) => x.ProcessId - y.ProcessId)
         const actual = [...live.fixtures].sort((x, y) => x.ProcessId - y.ProcessId)
         const exe = t1FixtureExe
@@ -227,13 +234,17 @@ async function verify() {
     await recheck()
     receipt.grants = cua.elicitations.map(e => e.result.action)
     if (uwp) assert.deepEqual(receipt.grants, ['accept', 'accept'])
-    else if (mode.v030T1) {
+    else if (pair) {
       assert.deepEqual(receipt.grants, ['accept'])
       assert.deepEqual(cua.elicitations[0].result.content, { decision: 'Allow for this session' })
     } else if (!dpi) assert.deepEqual(receipt.grants, ['accept'])
+    if (mode.v030Guard05) {
+      const { checkGuard05Run } = await import('../../fast-control/lab/guard05-verdict.mjs')
+      receipt.guard05.verdict = checkGuard05Run(receipt, mode)
+    }
   } finally {
     // Keep only the outcome even when application binding failed before the first action.
-    if (mode.v030T1) receipt.grants = cua.elicitations.map(e => e.result.action)
+    if (pair) receipt.grants = cua.elicitations.map(e => e.result.action)
     await cua.close()
   }
   receipt.end = await desktop()
@@ -256,6 +267,7 @@ try {
     receipt.dpi.summary = { ...parts, waivedStableMismatch: !parts.covered }
   }
   const mode = scenario(receipt.feature)
-  receipt.ok = mode.v030T1 ? receipt.t1?.ok === true : (!mode.keyboard || Object.values((mode.mouse ? receipt.mouse : mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean))
+  receipt.ok = mode.v030Guard05 ? receipt.guard05?.verdict?.functionalOk === true
+    : mode.v030T1 ? receipt.t1?.ok === true : (!mode.keyboard || Object.values((mode.mouse ? receipt.mouse : mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean))
 } catch (error) { receipt.error = error.stack }
 emit(receipt)

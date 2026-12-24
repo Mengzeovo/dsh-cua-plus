@@ -99,7 +99,11 @@ export function exportPlusInputs(repo, dir, source, driverRevision) {
   const cwd = join(dir, 'plus')
   mkdirSync(cwd)
   // Frozen backends predate the optional task model import. Preserve their original inputs.
-  const inputs = source === 'clean-head'
+  const inputs = source === v030Backends.guard05 ? [
+    ...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs',
+    ...['policy', 'program', 'service'].map(n => 'fast-control/guard/' + n + '.mjs'),
+    ...['build-guard05', 'guard05-contract', 'guard05-host', 'guard05-vm'].map(n => 'bench/fast-control/lab/' + n + '.mjs'),
+  ] : source === 'clean-head'
     ? [...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs']
     : sources
   run('git', ['archive', '--format=tar', '--output=' + tar, backendRevision, '--', ...inputs], { cwd: repo })
@@ -109,6 +113,7 @@ export function exportPlusInputs(repo, dir, source, driverRevision) {
 
 export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B, probe }) {
   assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }), '', 'unclean driver checkout')
+  if (source === v030Backends.guard05) assert.ok(!probe, 'no probe overlays on the isolated guard candidate')
   const { cwd, backendRevision } = exportPlusInputs(repo, dir, source, driverRevision)
   const names = readdirSync(cwd, { recursive: true }).filter(n => !lstatSync(join(cwd, n)).isDirectory())
     .map(name => name.replaceAll('\\', '/')).sort()
@@ -133,7 +138,7 @@ export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B
   }
   appendFileSync(log, `backend=${backendRevision} driver=${driverRevision} node=${process.version} RestoreLockedMode=true RestoreSources=local-cache\n`)
   build('cmd.exe', ['/d', '/c', 'npm', 'ci', '--offline', '--legacy-peer-deps', '--ignore-scripts', '--no-audit', '--no-fund'])
-  build(process.execPath, ['scripts/build.mjs'])
+  build(process.execPath, source === v030Backends.guard05 ? ['bench/fast-control/lab/build-guard05.mjs', backendRevision] : ['scripts/build.mjs'])
   assert.deepEqual(fingerprints(cwd, names), { ...inputs, ...Object.fromEntries(
     Object.entries(compiled ?? {}).filter(([name]) => name in inputs)) })
   if (compiled) {

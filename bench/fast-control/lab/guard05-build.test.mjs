@@ -1,0 +1,46 @@
+// Compile from the frozen export with the already available esbuild and NuGet cache. No desktop or package installation.
+import assert from 'node:assert/strict'
+import { execFileSync, spawnSync } from 'node:child_process'
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
+import { createRequire } from 'node:module'
+import { tmpdir } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+import test from 'node:test'
+import { exportPlusInputs, measurePlus, plusExe } from '../../rc4/host/plus.mjs'
+import { scenario } from '../../rc4/host/scenarios.mjs'
+
+test('guard05: compile the pinned plugin and net48 helper together without starting either', { timeout: 150000 }, t => {
+  const repo = resolve(import.meta.dirname, '../../..')
+  const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
+  const head = git('rev-parse', 'HEAD'), revision = scenario('v030-guard05').backendRevision
+  assert.notEqual(revision, scenario('v030-t1-v022').backendRevision)
+  const temp = mkdtempSync(join(tmpdir(), 'isolated-guard05-'))
+  t.after(() => rmSync(temp, { recursive: true, force: true }))
+  const dir = join(temp, 'rc4-00000000-0000')
+  mkdirSync(dir)
+  const { cwd, backendRevision } = exportPlusInputs(repo, dir, revision, head)
+  assert.equal(backendRevision, revision)
+  const main = dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir'))
+  const esbuild = createRequire(import.meta.url).resolve('esbuild', { paths: [repo, main] })
+  const entry = join(cwd, 'bench/fast-control/lab/build-guard05.mjs')
+  const script = [
+    "import { registerHooks } from 'node:module'",
+    `registerHooks({ resolve(s, ctx, next) { return next(s === 'esbuild' ? ${JSON.stringify(pathToFileURL(esbuild).href)} : s, ctx) } })`,
+    `await import(${JSON.stringify(pathToFileURL(entry).href)})`,
+  ].join('\n')
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, entry, revision], {
+    cwd, windowsHide: true, encoding: 'utf8', timeout: 120000,
+    env: { ...process.env, RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'), DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
+  })
+  assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-1800))
+  const measured = measurePlus(dir, head, {}, revision)
+  assert.equal(measured.files[plusExe], measured.exe)
+  const protocol = readFileSync(join(cwd, 'native/bin/win-x64/CuaProtocol.dll'))
+  for (const op of ['armBatchGuard', 'getBatchGuardStatus', 'cancelBatchGuard', 'disarmBatchGuard'])
+    assert.ok(protocol.includes(Buffer.from(op, 'utf16le')), 'missing candidate protocol admission: ' + op)
+  const text = readFileSync(join(cwd, 'lib/windows.js'), 'utf8')
+  for (const token of [revision, 'cua-mcp/guard05', 'armBatchGuard', 'beforeCandidateWrite', 'DSH-CUA-WIN11']) assert.ok(text.includes(token), token)
+  assert.equal(existsSync(join(cwd, 'bench/rc4/host/guest.mjs')), false)
+  assert.equal(existsSync(join(cwd, 'fast-control/guard/receipt-check.mjs')), false)
+})

@@ -9,6 +9,7 @@ export const previousDispatch = '1aba533faebd3dddbfcf394755cdbef2881f0cc1'
 export const v030Backends = Object.freeze({
   v022: 'e417c971cffff76ce776121b6bb4977cb0375591',
   integration: '7cfea443047494e2ab0e01fdce6f4de2e0fa2782',
+  guard05: 'f17ebc3fb0cd3713e98395dfd77be8fc96e34316',
 })
 
 export function requireV030Branch(branch) {
@@ -65,16 +66,24 @@ export function t1SessionMatcher(exe, tracked, liveFixtures) {
 }
 
 export function launchAllowed(mode, nativeFixtureExe, t1FixtureExe) {
-  return mode?.v030T1 ? [t1FixtureExe] : [nativeFixtureExe]
+  return mode?.v030T1 || mode?.v030Guard05 ? [t1FixtureExe] : [nativeFixtureExe]
 }
 
 export function v030ExtraSources(mode) {
   assert.equal(mode?.v030, true, 'v030ExtraSources only for v030 modes')
   if (mode.labKind === 'form') return []
-  if (mode.labKind === 't1') return [
+  const fixture03 = [
     'bench/fast-control/interference/Fixture03.cs',
     'bench/fast-control/interference/lab-unattended/t1-guard.mjs',
     'bench/fast-control/interference/lab-unattended/t1-scene.mjs',
+  ]
+  if (mode.labKind === 't1') return fixture03
+  if (mode.labKind === 'guard05') return [
+    ...fixture03,
+    'fast-control/guard/policy.mjs',
+    'bench/fast-control/lab/guard05-contract.mjs',
+    'bench/fast-control/lab/guard05-verdict.mjs',
+    'bench/fast-control/lab/guard05-scene.mjs',
   ]
   throw new Error('unregistered v030 labKind')
 }
@@ -83,6 +92,7 @@ export function scenario(feature) {
   if (feature === 'v030-form-v022') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, labKind: 'form', backendRevision: v030Backends.v022 }
   if (feature === 'v030-form-integration') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, labKind: 'form', backendRevision: v030Backends.integration }
   if (feature === 'v030-t1-v022') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030T1: true, labKind: 't1', backendRevision: v030Backends.v022 }
+  if (feature === 'v030-guard05') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Guard05: true, labKind: 'guard05', backendRevision: v030Backends.guard05 }
   if (feature === 'builtin-native') return { partition: '02', keyboard: false, plus: false, backendRevision: null }
   if (feature === 'plus-keyboard') return { partition: '03', keyboard: true, plus: true, backendRevision: revisions.B }
   if (feature === 'plus-dpi') return { partition: '10', keyboard: false, plus: true, backendRevision: revisions.B }

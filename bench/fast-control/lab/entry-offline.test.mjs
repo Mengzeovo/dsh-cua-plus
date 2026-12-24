@@ -198,6 +198,7 @@ for (const [feature, expectedBackend, kind] of [
   ['v030-form-v022', 'e417c971cffff76ce776121b6bb4977cb0375591', 'form'],
   ['v030-form-integration', '7cfea443047494e2ab0e01fdce6f4de2e0fa2782', 'form'],
   ['v030-t1-v022', 'e417c971cffff76ce776121b6bb4977cb0375591', 't1'],
+  ['v030-guard05', 'f17ebc3fb0cd3713e98395dfd77be8fc96e34316', 'guard05'],
 ]) {
   test(`临时非 worktree 全编排零子进程走通：${feature}`, () => {
     const { sb, r, callsLog, sourcesJson } = runOrchestrator(feature)
@@ -213,7 +214,26 @@ for (const [feature, expectedBackend, kind] of [
     const replayOut = verifyEvidenceDir(evDir)
     assert.equal(replayOut.ok, true)
     assert.equal(replayOut.backendRevision, expectedBackend)
-    if (kind === 't1') {
+    if (kind === 'guard05') {
+      assert.equal(replayOut.scope, 'guard05-unattended')
+      assert.equal(replayOut.functionalOk, true)
+      assert.equal(replayOut.safetyVerdict, 'not-assessed')
+      assert.equal(replayOut.realRunPoolCount, 0)
+      const readJ = f => JSON.parse(readFileSync(join(evDir, f), 'utf8'))
+      const images = { 'a.png': readFileSync(join(evDir, 'a.png')), 'b.png': readFileSync(join(evDir, 'b.png')) }
+      for (const mutate of [
+        g => g.guard05.result.report.nativeGuardEvents.splice(2, 1), g => g.guard05.result.report.guardDisarmed = false,
+        g => g.guard05.result.report.steps[0].attempts[0].foregroundChanged = null, g => g.guard05.result.prefixes[1].B--,
+        g => g.guard05.streams.B[2].valueHash = 'bad', g => g.guard05.streams.A[1].foregroundHwnd++,
+        g => g.guard05.request.hostPid++, g => g.samples[1].fixtures[0].ProcessId++, g => g.grants.push('accept'),
+        g => g.samples[1].protocol = '0'.repeat(64), g => g.guard05.result.backendRevision = 'a'.repeat(40),
+        g => g.guard05.result.report.steps[0].attempts[0].dispatchAt = 1234, g => g.build.exe = '1'.repeat(64),
+      ]) {
+        const report = readJ('report.json'), rawGuest = readJ('guest.json')
+        mutate(rawGuest); mutate(report.guest)
+        assert.throws(() => checkV030EvidenceFiles({ dirName: report.id, report, doctor: readJ('doctor.json'), rawGuest, images }))
+      }
+    } else if (kind === 't1') {
       assert.equal(replayOut.t1CompleteSafetyPass, false)
       assert.notEqual(replayOut.judgeVerdict, 'pass')
       assert.equal(replayOut.realRunPoolCount, 0)
@@ -230,13 +250,26 @@ for (const [feature, expectedBackend, kind] of [
     assert.ok(calls.some(c => c.exe === 'E:/VMware/vmrun.exe'))
     assert.ok(calls.some(c => c.exe === 'pwsh.exe'), 'guest powershell command was constructed and dispatched to run')
     const sources = JSON.parse(readFileSync(sourcesJson, 'utf8'))
-    const guestDynamic = sb.mode.v030T1
+    const guestDynamic = kind === 'guard05'
+      ? ['../../fast-control/lab/guard05-scene.mjs', './plus.mjs', '../../harness/desktop.mjs', '../../harness/dsh-mcp.mjs']
+      : sb.mode.v030T1
       ? ['../../fast-control/interference/lab-unattended/t1-scene.mjs', './plus.mjs', '../../harness/desktop.mjs', '../../harness/dsh-mcp.mjs']
       : ['./native.mjs', './plus.mjs', '../../harness/desktop.mjs', '../../harness/dsh-mcp.mjs']
     assertBundleClosure(sources, sb.stage, guestDynamic)
     rmSync(sb.base, { recursive: true, force: true })
   })
 }
+
+test('guard05: missing first receipt must retain the failure and clean both sides', () => {
+  const { sb, r } = runOrchestrator('v030-guard05', { OFFLINE_LOST_WRITE: '1' })
+  assert.notEqual(r.status, 0)
+  const dir = join(sb.main, '.scratch/v0.3.0-fast-control/evidence/lab')
+  const ev = join(dir, readdirSync(dir)[0])
+  const report = JSON.parse(readFileSync(join(ev, 'report.json'), 'utf8'))
+  assert.ok(!report.ok && report.error && report.cleanup.cleaned && report.hostCleaned)
+  assert.ok(existsSync(join(ev, 'guest.json')) && !existsSync(join(ev, 'transfer')))
+  assert.throws(() => verifyEvidenceDir(ev))
+})
 
 test('临时编排负例：T1 伪造 dispatchAt 或 launch.allowed 错误时失败且保留失败回执并清理', () => {
   for (const [envKey, val] of [['OFFLINE_CORRUPT_T1', '1'], ['OFFLINE_WRONG_ALLOWED', '1']]) {

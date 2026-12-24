@@ -1,6 +1,6 @@
 # 05 批内接管保护（fast-control/guard）
 
-本目录实现「受权批内最短两步路径」的**离线组件 harness** 与四层让权保护。当前安全结论不变：**生产普通 CUA 完全不含守卫代码、伪配置或服务挂载**；只有隔离离线测试显式安装守卫入口，且任务自身仍需 `optIn: { enabled: true, source: "explicit-task-optin" }`。本文件不构成 05 实机验收通过，也**不放行 06**。注意下方 PowerShell/测试代码片段中的字段名若在源码引用为单引号，语义完全一致。
+本目录实现受权批内最短两步路径与四层让权保护。**普通构建不含守卫或启用开关。** 只有离线测试和专用隔离候选会构造守卫，任务还须显式选择 `optIn: { enabled: true, source: "explicit-task-optin" }`。这不是 05 实机验收通过的证据，**不放行 06**。
 
 ## 1. 生产零守卫与离线入口边界
 
@@ -10,11 +10,12 @@
 - **离线组件入口**：`installFastControlGuard(ctx, { enabled: true, nativeBridge, provenanceKind: "offline-real-component", transportLabel? }).runTwoStep({ taskId, optIn, appHandle, windowId, steps: [step1, step2], waitBeforeSecond?, deadlineMs?, busyRetry?, agent, signal? })`。
   - 由宿主在构造守卫时固定入口：通用测试用 `run_code`，`dedicatedCua: true` 使用 `cua_run_code`。预检和两步程序都经原 Agent 的 `tools.execute` 与原授权通道；不可由任务指定工具，失败不换入口。程序用局部作用域，避免覆盖专用环境内的同名变量。
   - 专用离线对照使用 rc.4 的原生工具注册器、持久 CUA 程序和 C# 线探针：只观察 A、B，正常时两次写 B 同一字段，另验步间接管及第二次请求到达后写前拦下。它不含虚拟机控制器、真实窗口收件或人工接管。
+- **封闭候选 `v030-guard05`**：由既有控制器锁定完整提交，单次会话只允许两台受控窗口进程。通过原 Agent 完成只读观察再执行两次 B 填写，不点击确认。单次请求、每步独立收件前缀、当前快照、前台 A、守卫事件及清理均须核对。未获单次许可不启用虚拟机；采样不等于连续观测。
 - **原生守卫桥（仅隔离测试显式构造）**：`upstream/computer-use/cua-windows/src/batch-guard-bridge.ts` 的 `installBatchGuardBridge`（保留导出供离线 harness 使用，生产 `index.ts` 不引用）。懒创建独立控制连接（`recentActivityWindowMs: "off"`，串行队列，绝不调用 `takeWindowActivity`）。
-- **原生线协议方法**（`native/entry/DesktopExecutor.BatchGuard.cs`）：`armBatchGuard { appHandle, windowId, snapshotId, durationMs }`（1000–120000ms，严格拒绝多余字段）、`getBatchGuardStatus`/`disarmBatchGuard`/`cancelBatchGuard { guardId }`。
+- **私有控制请求**：`armBatchGuard { appHandle, windowId, snapshotId, durationMs }`（1000–120000ms）、`getBatchGuardStatus { guardId }`、`disarmBatchGuard { guardId }`、`cancelBatchGuard { guardId, reason, category }`。全部经 `WireJson` 与 `NativeRequest.Parse`；禁止额外字段、`prepare` 和缺失绑定。
 - **生产原生构建级硬关闭**：
-  - 测试专用编译常量 `CUA_BATCH_GUARD_HARNESS` 只在离线测试工程 `Protocol.Tests.csproj` 定义；生产 `CuaWindows.csproj` 与 `scripts/build.mjs` 均不定义，也没有请求字段/配置项/环境变量开关。
-  - 未定义该常量时，`BatchGuard.cs`、`DesktopExecutor.BatchGuard.cs` 全部内容与 `DesktopExecutor`/`DesktopActivity`/`WindowInputMonitor` 中的 `#if` 接线在编译期移除；生产收到 `armBatchGuard` 等未知方法名按原路径抛 `NativeFailure("UNSUPPORTED", ...)`。
+  - `Protocol.Tests.csproj` 自身定义 `CUA_BATCH_GUARD_HARNESS`，不自动传递给引用的协议项目。隔离候选和 `Guard05` 配置的正式测试显式把编译常量传给两个项目；生产构建脚本和项目均不设置。
+  - `BatchGuardAdmission` 只在隔离构建中向嵌入协议的 `oneOf` 补充四个严格的控制请求，未改生成文件。普通协议直接在 `NativeRequest.Parse` 以 `INVALID_ARGUMENT` 拒绝这些请求，执行器也不包含守卫代码。
   - 剥离 `#if` 常量块后的 `DesktopExecutor.cs`/`DesktopActivity.cs`/`WindowInputMonitor.cs` 与 v0.2.2 基线 `c93a15f` **逐字符一致**（测试强制断言）。
   - `batch-guard-bridge.ts` 的 TS 类型声明合并中 `Context.cuaBatchGuard` 可选声明仅在该离线文件内，生产打包图不含该文件。
 
@@ -101,9 +102,12 @@ $dotnet = Join-Path $env:DOTNET_ROOT "dotnet.exe"
 & $dotnet build upstream/computer-use/cua-windows/native/tests/Protocol.Tests.csproj --source C:\offline-nonexistent-feed --ignore-failed-sources -p:NuGetAudit=false --nologo -v:q
 # 运行原生离线检查，当前 shell 需设 DOTNET_ROOT
 & upstream/computer-use/cua-windows/native/.build/Protocol.Tests/bin/Debug/net10.0-windows10.0.19041/Protocol.Tests.exe
+# 使用同一正式项目和静态项目引用，在独立配置下验证候选协议，不启动桌面助手
+& $dotnet build upstream/computer-use/cua-windows/native/tests/Protocol.Tests.csproj -c Guard05 -p:DefineConstants=CUA_BATCH_GUARD_HARNESS --source C:\offline-nonexistent-feed --ignore-failed-sources -p:RestoreLockedMode=true -p:NuGetAudit=false --nologo -v:q
+& $dotnet upstream/computer-use/cua-windows/native/.build/Protocol.Tests/bin/Guard05/net10.0-windows10.0.19041/Protocol.Tests.dll --guard05-admission
 # TS 真实打包检查（生产零守卫 + 检测器自证反例 + 离线 harness 单独打包）
 node bench/fast-control/guard/verify-ts-build.mjs
-# 守卫全部测试（干净检出自动构建探针；有 DSH 锚点期望 60 项全过）
+# 守卫全部测试（自动构建 Guard05 探针，控制请求也经正式协议校验）
 node --test bench/fast-control/guard/*.test.mjs
 # 03 离线回归（未改 03，期望 63 项全过）
 node --test bench/fast-control/interference/*.test.mjs
