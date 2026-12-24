@@ -8,12 +8,13 @@ const dir = import.meta.dirname
 const csPath = join(dir, 'Fixture03.cs')
 const csc = 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 
-test('Fixture03.cs 用 .NET Framework csc 离线编译通过（/target:library 不启动窗口）', (t) => {
+for (const guard05 of [false, true]) test('Fixture03.cs 离线编译，不启动窗口：' + (guard05 ? '05' : '03'), (t) => {
   if (!existsSync(csc)) { t.skip('本机无 .NET Framework csc.exe，留待客户机编译'); return }
   const tmp = join(dir, '.tmp-csc-' + process.pid)
   try {
     mkdirSync(tmp, { recursive: true })
     const r = spawnSync(csc, [
+      ...(guard05 ? ['/define:GUARD05_FIXTURE'] : []),
       '/nologo', '/target:library', '/codepage:65001', '/platform:anycpu',
       '/out:' + join(tmp, 'Fixture03.dll'),
       '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
@@ -24,6 +25,12 @@ test('Fixture03.cs 用 .NET Framework csc 离线编译通过（/target:library �
   } finally {
     rmSync(tmp, { recursive: true, force: true })
   }
+})
+
+test('05 靶子记录前台进程归属，不抓取其他窗口标题或主动切换', () => {
+  const src = readFileSync(csPath, 'utf8')
+  for (const marker of ['GetWindowThreadProcessId', 'foregroundPid', 'foregroundProcess', 'ShowWithoutActivation']) assert.ok(src.includes(marker), marker)
+  assert.doesNotMatch(src, /GetWindowText|MainWindowTitle|SetActiveWindow|BringWindowToTop|AttachThreadInput/)
 })
 
 test('Fixture03 靶子源码含 A/B/归属模态/无关弹窗/重建/延迟控件与哈希脱敏回执，且无系统输入注入', () => {

@@ -9,13 +9,15 @@ export function guard05Sample({ id, archive, exe, backendRevision, now = 5000 })
   const states = text => Object.fromEntries(['A', 'B'].map(role => [role, { ...windows[role], appHandle,
     tree: `- [1/${role === 'B' ? 2 : 1}] Edit valueWritable=true = "${role === 'B' ? text : ''}" automationId="text${role}"`,
   }]))
-  const event = (role, seq, field, via, tick) => ({ ...windows[role], windowHwnd: windows[role].hwnd, role, field, via, seq, tick, wall: now, foregroundHwnd: 9001, controlHwnd: role === 'B' ? 9101 : 0 })
-  const start = role => [event(role, 1, 'ready', 'Shown', 100), event(role, 2, 'pulse', 'Sample', 110)]
+  const event = (role, seq, field, via, tick) => ({ ...windows[role], windowHwnd: windows[role].hwnd, role, field, via, seq, tick, wall: now, foregroundHwnd: 9001, foregroundPid: 101, controlHwnd: role === 'B' ? 9101 : 0 })
+  const start = (role, tick) => [event(role, 1, 'ready', 'Shown', tick), event(role, 2, 'pulse', 'Sample', tick + 10)]
   const write = (seq, text, tick) => ({ ...event('B', seq, 'textB', 'TextChanged', tick), hwnd: 9101, valueHash: tokenHash(text), valueLen: text.length })
-  const streams = { A: start('A'), B: [...start('B'), write(3, first, 122), write(4, second, 125)] }
-  const request = { id, hostPid, archive, backendRevision, windows, appHandle, issuedAt: now }
+  const streams = { A: [...start('A', 100), event('A', 3, 'pulse', 'Sample', 320), event('A', 4, 'pulse', 'Sample', 530)],
+    B: [...start('B', 600), write(3, first, 622), write(4, second, 625)] }
+  const baseline = { firstSeq: 1, stableSeq: 4, tick: 530 }
+  const request = { id, hostPid, archive, backendRevision, windows, baseline, appHandle, issuedAt: now }
   const kinds = ['arm', 'request-bound', 'write-check', 'self-dispatch', 'request-bound', 'write-check', 'self-dispatch', 'disarm']
-  const nativeGuardEvents = kinds.map((kind, i) => ({ windowId, kind, seq: i + 1, atMs: 120 + i, actorKind: i === 0 || i === 7 ? 'control' : 'task-self' }))
+  const nativeGuardEvents = kinds.map((kind, i) => ({ windowId, kind, seq: i + 1, atMs: 620 + i, actorKind: i === 0 || i === 7 ? 'control' : 'task-self' }))
   const ack = { method: 'setValue', dispatched: true, foregroundChanged: false }
   const report = { appHandle, windowId, taskId: 'guard05-' + id, outcome: 'verified-completed', stopReason: null, stopCategory: null,
     provenance: { kind: 'isolated-vm-candidate', transportLabel: 'cua-mcp/guard05' },
@@ -28,9 +30,9 @@ export function guard05Sample({ id, archive, exe, backendRevision, now = 5000 })
     businessCallIds: ['c1', 'c3'], treeReads: [1, 2, 3].map(i => ({ windowId, treeLength: 250, snapshotId: 's' + i })),
     steps: [1, 2].map(step => ({ method: 'setValue', step, verified: true, lastVerifiedStepCandidate: true, attempts: [{ ...ack, snapshotId: 's' + step, attempt: 0 }] })),
   }
-  const prefixes = [1, 2].map(i => ({ A: 2, B: i + 1, checkedAt: now, snapshotId: 's' + i }))
+  const prefixes = [1, 2].map(i => ({ A: 4, B: i + 1, checkedAt: now, snapshotId: 's' + i }))
   const result = { id, hostPid, backendRevision, target: '1/2', prefixes, report }
   const verdict = { scope: 'guard05-unattended', functionalOk: true, t1CompleteSafetyPass: false, safetyVerdict: 'not-assessed',
     realRunPoolCount: 0, speedClaim: false, writesA: 0, writesB: 2, modelCalls: 0, humanInterventionTested: false }
-  return { before: states(''), after: states(second), streams, request, result, verdict, exe, closed: true }
+  return { before: states(''), after: states(second), streams, setup: { status: 'ready', baseline }, request, result, verdict, exe, closed: true }
 }

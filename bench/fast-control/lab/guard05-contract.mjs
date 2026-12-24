@@ -32,33 +32,90 @@ export function textTarget05(state, b, expectedValue) {
   return elementId
 }
 
-// Raw streams keep their own sequence numbers. A timer sample is not continuous monitoring.
-export function checkPrefix05(id, windows, streams, count, now) {
+const positive = n => Number.isSafeInteger(n) && n > 0
+const staleMs = 1500
+export const setupLimit05 = 5000
+
+// Shown identifies the fixture, not the desktop foreground. Never trim the startup rows.
+function checkStream(id, role, w, events, now) {
+  assert.equal(w.title, 'D5' + role + ' ' + id)
+  assert.ok(positive(w.pid) && positive(w.hwnd) && w.windowId === String(w.hwnd))
+  const shown = events.filter(e => e.field === 'ready' && e.via === 'Shown')
+  assert.ok(shown.length === 1 && shown[0].hwnd === w.hwnd, 'missing or repeated Shown')
+  const ready = shown[0]
+  let lastPulse
+  for (const [i, e] of events.entries()) {
+    assert.ok(e.pid === w.pid && e.role === role && e.title === w.title && e.windowHwnd === w.hwnd, 'fixture identity changed')
+    assert.ok(e.seq === i + 1 && positive(e.tick) && positive(e.wall) && (!i || e.tick >= events[i - 1].tick), 'invalid fixture sequence')
+    assert.ok(positive(e.foregroundHwnd) && positive(e.foregroundPid), 'unknown foreground owner')
+    if (e.seq >= ready.seq) assert.equal(e.controlHwnd, ready.controlHwnd, 'fixture control rebuilt')
+    if (e.seq > ready.seq) assert.ok(e.tick - (lastPulse ?? ready).tick < staleMs, 'fixture monitor gap')
+    if (e.field === 'pulse' && e.via === 'Sample') {
+      assert.ok(e.seq > ready.seq && e.hwnd === w.hwnd && (!lastPulse || e.tick > lastPulse.tick))
+      lastPulse = e
+    }
+  }
+  if (now !== undefined) {
+    const age = now - (lastPulse ?? ready).wall
+    assert.ok(age >= 0 && age < staleMs, 'fixture monitor stale')
+  }
+  return { ready, lastPulse }
+}
+
+const passive = e => ['ready/Shown', 'pulse/Sample', 'focus/GotFocus', 'focus/LostFocus'].includes(e.field + '/' + e.via)
+
+// Only one natural handoff to A is allowed. Once seen, even a brief loss is terminal.
+// The same earliest baseline is derived by the guest, both write checks and replay.
+export function baseline05(id, A, events, now) {
+  const { ready } = checkStream(id, 'A', A, events, now)
+  let firstSeq, firstPulse, baseline, initial, pulses = 0
+  let handoffPending = ready.foregroundHwnd !== A.hwnd
+  for (const e of events) {
+    if (!baseline) assert.ok(e.tick - ready.tick < setupLimit05, 'A startup timed out')
+    if (e.foregroundHwnd !== A.hwnd) {
+      assert.ok(!firstSeq, 'A lost foreground')
+      initial ??= e
+      assert.ok(e.foregroundPid !== A.pid && e.foregroundHwnd === initial.foregroundHwnd &&
+        e.foregroundPid === initial.foregroundPid, 'unexpected foreground before A acquisition')
+    } else {
+      assert.equal(e.foregroundPid, A.pid, 'A foreground PID mismatch')
+      firstSeq ??= e.seq
+    }
+    if (e.field === 'foreground' && e.via === 'Foreground') {
+      assert.ok(handoffPending && e.seq > ready.seq && e.fromHwnd === ready.foregroundHwnd &&
+        e.toHwnd === A.hwnd && e.hwnd === A.hwnd && e.foregroundHwnd === A.hwnd, 'unexpected foreground transition')
+      handoffPending = false
+    } else {
+      assert.ok(passive(e), 'unexpected A event: ' + e.via)
+    }
+    if (e.via === 'Sample' && firstSeq) {
+      assert.ok(!handoffPending, 'missing foreground transition to A')
+      firstPulse ??= e
+      if (++pulses >= 3 && e.tick - firstPulse.tick >= 400) baseline ??= { firstSeq, stableSeq: e.seq, tick: e.tick }
+    }
+  }
+  return baseline ?? null
+}
+
+export function checkPrefix05(id, windows, streams, count, now, baseline) {
   const { A, B } = windows
   assert.ok(A.pid !== B.pid && A.hwnd !== B.hwnd)
+  const observed = baseline05(id, A, streams.A, now)
+  assert.ok(observed, 'A foreground not ready')
+  assert.deepEqual(baseline, observed, 'A baseline mismatch')
+  const { ready, lastPulse } = checkStream(id, 'B', B, streams.B, now)
+  assert.ok(lastPulse && positive(ready.controlHwnd))
+  // Both windows use the same guest GetTickCount64. Equal ticks don't establish order.
+  assert.ok(streams.B[0].tick > observed.tick, 'B opened before stable A')
   const expected = values05(id).slice(0, count)
   const writes = []
-  for (const role of ['A', 'B']) {
-    const w = windows[role], events = streams[role]
-    assert.equal(w.title, 'D5' + role + ' ' + id)
-    assert.ok([w.pid, w.hwnd].every(n => Number.isSafeInteger(n) && n > 0) && w.windowId === String(w.hwnd))
-    const ready = events.filter(e => e.field === 'ready' && e.via === 'Shown')
-    assert.ok(ready.length === 1 && ready[0].hwnd === w.hwnd)
-    if (role === 'B') assert.ok(Number.isSafeInteger(ready[0].controlHwnd) && ready[0].controlHwnd > 0)
-    const samples = events.filter(e => e.field === 'pulse' && e.via === 'Sample')
-    assert.ok(samples.length && Number.isSafeInteger(samples.at(-1).wall))
-    if (now !== undefined) assert.ok(now >= samples.at(-1).wall && now - samples.at(-1).wall < 1500, 'fixture monitor stale')
-    for (const [i, e] of events.entries()) {
-      assert.ok(e.pid === w.pid && e.role === role && e.title === w.title && e.windowHwnd === w.hwnd)
-      assert.ok(e.seq === i + 1 && Number.isSafeInteger(e.tick) && (!i || e.tick >= events[i - 1].tick))
-      if (e.seq >= ready[0].seq) assert.equal(e.controlHwnd, ready[0].controlHwnd, 'fixture control rebuilt')
-      if (e.seq >= ready[0].seq) assert.equal(e.foregroundHwnd, A.hwnd, 'A not in foreground')
-      if (e.via === 'TextChanged') {
-        assert.ok(role === 'B' && e.field === 'textB' && e.seq > ready[0].seq && e.hwnd > 0 && e.hwnd === ready[0].controlHwnd)
-        writes.push(e)
-      } else {
-        assert.ok(['ready/Shown', 'pulse/Sample', 'focus/GotFocus', 'focus/LostFocus'].includes(e.field + '/' + e.via), 'unexpected fixture event: ' + e.via)
-      }
+  for (const e of streams.B) {
+    assert.ok(e.foregroundHwnd === A.hwnd && e.foregroundPid === A.pid, 'A not in foreground')
+    if (e.via === 'TextChanged') {
+      assert.ok(e.field === 'textB' && e.seq > ready.seq && e.hwnd === ready.controlHwnd)
+      writes.push(e)
+    } else {
+      assert.ok(passive(e), 'unexpected B event: ' + e.via)
     }
   }
   assert.deepEqual(writes.map(e => [e.valueHash, e.valueLen]), expected.map(value => [createHash('sha256').update(value).digest('hex').slice(0, 16), value.length]))

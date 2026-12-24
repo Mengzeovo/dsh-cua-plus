@@ -45,7 +45,7 @@ export function installGuard05Vm(ctx, config, native, runtime, backendRevision) 
     }
     const now = Date.now()
     assert.ok(now >= request.issuedAt && now - request.issuedAt < 30000)
-    checkPrefix05(id, request.windows, streams, index, now)
+    checkPrefix05(id, request.windows, streams, index, now, request.baseline)
     return { A: streams.A.length, B: streams.B.length, checkedAt: now }
   }
   installGuard05Request(ctx, bridge, {

@@ -24,9 +24,8 @@ export function compileFixture(guard05 = false) {
   return { root, exe }
 }
 
-export async function startFixture(exe, roleArg, title, x, mirror) {
+export async function startFixture(exe, roleArg, title, x, mirror, events = []) {
   const child = spawn(exe, [roleArg, title, String(x), '60', '430', '320'], { stdio: ['ignore', 'pipe', 'pipe'] })
-  const events = []
   let stderr = '', rlClosed = false
   child.stderr.setEncoding('utf8').on('data', d => { stderr = (stderr + d).slice(-20000) })
   const rl = createInterface({ input: child.stdout })

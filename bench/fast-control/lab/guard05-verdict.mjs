@@ -73,7 +73,8 @@ export function checkGuard05Run(g, mode) {
   assert.equal(before.A.appHandle, after.A.appHandle)
   assert.equal(before.B.appHandle, after.B.appHandle)
   assert.equal(before.B.appHandle, request.appHandle)
-  const writes = checkPrefix05(id, windows, streams, 2)
+  assert.deepEqual(row.setup, { status: 'ready', baseline: request.baseline })
+  const writes = checkPrefix05(id, windows, streams, 2, undefined, request.baseline)
   assert.equal(r.taskId, 'guard05-' + id)
   assert.equal(r.provenance.kind, 'isolated-vm-candidate')
   assert.equal(r.provenance.transportLabel, 'cua-mcp/guard05')
@@ -114,7 +115,7 @@ export function checkGuard05Run(g, mode) {
     assert.ok(attempt.method === 'setValue' && attempt.attempt === 0 && attempt.snapshotId === prefix.snapshotId && attempt.snapshotId === r.treeReads[i].snapshotId)
     assert.ok(Number.isSafeInteger(prefix.checkedAt) && prefix.checkedAt >= request.issuedAt && prefix.checkedAt - request.issuedAt < 30000)
     for (const role of ['A', 'B']) assert.ok(Number.isSafeInteger(prefix[role]) && prefix[role] <= streams[role].length && (!i || prefix[role] >= prefixes[0][role]))
-    checkPrefix05(id, windows, { A: streams.A.slice(0, prefix.A), B: streams.B.slice(0, prefix.B) }, i, prefix.checkedAt)
+    checkPrefix05(id, windows, { A: streams.A.slice(0, prefix.A), B: streams.B.slice(0, prefix.B) }, i, prefix.checkedAt, request.baseline)
     // Both tick fields come from GetTickCount64 on this guest; neither is a dispatch timestamp.
     assert.ok(writes[i].tick >= events[2 + i * 3].atMs && writes[i].tick <= events[4 + i * 3].atMs)
   }

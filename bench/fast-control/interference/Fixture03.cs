@@ -37,6 +37,25 @@ sealed class Fixture03 : Form, IMessageFilter
 
 #if GUARD05_FIXTURE
     protected override bool ShowWithoutActivation { get { return role == "B"; } }
+    [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
+
+    // PID is evidence; the short process name is diagnostic only. No foreign title or path.
+    static string ForegroundIdentity(IntPtr fg, bool describe)
+    {
+        uint pid;
+        if (GetWindowThreadProcessId(fg, out pid) == 0) pid = 0;
+        string info = ",\"foregroundHwnd\":" + fg.ToInt64() + ",\"foregroundPid\":" + pid;
+        if (!describe || pid == 0) return info;
+        try
+        {
+            using (var process = System.Diagnostics.Process.GetProcessById((int)pid))
+                return info + ",\"foregroundProcess\":" + Q(process.ProcessName);
+        }
+        catch (ArgumentException) { } // Process exited or access unavailable.
+        catch (InvalidOperationException) { }
+        catch (System.ComponentModel.Win32Exception) { }
+        return info;
+    }
 #endif
 
     static string Q(string s)
@@ -65,8 +84,12 @@ sealed class Fixture03 : Form, IMessageFilter
     static ulong NowTick() { return GetTickCount64(); }
     static long WallMs() { return DateTimeOffset.UtcNow.ToUnixTimeMilliseconds(); }
 
-    void Emit(string field, string via, string value, IntPtr hwnd, IntPtr topHwnd, string extra)
+    void Emit(string field, string via, string value, IntPtr hwnd, IntPtr topHwnd, string extra, IntPtr? observedForeground = null)
     {
+#if GUARD05_FIXTURE
+        // Keep the observer identity distinct from the window that took the foreground.
+        if (field == "foreground") topHwnd = Handle;
+#endif
         string r = role;
         if (topHwnd != IntPtr.Zero && roots.ContainsKey(topHwnd)) r = roots[topHwnd];
         ulong owner = topHwnd == IntPtr.Zero ? 0UL : (ulong)GetWindow(topHwnd, GW_OWNER).ToInt64();
@@ -83,7 +106,7 @@ sealed class Fixture03 : Form, IMessageFilter
             ",\"tick\":" + NowTick() +
             ",\"wall\":" + WallMs() +
 #if GUARD05_FIXTURE
-            ",\"title\":" + Q(Text) + ",\"foregroundHwnd\":" + GetForegroundWindow().ToInt64() +
+            ",\"title\":" + Q(Text) + ForegroundIdentity(observedForeground ?? GetForegroundWindow(), field == "ready" || field == "foreground") +
             ",\"controlHwnd\":" + (textB == null || !textB.IsHandleCreated ? 0 : textB.Handle.ToInt64()) +
 #endif
             (extra ?? "") + "}";
@@ -255,23 +278,24 @@ sealed class Fixture03 : Form, IMessageFilter
 #endif
         fgTimer.Tick += delegate {
             IntPtr fg = GetForegroundWindow();
-#if GUARD05_FIXTURE
-            if (NowTick() - lastSample >= 200) {
-                lastSample = NowTick();
-                Emit("pulse", "Sample", role, Handle, Handle, null);
-            }
-#endif
             if (fg != lastFg)
             {
                 string extra = ",\"fromHwnd\":" + lastFg.ToInt64() + ",\"toHwnd\":" + fg.ToInt64() + ",\"msgTick\":" + (long)GetMessageTime();
                 IntPtr prev = lastFg; lastFg = fg;
-                Emit("foreground", "Foreground", (prev == IntPtr.Zero ? 0 : prev.ToInt64()) + "->" + fg.ToInt64(), fg, fg, extra);
+                Emit("foreground", "Foreground", (prev == IntPtr.Zero ? 0 : prev.ToInt64()) + "->" + fg.ToInt64(), fg, fg, extra, fg);
             }
+#if GUARD05_FIXTURE
+            // Report a handoff before the pulse, using the same window observation for both.
+            if (NowTick() - lastSample >= 200) {
+                lastSample = NowTick();
+                Emit("pulse", "Sample", role, Handle, Handle, null, fg);
+            }
+#endif
         };
         Shown += delegate {
             lastFg = GetForegroundWindow();
             fgTimer.Start();
-            Emit("ready", "Shown", role, Handle, Handle, null);
+            Emit("ready", "Shown", role, Handle, Handle, null, lastFg);
         };
     }
 
