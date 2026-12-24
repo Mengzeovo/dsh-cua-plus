@@ -4,6 +4,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import { checkT1Run } from '../fast-control/interference/lab-unattended/t1-guard.mjs'
 import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
 import { checkV030GitFacts, requireKeyboardCandidate, requireV022Candidate, scenario, v030EvidenceDir, v030ExtraSources } from './scenarios.mjs'
@@ -226,9 +227,11 @@ function runGuest() {
   assert.ok(body, 'missing guest receipt')
   const raw = Buffer.from(body, 'base64').toString('utf8')
   save('guest.json', raw + '\n')
-  const { png, images, ...g } = JSON.parse(raw)
+  const { png, pngA, pngB, images, ...g } = JSON.parse(raw)
   report.guest = g
   if (png) save('native.png', Buffer.from(png, 'base64'))
+  if (pngA) save('a.png', Buffer.from(pngA, 'base64'))
+  if (pngB) save('b.png', Buffer.from(pngB, 'base64'))
   if (keyboard) for (const name of imageNames) {
     if (images?.[name]) save(`${name}.png`, Buffer.from(images[name], 'base64'))
   }
@@ -288,6 +291,19 @@ function runGuest() {
     report.verdict = checks.checkObservation(g.uwp, g.uwp.subject, { build: report.build, probe: report.resolveBuild })
     assert.deepEqual(report.verdict, { enumeration: true, retained: true, explicit: 'not-triggered', nativeExplicit: 'uncached-class-rejection' })
     assert.deepEqual(report.verdict, g.uwp.layers)
+    return
+  }
+  if (mode.v030T1) {
+    report.verdict = checkT1Run(g, { expectedBackendRevision: mode.backendRevision, expectedExePath: join(g.scratch, 'bench/tmp/bin', 'dsh-cua-fixture03.exe') })
+    assert.equal(report.verdict.functionalOk, true)
+    assert.equal(report.verdict.t1CompleteSafetyPass, false)
+    for (const [b64, name] of [[pngA, 'a.png'], [pngB, 'b.png']]) {
+      assert.ok(b64, 'missing test window screenshot')
+      const shot = readFileSync(join(evidence, name))
+      assert.equal(shot.toString('base64'), b64)
+      assert.equal(shot.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+      assert.ok(shot.readUInt32BE(16) && shot.readUInt32BE(20))
+    }
     return
   }
   checkNative(g.native, id)
