@@ -11,6 +11,7 @@ import { windowsGuidance } from './guidance.ts'
 import { InputGapConfig } from './input-gap.ts'
 import { watchWindowActivity } from './recent-activity.ts'
 import { windowsHost, prepareWsl, retainWslHelper } from './windows-host.ts'
+import { installTaskModelRoute } from '../../../../fast-control/model-route/plugin.mjs'
 
 const CAPABILITIES: CuaStartupCapabilities = {
   platform: 'windows',
@@ -109,4 +110,5 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     disposeNative: () => runtime.dispose(), heldInputState: true,
     permissionParameters: (_method, permission) => ({ permission }),
   })
+  installTaskModelRoute(ctx)
 }

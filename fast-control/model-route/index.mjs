@@ -224,17 +224,24 @@ export function createModelRouteManager(host, options = {}) {
     const now = readDedicatedCounter()
     return now !== null && since !== null && now >= since ? now - since : null
   }
-  let taskCounter = 0
   let managerClosed = false
   const manager = {
-    startTask({ taskId, mainRoute, grant: rawGrant } = {}) {
+    startTask({ taskId, mainRoute, grant: rawGrant, agent, signal: taskSignal } = {}) {
+      // The Windows entry never accepts a caller-supplied identity or main route.
+      const bound = options.bindAgent === true
+      const currentModel = () => {
+        try {
+          return agent?.id && host.agents.get(agent.id) === agent ? agent.model.current() : undefined
+        } catch { return undefined }
+      }
+      if (bound) mainRoute = currentModel()
       // 冻结主模型基准路线快照：调用方后续改写原对象不会改变“非主模型”核对基准。
       const mainRouteSnapshot = mainRoute && typeof mainRoute === 'object'
         ? Object.freeze({ provider: typeof mainRoute.provider === 'string' ? mainRoute.provider.trim() : '', model: typeof mainRoute.model === 'string' ? mainRoute.model.trim() : '' })
         : null
       const sessionStartDedicated = readDedicatedCounter()
-      taskCounter += 1
-      const sessionToken = taskCounter
+      // A policy reload creates a new manager; ordinal task numbers would restart at 1.
+      const sessionToken = crypto.getRandomValues(new BigUint64Array(1))[0].toString(36)
       const grant = snapshotGrant(rawGrant)
       const history = []
       const auditLog = []
@@ -244,12 +251,26 @@ export function createModelRouteManager(host, options = {}) {
       let epoch = 0
       let judgmentSeq = 0
       let callsDispatched = 0
+      let detach
+      const checkTaskPolicy = async signal => {
+        const result = await checkPolicyOnce(resolvePolicy, grant, signal)
+        if (bound && !result.aborted) {
+          const current = currentModel()
+          if (result.code || !current || current.provider !== mainRouteSnapshot.provider || current.model !== mainRouteSnapshot.model) session.revoke()
+        }
+        // A grant can expire while the host resolves its policy.
+        const code = checkGrant(grant)
+        return code && !result.aborted ? { code } : result
+      }
       const abortSession = (nextState) => {
         if (state !== 'active') return
         state = nextState
         epoch += 1
         sessionController.abort(new Error(nextState))
         history.length = 0
+        sessions.delete(session)
+        if (bound) taskSignal?.removeEventListener?.('abort', session.cancel)
+        detach?.()
       }
       const session = {
         async judge(input, opts = {}) {
@@ -313,7 +334,7 @@ export function createModelRouteManager(host, options = {}) {
           const signal = AbortSignal.any(sources)
 
           try {
-            const initialPolicy = await checkPolicyOnce(resolvePolicy, grant, signal)
+            const initialPolicy = await checkTaskPolicy(signal)
             if (initialPolicy.aborted || signal.aborted) { const a = abortOutcome(); return finish(a.outcome, a.code) }
             if (initialPolicy.code) return finish('refused', initialPolicy.code)
             const clean = validateAndSanitizeInput(input, unredactablePatterns)
@@ -360,7 +381,7 @@ export function createModelRouteManager(host, options = {}) {
             // prepare 完成后必须重查过期与宿主策略，并核对实际生效档位与输出额度。
             const expiredOrInvalid = checkGrant(grant)
             if (expiredOrInvalid) return finish('refused', expiredOrInvalid)
-            const afterPreparePolicy = await checkPolicyOnce(resolvePolicy, grant, signal)
+            const afterPreparePolicy = await checkTaskPolicy(signal)
             if (afterPreparePolicy.aborted || signal.aborted || state !== 'active' || epoch !== startEpoch) {
               entry.lateResultDiscarded = true
               const a = abortOutcome(); return finish(a.outcome, a.code)
@@ -425,7 +446,7 @@ export function createModelRouteManager(host, options = {}) {
             // 返回建议前重查过期与宿主策略：异步流式期间被撤权的结果同样不得交付或写入上下文。
             const expiredAfterStream = checkGrant(grant)
             if (expiredAfterStream) { entry.lateResultDiscarded = true; return finish('refused', expiredAfterStream) }
-            const afterStreamPolicy = await checkPolicyOnce(resolvePolicy, grant, signal)
+            const afterStreamPolicy = await checkTaskPolicy(signal)
             if (afterStreamPolicy.aborted || signal.aborted || state !== 'active' || epoch !== startEpoch) {
               entry.lateResultDiscarded = true
               const a = abortOutcome(); return finish(a.outcome, a.code)
@@ -455,10 +476,18 @@ export function createModelRouteManager(host, options = {}) {
         status: () => ({ taskId: safeLabel(taskId), state, inFlight: activeTokens.size, dedicatedRequests: dedicatedDeltaSince(sessionStartDedicated), dedicatedRequestsObserved: dedicatedRequestCounter !== null }),
         cancel: () => abortSession('cancelled'),
         revoke: () => abortSession('revoked'),
-        close: () => { abortSession('closed'); sessions.delete(session) },
+        close: () => abortSession('closed'),
       }
       sessions.add(session)
       if (managerClosed) session.close()
+      else if (bound) {
+        if (!(taskSignal instanceof AbortSignal) || taskSignal.aborted) session.cancel()
+        else if (!mainRouteSnapshot || !agent?.ctx || !safeLabel(taskId) || !safeLabel(grant?.permissionId) || grant?.permissionSource !== 'user-explicit-task-optin') session.revoke()
+        else {
+          detach = agent.ctx.effect(() => () => session.close(), 'fastModelRoute.task')
+          taskSignal.addEventListener('abort', session.cancel, { once: true })
+        }
+      }
       return session
     },
     close() { managerClosed = true; for (const s of sessions) s.close(); sessions.clear() },

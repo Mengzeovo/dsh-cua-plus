@@ -295,6 +295,88 @@ const main = async () => {
   offlineModel.behavior.state.mode = 'normal'
   eq(service.startTask({ taskId: 'after-unload', mainRoute, grant: makeGrant('flash-lite-synth') }).status().state, 'closed', '管理器关闭后不再接受新任务')
 
+  // 同一 Windows 插件的可选接线。使用独立作用域和同一个无网适配器，不注册真实模型或桌面工具。
+  const { createScope } = await importDsh('@deepseek-ai/dsh-scope')
+  let selected = mainRoute
+  const agent = { id: 'task-owner', model: { current: () => selected } }
+  const scope = createScope(root, agent)
+  agent.ctx = scope.ctx
+  root.provide('agents', { get: id => id === agent.id ? agent : undefined })
+  const binding = root.plugin({ name: 'cua-route-binding', apply: pluginMod.installTaskModelRoute })
+  await binding
+  await waitFor(() => Boolean(root.get('fastModelRoute')))
+  const live = root.get('fastModelRoute')
+  const controller = new AbortController()
+  const request = { taskId: 'bound-02', agent, signal: controller.signal, grant: makeGrant('flash-lite-synth') }
+  const decision = { subgoal: '选择页面中的下载记录', candidates: [{ role: 'tab', label: '下载记录' }, { role: 'tab', label: '最近浏览' }] }
+  const n = promptCount()
+  const start = overrides => root.get('fastModelRoute').startTask({ ...request, ...overrides })
+  const absent = start({ grant: undefined })
+  eq((await absent.judge(decision)).outcome, 'refused', '未授权不外发')
+  const impostor = start({ agent: { ...agent }, mainRoute })
+  eq((await impostor.judge(decision)).outcome, 'refused', '相同 id 不能冒充注册 Agent')
+  selected = request.grant.route
+  const same = start({ mainRoute })
+  eq((await same.judge(decision)).code, 'NON_MAIN_ROUTE_REQUIRED', '宿主模型快照优先于传入的 mainRoute')
+  same.close()
+  selected = mainRoute
+  eq(promptCount(), n, '缺权限、假身份、伪造主模型均零请求')
+  const task = live.startTask(request)
+  const initialDecision = await task.judge(decision)
+  eq(initialDecision.proposal?.candidateIndex, 0, '插件入口按宿主主路线识别非主模型')
+  eq((await task.judge(decision)).proposal?.candidateIndex, 0, '相同任务的第二次判断')
+  eq(promptCount(), n + 2)
+  eq(offlineModel.promptRequests.at(-1).hasTools, false, '判断模型没有工具')
+  eq(offlineModel.promptRequests.at(-1).sessionId, null)
+  eq(selected, mainRoute, '不切换原会话模型')
+  controller.abort()
+  eq((await task.judge(decision)).outcome, 'cancelled', '任务已结束不得复用')
+  const open = () => start({ signal: new AbortController().signal })
+  offlineModel.behavior.state.mode = 'slow'
+  const changed = open()
+  const late = changed.judge(decision)
+  await waitFor(() => promptCount() === n + 3)
+  selected = request.grant.route
+  eq((await late).outcome, 'cancelled', '模型切换时丢弃旧任务在途结果')
+  selected = mainRoute
+  eq((await changed.judge(decision)).code, 'GRANT_REVOKED', '切回后仍须重新授权')
+  const removed = open()
+  await policyFiber.update({ enabled: false, allowedModels: policyRoute })
+  eq((await removed.judge(decision)).code, 'SESSION_CLOSED', '策略重载撤下旧服务')
+  const disabled = start({ signal: new AbortController().signal })
+  eq((await disabled.judge(decision)).outcome, 'cancelled', '新服务遵守关闭的策略')
+  await policyFiber.update({ enabled: true, allowedModels: policyRoute })
+  eq((await removed.judge(decision)).code, 'SESSION_CLOSED', '重新启用白名单不复活旧许可')
+  eq(promptCount(), n + 3)
+  offlineModel.behavior.state.mode = 'normal'
+  const chooseOnce = async () => {
+    const t = open()
+    const result = await t.judge(decision)
+    t.close()
+    eq(result.outcome, 'proposal')
+    return result.proposal.candidateId
+  }
+  const beforeReload = await chooseOnce()
+  await policyFiber.update({ enabled: false, allowedModels: policyRoute })
+  await policyFiber.update({ enabled: true, allowedModels: policyRoute })
+  ok((await chooseOnce()) !== beforeReload, '两次重新挂载后的相同候选不得复用旧编号')
+  offlineModel.behavior.state.mode = 'slow'
+  const sent = promptCount()
+  const abort = new AbortController()
+  const interrupted = start({ signal: abort.signal }).judge(decision)
+  await waitFor(() => promptCount() === sent + 1)
+  abort.abort()
+  eq((await interrupted).outcome, 'cancelled', '任务取消阻止在途返回')
+  const inFlight = open()
+  const pending = inFlight.judge(decision)
+  await waitFor(() => promptCount() === sent + 2)
+  await scope.dispose()
+  eq((await pending).outcome, 'cancelled', 'Agent 的作用域销毁后立即取消判断')
+  eq(inFlight.status().inFlight, 0)
+  offlineModel.behavior.state.mode = 'normal'
+  await binding.dispose()
+  eq(root.get('fastModelRoute'), undefined, '插件退出释放判断入口')
+
   eq(mainModel.prepareCount, 0, '主模型适配器 prepareCall 计数保持 0')
   eq(mainModel.promptRequests.length, 0, '结束前再次核实主模型适配器 prompt 计数为 0')
   mainRegHandle()

@@ -49,7 +49,7 @@ try {
       contents: [
         'export { installBatchGuardBridge } from "./upstream/computer-use/cua-windows/src/batch-guard-bridge.ts";',
         'export { watchWindowActivity } from "./upstream/computer-use/cua-windows/src/recent-activity.ts";',
-        'export { Config } from "./upstream/computer-use/cua-windows/src/index.ts";',
+        'export { Config, name, inject, apply } from "./upstream/computer-use/cua-windows/src/index.ts";',
       ].join('\n'),
       resolveDir: worktree, loader: 'ts',
     },
@@ -111,6 +111,24 @@ try {
   }
   const agent = makeAgent('agent-t05-main')
   const agent2 = makeAgent('agent-t05-peer-agent')
+
+  // Cold-start the real entry before the probe provider. There is no executable at this path.
+  if (process.platform === 'win32') {
+    const windows = root.plugin(plusBundle, {
+      helperPath: path.join(bundleDir, 'no-native-helper.exe'), agentPreset: false, offerSkill: false, blockSystemInput: true,
+    })
+    await windows
+    if (root.get('fastModelRoute')) throw new Error('没有宿主模型服务时不应挂载判断入口')
+    const services = root.plugin(c => {
+      c.provide('llm', { prepareCall() { throw new Error('启动不得请求模型') } })
+      c.provide('subagentModelSelection', { allowedRoutes: () => undefined })
+    })
+    await services
+    if (typeof root.get('fastModelRoute')?.startTask !== 'function') throw new Error('打包后的 Windows 插件没有挂载判断入口')
+    await services.dispose()
+    if (root.get('fastModelRoute')) throw new Error('策略卸载后仍有判断入口')
+    await windows.dispose()
+  }
 
   const AppIdHex = 'b'.repeat(64)
   const cuaConfig = CuaConfig({

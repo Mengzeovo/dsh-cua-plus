@@ -1,14 +1,14 @@
 # 02 任务内受限模型路线：实现、隔离宿主证据与复验
 
 本目录交付 v0.3.0 工单 `02-model-route` 的已授权实施部分：无桌面权限的受限模型判断入口，在隔离的真实 DSH `0.3.0-rc.4` Host 中实际加载插件与 `LlmRuntime` 验证。
-**不改默认插件行为**：未改根 `package.json`、`cordis.patch.yml`、`lib/windows.js` 或任何日用配置；默认关闭语义由每次任务的显式许可与宿主策略共同把关。
+Windows 提供方按需接入宿主判断服务，不注册模型可见工具。启动不调用模型，不读取凭据，不改变主会话选模。
 
 ## 1. 文件与运行入口
 
 | 路径 | 作用 |
 | --- | --- |
 | `fast-control/model-route/index.mjs` | 核心纯 JS 模块 `createModelRouteManager(host, options)` 与 `defaultHostPolicyResolver(host)`；零外部依赖、零 Node 文件/进程/网络导入 |
-| `fast-control/model-route/plugin.mjs` | 可独立挂载的 Cordis 插件入口：`name = cua-plus-fast-model-route`，`inject = ['llm']`，通过 `ctx.provide('fastModelRoute', manager)` 暴露服务，`ctx.effect` 在卸载时关闭管理器 |
+| `fast-control/model-route/plugin.mjs` | `installTaskModelRoute` 只在宿主提供 `agents`、`llm`、`subagentModelSelection` 时注册内部服务；服务卸载即关闭任务。 |
 | `bench/fast-control/model-route/model-route.test.mjs` | 公开接缝单元/契约测试（普通 Node 直接运行） |
 | `bench/fast-control/model-route/isolated-host-worker.mjs` | 在 `ELECTRON_RUN_AS_NODE=1` 纯 Node 子进程中挂载真实 `Context`、`LlmRuntime`、`SubagentModelSelectionConfig`、宿主 `llm/stream` waterfall、本地离线 `LlmAdapter` 与上述插件，执行端到端断言并输出 `T02_EVIDENCE=` JSON |
 | `bench/fast-control/model-route/host-integration.test.mjs` | 从普通 Node 启动隔离 Electron-as-Node 子进程跑真实 Host 套件，并验证试用入口两种模式 |
@@ -17,7 +17,7 @@
 ## 2. 预确认公开接缝（TDD 只在此测试，不扩大）
 
 按规格 `Testing Decisions A` 的 **无动作判断** 层与工单 02 用户可见结果：
-- 主入口：`manager.startTask({ taskId, mainRoute, grant })` 返回任务会话；调用方只调用 `session.judge(input, { signal }?)`、`session.revoke()`、`session.cancel()`、`session.close()`、`session.status()`、`session.audit()`；Cordis 方式则通过 `inject: ['fastModelRoute']` 获得同一 `manager`。
+- 插件内部：`fastModelRoute.startTask({ taskId, agent, signal, grant })` 由可信任务调用方传入注册中的 Agent、本任务取消信号及用户明确授权（含 `permissionId` 和 `permissionSource: "user-explicit-task-optin"`）。主模型取自 `agent.model.current()`，不接受调用方替代。`session.judge(input)` 只返回建议；任务结束须 `session.close()`。仅隔离测试直接传 `mainRoute`。
 - 外部边界观测点：模型提供方适配器边界实际收到的 prompt 派发次数与请求内容（`promptRequests` / `promptDispatches`），以及主会话模型路线与主模型适配器调用计数。
 - 测试不绑定内部私有函数、提示词全文或定时器内部结构；`grant` 与 `input` 形状见下文。
 
@@ -51,7 +51,7 @@
 ## 4. 脱敏、有界上下文、结构化输出与取消隔离
 
 - **脱敏与最小化**：只发送子目标、候选角色、标签、状态及本地生成编号；对 `subgoal` 与全部候选字段（含 `role`、`label`、`state`）统一做不可脱敏拦截（PEM 私钥块或 `options.unredactablePatterns` 命中拒 `UNREDACTABLE_CONTENT`）和脱敏；自动脱敏 Windows 盘符、UNC、以及任意 POSIX 绝对路径（含 `/Users`、`/root`、`/opt`、`/mnt`、`/var` 等前缀与非特定前缀，防止非白名单目录漏出）、`http(s)://`/`file://` URL、明文 `password=`/`password:`/`密码：`/`密码是` 形式、`Bearer <token>`、邮箱、`sk-`/`ghp_` 类令牌、URL、≥12 位连续数字。原始字段长度在脱敏前受限（`subgoal <= 2000`、`role <= 64`、`label <= 512`、`state <= 128` 字符），脱敏前的超大字段直接拒 `INPUT_TOO_LARGE`。
-- **候选编号与历史隔离**：编号含会话序号与判断序号（`t{s}-j{j}-c{i}`），跨任务、跨判断均不同；模型只能回传当前这一次判断集合内的编号（旧编号/他任务编号拒 `CANDIDATE_OUT_OF_RANGE`）。`priorDecisions` 只保存已脱敏截断的子目标和结果摘要（`choose:<index>`/`stop`/`handoff`），长度不超过 `maxHistoryTurns`，绝不回灌模型原文。
+- **候选编号与历史隔离**：编号含任务随机标识与判断序号（`t{s}-j{j}-c{i}`），跨任务、跨判断均不同；模型只能回传当前这一次判断集合内的编号（旧编号/他任务编号拒 `CANDIDATE_OUT_OF_RANGE`）。`priorDecisions` 只保存已脱敏截断的子目标和结果摘要（`choose:<index>`/`stop`/`handoff`），长度不超过 `maxHistoryTurns`，绝不回灌模型原文。
 - **输出白名单**：要求完整输出为单个严格 JSON 对象：`{"action":"choose","candidateId":"..."}`、`{"action":"stop"}` 或 `{"action":"handoff","reasonCode"?}`（`reasonCode` 限短安全字符）。夹带 `script`/`command` 等额外字段、未知动作、非 JSON、工具调用块或 `tool-calls` finish、`max-tokens` 截断、缺少 finish、非 `stop` 的未知 finish（拒 `INVALID_FINISH_REASON`）、流错误均不产出 `proposal`、不写历史。
 - **取消/撤销/超时与迟到隔离**：会话级 `AbortController`、每调用控制器与可选超时定时器经 `AbortSignal.any` 融合，信号原样传给 `prepareCall` 与 `call.stream`。消费循环对 `iterator.next()` 做中止竞速：即使适配器忽略 `abort` 永久挂起，也按时以 `timeout`/`cancelled` 返回并触发非阻塞 `iterator.return()`（不等待排在挂起 `next()` 后面的 `return()` 而卡住调用方）；随后到达或已缓冲的迟到合法 JSON 一律丢弃并记 `lateResultDiscarded: true`，绝不推进上下文或触发下一步。
 - **审计与费用**：`audit()` 只含计数、路线、档位、许可来源、去向、字节数、耗时、`usage` token 数、超时与清理状态、是否丢弃迟到结果、会话内串号等元数据；不含子目标、候选文本、原始消息、模型输出或错误消息正文。审计侧 `taskId` 与 `permissionSource` 仅保留安全标识符（否则 `null`），`route.provider/model` 与 `dataDestination` 先经路径/凭据脱敏再限长；`judge` 返回与审计的 `code` 只透传 `^[A-Z][A-Z0-9_]{0,63}$` 枚举码（适配器异常 `err.code` 或 provider `failure.code` 含路径/空格/任意文本时分别回退为 `MODEL_STREAM_REJECTED` / `MODEL_PROVIDER_ERROR`），绝不写入错误消息正文。`cost` 恒为 `null`，表示**费用未知**（不是 0）。

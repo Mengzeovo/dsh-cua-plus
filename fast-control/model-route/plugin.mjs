@@ -14,3 +14,8 @@ export function apply(ctx, config = {}) {
   ctx.provide('fastModelRoute', manager)
   ctx.effect(() => () => { manager.close() }, 'fastModelRoute.close')
 }
+
+/** Host only: the Windows provider never registers a model-facing tool or selects a default route. */
+export function installTaskModelRoute(ctx) {
+  ctx.inject(['agents', 'llm', 'subagentModelSelection'], host => apply(host, { bindAgent: true }))
+}

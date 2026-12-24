@@ -98,6 +98,28 @@ test('任务许可在 startTask 时深冻结：外部突变原 grant 对象/嵌�
   m.close()
 })
 
+test('宿主策略返回时任务许可已过期：不再准备、派发或交付建议', async t => {
+  let now = 0
+  t.mock.method(Date, 'now', () => now)
+  for (const expireDuring of [1, 2, 3]) {
+    const h = makeControlledLlm()
+    let checks = 0
+    const m = createModelRouteManager(h, {
+      policyResolver: async () => {
+        if (++checks === expireDuring) now += 100
+        return policyOk()
+      },
+    })
+    const s = m.startTask({ taskId: 'exp', mainRoute, grant: grantOf({ expiresAtMs: now + 100 }) })
+    const r = await s.judge({ subgoal: 'x', candidates: [{ role: 'button', label: 'a' }] })
+    assert.equal(r.code, 'GRANT_EXPIRED')
+    assert.equal(h.prepareCalls.length, expireDuring === 1 ? 0 : 1)
+    assert.equal(h.promptDispatches.length, expireDuring === 3 ? 1 : 0)
+    if (expireDuring === 3) assert.equal(s.audit().at(-1).lateResultDiscarded, true)
+    m.close()
+  }
+})
+
 test('prepare 异步完成后重查策略、任务状态与过期：期间撤权或过期则零 prompt 派发', async () => {
   // 1) prepare 期间宿主策略撤权
   let allow = true
