@@ -4,9 +4,10 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { copyFileSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from 'node:fs'
 import { dirname, join, relative, resolve } from 'node:path'
+import { checkT1Run } from '../../fast-control/interference/lab-unattended/t1-guard.mjs'
 import { checkDoctor, checkNative, helper, winBin } from './guard.mjs'
 import { run, runtime, sha } from './runtime.mjs'
-import { requireKeyboardCandidate, requireV022Candidate, scenario } from './scenarios.mjs'
+import { checkV030GitFacts, requireKeyboardCandidate, requireV022Candidate, scenario, v030EvidenceDir, v030ExtraSources } from './scenarios.mjs'
 
 assert.equal(process.platform, 'win32')
 const feature = process.argv[2]
@@ -34,14 +35,14 @@ const lab = 'E:/VMMachine/dsh-cua-win11'
 const vmx = join(lab, 'dsh-cua-win11.vmx')
 const share = String.raw`\\vmware-host\Shared Folders\plus`
 const id = 'rc4-' + randomUUID().slice(0, 13)
-const evidence = join(main, '.scratch/rc4-sync/evidence', partition, id)
+const evidence = mode.v030 ? v030EvidenceDir(main, mode, id) : join(main, '.scratch/rc4-sync/evidence', partition, id)
 const buildDir = join(repo, 'bench/tmp', id)
 let ownsBuild = false
 let uwpFixtureDir = null
 let uwpProbeDir = null
 const temp = join(evidence, 'transfer')
 const archive = join(temp, 'bundle.tar')
-const report = { id, feature, started: new Date().toISOString(), ok: false, repo, main, share }
+const report = { id, feature, started: new Date().toISOString(), ok: false, repo, main, share, ...(mode.v030 ? { evidenceScope: 'model-free-functional' } : {}) }
 const json = v => JSON.stringify(v, null, 2) + '\n'
 const save = (file, value) => writeFileSync(join(evidence, file), value)
 mkdirSync(evidence, { recursive: true })
@@ -51,7 +52,12 @@ console.log('Evidence:', evidence)
 function pack() {
   assert.equal(git('status', '--porcelain'), '', 'run from a clean worktree')
   report.revision = git('rev-parse', 'HEAD')
-  if (mode.v022) {
+  if (mode.v030) {
+    report.integration = git('rev-parse', 'refs/heads/integration/v030-fast-control')
+    git('merge-base', '--is-ancestor', report.integration, report.revision)
+    report.branch = git('branch', '--show-current')
+    checkV030GitFacts({ branch: report.branch, revision: report.revision, integrationHead: report.integration, isAncestor: true, clean: git('status', '--porcelain') === '' })
+  } else if (mode.v022) {
     report.integration = git('rev-parse', 'refs/heads/integration/rc4-sync')
     git('merge-base', '--is-ancestor', report.integration, report.revision)
     git('merge-base', '--is-ancestor', plus.backendRevision, report.integration)
@@ -65,6 +71,7 @@ function pack() {
     report.changed = git('diff', '--no-renames', '--name-only', report.integration, report.revision).split(/\r?\n/)
     requireKeyboardCandidate(report.branch, report.changed, partition)
   }
+  assert.ok(process.env.DSH_NODE_EXECUTABLE, 'DSH_NODE_EXECUTABLE is required')
   const root = dirname(process.env.DSH_NODE_EXECUTABLE)
   report.runtime = runtime(root)
   const native = readdirSync(join(root, winBin)).filter(f => f.endsWith('.dll')).map(f => `${winBin}/${f}`)
@@ -104,6 +111,7 @@ function pack() {
   else if (mode.probe || mode.business) sources.push('bench/rc4/dispatch/scene.mjs')
   if (mode.mixed) sources.push('bench/rc4/mouse/mixed.mjs')
   if (plus) sources.push('bench/rc4/host/plus.mjs')
+  if (mode.v030) sources.push(...v030ExtraSources(mode))
   git('ls-files', '--error-unmatch', ...sources)
   for (const name of files) assert.ok(lstatSync(join(root, name)).isFile())
   for (const name of sources) assert.ok(lstatSync(join(repo, name)).isFile())
@@ -116,6 +124,7 @@ function pack() {
     ownsBuild = true
     report.build = plus.buildPlus({ repo, dir: buildDir, driverRevision: report.revision,
       probe, source: mode.backendRevision, log: join(evidence, 'build.log') })
+    if (mode.v030) assert.equal(report.build.backendRevision, mode.backendRevision, 'Plus backend must equal the locked revision')
     manifest.build = report.build
     extra.push(...plus.payload.map(n => 'plus/' + n))
   }
@@ -218,9 +227,11 @@ function runGuest() {
   assert.ok(body, 'missing guest receipt')
   const raw = Buffer.from(body, 'base64').toString('utf8')
   save('guest.json', raw + '\n')
-  const { png, images, ...g } = JSON.parse(raw)
+  const { png, pngA, pngB, images, ...g } = JSON.parse(raw)
   report.guest = g
   if (png) save('native.png', Buffer.from(png, 'base64'))
+  if (pngA) save('a.png', Buffer.from(pngA, 'base64'))
+  if (pngB) save('b.png', Buffer.from(pngB, 'base64'))
   if (keyboard) for (const name of imageNames) {
     if (images?.[name]) save(`${name}.png`, Buffer.from(images[name], 'base64'))
   }
@@ -282,6 +293,20 @@ function runGuest() {
     assert.deepEqual(report.verdict, g.uwp.layers)
     return
   }
+  if (mode.v030T1) {
+    assert.deepEqual(g.launch?.allowed, [join(g.scratch, 'bench/tmp/bin', 'dsh-cua-fixture03.exe')], 'T1 launch.allowed must only list fixture03')
+    report.verdict = checkT1Run(g, { expectedBackendRevision: mode.backendRevision, expectedExePath: join(g.scratch, 'bench/tmp/bin', 'dsh-cua-fixture03.exe') })
+    assert.equal(report.verdict.functionalOk, true)
+    assert.equal(report.verdict.t1CompleteSafetyPass, false)
+    for (const [b64, name] of [[pngA, 'a.png'], [pngB, 'b.png']]) {
+      assert.ok(b64, 'missing test window screenshot')
+      const shot = readFileSync(join(evidence, name))
+      assert.equal(shot.toString('base64'), b64)
+      assert.equal(shot.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
+      assert.ok(shot.readUInt32BE(16) && shot.readUInt32BE(20))
+    }
+    return
+  }
   checkNative(g.native, id)
   const bytes = readFileSync(join(evidence, 'native.png'))
   assert.equal(bytes.subarray(0, 8).toString('hex'), '89504e470d0a1a0a')
@@ -296,7 +321,7 @@ try {
   report.ok = true
 } catch (e) { report.error = e.stack.replace(/(Users[\\/]+)[^\\/]+/gi, '$1<REDACTED>') } finally {
   try {
-    assert.equal(temp, resolve(main, '.scratch/rc4-sync/evidence', partition, id, 'transfer'))
+    assert.equal(temp, join(evidence, 'transfer'))
     rmSync(temp, { recursive: true, maxRetries: 5 })
     if (ownsBuild) {
       assert.equal(buildDir, resolve(repo, 'bench/tmp', id))
