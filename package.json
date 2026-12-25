@@ -49,7 +49,9 @@
   },
   "files": [
     "lib/windows.js",
-    "native/bin/win-x64",
+    "native/bin/win-x64/dsh-cua-windows.exe",
+    "native/bin/win-x64/dsh-cua-windows.exe.config",
+    "native/bin/win-x64/**/*.dll",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",
