@@ -11,21 +11,25 @@ import { guard05Sample } from './test-support/guard05-sample.mjs'
 import { guard05Command } from './guard05-contract.mjs'
 import { runGuard05 } from './guard05-scene.mjs'
 import { runFocus } from './focus-scene.mjs'
-import { focusSample, preparedSample } from './test-support/focus-sample.mjs'
+import { buttonSample, focusSample, preparedSample } from './test-support/focus-sample.mjs'
 
 const cases = {
   guard05: ['success', 'denied', 'lost', 'stopped', 'foreground', 'late', 'not-ready', 'unknown', 'lost-A', 'wrong-pid', 'B-open'],
   focus: ['success', 'denied', 'lost', 'foreground', 'unknown', 'B-open', 'activated', 'unknown-ack', 'bad-read', 'button-focus', 'lost-click', 'read-focus', 'wrong-id', 'early', 'no-pulse'],
   prepared: ['success', 'prepared-double', 'prepared-wrong', 'prepared-lose', 'prepared-busy'],
+  button: ['success', 'denied', 'bad-read', 'same-process', 'unsent', 'changed-pointer', 'timeout'],
 }
 for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of outcomes) {
   test(variant + ' guest: ' + outcome + ' closes started streams and never falls back', async t => {
-    const prepared = variant === 'prepared', focus = variant !== 'guard05'
+    const button = variant === 'button'
+    const prepared = button || variant === 'prepared', focus = variant !== 'guard05'
     const kind = focus ? 'focus' : 'guard05'
-    const id = 'rc4-00000000-0001', feature = prepared ? 'v030-focus-prepared' : focus ? 'v030-focus-xproc' : 'v030-guard05'
+    const id = 'rc4-00000000-0001', feature = button ? 'v030-button-prepared'
+      : prepared ? 'v030-focus-prepared' : focus ? 'v030-focus-xproc' : 'v030-guard05'
     const scratch = resolve(import.meta.dirname, '../../..'), backendRevision = scenario(feature).backendRevision
-    const receipt = { id, feature, archive: 'b'.repeat(64), scratch, build: { backendRevision }, provider: { host: { pid: 778 } } }
-    const sample = (prepared ? preparedSample : focus ? focusSample : guard05Sample)({ id, archive: receipt.archive, backendRevision, now: Date.now() })
+    const receipt = { id, feature, archive: 'b'.repeat(64), scratch, build: { backendRevision }, provider: { host: { pid: 778 }, server: { pid: outcome === 'same-process' ? 202 : 777 } } }
+    const makeSample = button ? buttonSample : prepared ? preparedSample : focus ? focusSample : guard05Sample
+    const sample = makeSample({ id, archive: receipt.archive, backendRevision, now: Date.now() })
     if (focus) sample.streams.A.length = sample.request.baseline.stableSeq // only the baseline is available on launch
     const files = new Map(), out = {}, closed = [], calls = [], tracked = []
     const programs = [], started = []
@@ -63,6 +67,7 @@ for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of o
       assert.ok(args.includes('/define:GUARD05_FIXTURE'))
       assert.equal(args.includes('/define:FOCUS_FIXTURE'), focus)
       assert.equal(args.includes('/define:PREPARED_A'), prepared)
+      assert.equal(args.includes('/define:BUTTON_MESSAGE_FIXTURE'), button)
       return { status: 0 }
     })
     t.mock.method(cp, 'spawn', (_, [name, title], options) => {
@@ -105,10 +110,25 @@ for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of o
           calls.push(label)
           if (!i && outcome === 'activated') out.B({ ...sample.streams.B[2], field: 'activation', via: 'Activated' })
           else if (!i && outcome !== 'lost') out.B({ ...sample.streams.B[2], wall: outcome === 'early' ? 1 : Date.now() })
-          else if (i && outcome !== 'lost-click') out.B({ ...sample.streams.B[4], wall: Date.now() })
+          else if (i && outcome !== 'lost-click') {
+            const e = { ...sample.streams.B[4], wall: Date.now() }
+            if (button) e.buttonTrace = { ...e.buttonTrace, enteredAt: e.wall, sent: outcome !== 'unsent' }
+            out.B(e)
+            if (outcome === 'timeout') throw new Error('indeterminate after send')
+            if (button) {
+              const b = sample.streams.B[5].buttonTrace
+              b.enteredAt = e.wall
+              if (outcome === 'changed-pointer') b.pointerSame = false
+            }
+          }
           const wall = Date.now() + 20
-          if (outcome !== 'no-pulse') out.A({ ...a.at(-1), seq: a.length + 1 + i, tick: a.at(-1).tick + 220 + i * 400, wall })
+          const pulse = { ...a.at(-1), seq: a.length + 1 + i, tick: a.at(-1).tick + 220 + i * 400, wall }
+          if (outcome !== 'no-pulse') out.A(pulse)
           out.B({ ...sample.streams.B[i ? 5 : 3], wall })
+          if (button && i) for (let n = 1; n <= 7; n++) {
+            out.A({ ...pulse, seq: pulse.seq + n, tick: pulse.tick + 200 * n, wall: wall + 200 * n })
+            out.B({ ...sample.streams.B[5 + n], wall: wall + 200 * n })
+          }
           const foregroundChanged = !i && outcome === 'unknown-ack' ? null : Boolean(i && outcome === 'button-focus')
           return { text: JSON.stringify({ dispatched: true, foregroundChanged }) }
         }
@@ -158,13 +178,13 @@ for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of o
     if (['success', 'late'].includes(outcome)) {
       await run()
       assert.deepEqual(receipt[kind].setup, { status: 'ready', baseline: sample.request.baseline })
-      assert.equal(receipt[kind].streams.A.length, a.length + (focus ? 2 : 0)) // one pulse after each action
+      assert.equal(receipt[kind].streams.A.length, a.length + (button ? 9 : focus ? 2 : 0)) // one pulse after each action
       assert.ok(receipt.pngA && receipt.pngB && receipt[kind].after.B)
     } else await assert.rejects(run)
     if (outcome === 'B-open') assert.deepEqual(programs, [])
     if (outcome === 'stopped') assert.equal(receipt.guard05.result.report.outcome, 'yielded')
-    const noAction = ['denied', 'foreground', 'B-open', 'read-focus', 'wrong-id'].includes(outcome)
-    const both = focus && ['success', 'button-focus', 'lost-click'].includes(outcome)
+    const noAction = ['denied', 'same-process', 'foreground', 'B-open', 'read-focus', 'wrong-id'].includes(outcome)
+    const both = focus && ['success', 'button-focus', 'lost-click', 'unsent', 'changed-pointer', 'timeout'].includes(outcome)
     assert.equal(calls.length, noAction ? 0 : both ? 2 : 1)
     if (focus) assert.equal(files.has('guard05-request.json'), false)
     assert.deepEqual(closed, ['B', 'A'])

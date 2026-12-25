@@ -51,3 +51,19 @@ export function preparedSample(opts) {
   row.verdict.scope = 'focus-prepared-winforms'
   return row
 }
+
+export function buttonSample(opts) {
+  const row = preparedSample(opts)
+  const { A, B } = row.streams
+  const clicked = B[4]
+  B.forEach((e, i) => {
+    e.buttonTrace = { messages: Number(i >= 4), enteredAt: i >= 4 ? clicked.wall : null,
+      sent: i >= 4, inMessage: i === 4, pointerSame: i > 4 ? true : null, focus: false, down: false, up: false }
+  })
+  for (const stream of [A, B]) {
+    const last = stream.at(-1)
+    for (let i = 1; i <= 7; i++) stream.push({ ...last, seq: last.seq + i, tick: last.tick + 200 * i, wall: last.wall + 200 * i })
+  }
+  row.verdict.scope = 'button-prepared-winforms'
+  return row
+}

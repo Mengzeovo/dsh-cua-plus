@@ -11,6 +11,7 @@ export const v030Backends = Object.freeze({
   integration: '7cfea443047494e2ab0e01fdce6f4de2e0fa2782',
   guard05: '44ae0f37272e8a7587dbdfec33dfa276b3945d38',
   focus: '814fd364e6ff3e836811869f30b893627b7c9563',
+  button: 'c4a35f397908ea658d0f5eda5b5244ba0990135e',
 })
 
 export function requireV030Branch(branch) {
@@ -99,6 +100,8 @@ export function scenario(feature) {
   if (feature === 'v030-guard05') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Guard05: true, labKind: 'guard05', backendRevision: v030Backends.guard05 }
   if (feature === 'v030-focus-xproc') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Focus: true, labKind: 'focus', backendRevision: v030Backends.focus }
   if (feature === 'v030-focus-prepared') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Focus: true, preparedA: true, labKind: 'focus', backendRevision: v030Backends.focus }
+  if (feature === 'v030-button-prepared') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true,
+    v030Focus: true, preparedA: true, buttonMessage: true, labKind: 'focus', backendRevision: v030Backends.button }
   if (feature === 'builtin-native') return { partition: '02', keyboard: false, plus: false, backendRevision: null }
   if (feature === 'plus-keyboard') return { partition: '03', keyboard: true, plus: true, backendRevision: revisions.B }
   if (feature === 'plus-dpi') return { partition: '10', keyboard: false, plus: true, backendRevision: revisions.B }

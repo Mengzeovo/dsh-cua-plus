@@ -14,6 +14,7 @@
 | `v030-guard05` | `44ae0f37272e8a7587dbdfec33dfa276b3945d38` | 仅隔离候选：先确认 A 持续在前台，再启动 B，只请求一次受保护的双步 `setValue`，不点击确认 |
 | `v030-focus-xproc` | `814fd364e6ff3e836811869f30b893627b7c9563` | 普通生产后端：两个 WinForms 进程，A 保持前台，B 先填写并读回，再确认一次 |
 | `v030-focus-prepared` | `814fd364e6ff3e836811869f30b893627b7c9563` | 单独许可的准备轮：参与者仅单击 A，恢复空闲后再运行同一 B 功能验证 |
+| `v030-button-prepared` | `c4a35f397908ea658d0f5eda5b5244ba0990135e` | 专机实验构建：本人准备 A，分进程填写和读回，向 B 的指定按钮请求一次原生确认 |
 
 - 发起约束：必须在干净的 `integration/v030-fast-control` 或 `v030/<在审短名>` 分支检出内运行（`git status --porcelain` 为空），且 `refs/heads/integration/v030-fast-control` 为 `HEAD` 祖先；拒绝 `main`、detached HEAD、旧 `fix/v022-rc4-com` 分支名、标签和任意 ref。
 - 证据目录：只能写主树 `D:/0-CodeVault/dsh-cua-plus/.scratch/v0.3.0-fast-control/evidence/lab/<runId>/`（`<runId>` 为每次新生成的 `rc4-<hex>-<hex>`），不再写入 `.scratch/rc4-sync/evidence`。`transfer/` 临时中转目录在 `finally` 移除；`report.json`、`doctor.json`、`guest.json`、`build.log` 与 PNG 无论成功或失败均保留。
@@ -45,6 +46,16 @@
 - 从显示开始保留全部原始事件；只允许起始前台自然或由参与者一次切入 A。点击后前台须保持至少 3 秒并有连续采样。再在只有 A 的情况下核对锁屏、桌面空闲 ≥2 秒、服务身份和测试进程，之后才可创建 B。
 - B 的允许动作、独立收件、读回、前台与清理要求不变；全程不再允许用户输入。证据标记为 `focus-prepared-winforms`，不计入无人、接管或速度成绩。原始无人模式 5 秒规则不变。
 
+## 独立模式：验证跨进程原生按钮确认
+
+`v030-button-prepared` 是独立的功能试验，不是正式后端或批次守卫。只在另获本轮许可、参与者能看到且独占已解锁的 `DSH-CUA-WIN11` 时使用。若专机只在后台运行或看不到桌面，不启动试验。沿用上一节的准备流程和全部受权检查，禁止在日常桌面使用。
+
+- 仅使用表中的固定实验修订 `c4a35f3` 归档构建，实验接线只存在于该修订。集成分支当前的正式项目和执行器不包含此接线；不要把实验修订单独合入正式分支。更新候选必须重新审阅并固定完整修订，不能靠改变当前工作副本切换实验内容。
+- 主机、共享服务、A 和 B 的进程号须各不相同。测试构建仍由 `W.invoke` 进入，保留当前快照、默认操作可用性、授权和活动检查。仅临时构建启用 `CuaButtonTrial`；标准构建不包含此确认实现，不新增调用接口。
+- 通过 B 独立收件和新树回读后，仅对本轮目标 `submitB` 请求一次 `BM_CLICK`。核对专机、运行目录、应用、前台 A、进程、根窗、控件和可用状态。超时按结果未知处理，不再发送，也不用激活、鼠标、按键或原来的确认动作补救。
+- B 在自身窗口过程内记录消息，必须恰有一次同步送达和一次嵌套真实 `Click`，且发生在请求和返回之间。发送端、接收端各自核对指针首尾位置，不记录坐标。按钮获焦、左键按下或抬起、前台变化、后续样本缺失都不通过；A 和 B 均须有点击后至少 1.3 秒的观察。
+- 结果单列为 `button-prepared-winforms`。只能说明此控件在本轮的表现，不代表连续无干扰、用户接管、通用按钮或速度验收。
+
 ## 运行链路与安全门禁（沿用既有公开验证器）
 
 1. 核对 `.vmx` 中 `plus` 映射为只读（`writeAccess=FALSE`、`hostPath` 为主树），核对 VM 在运行列表中，然后在主树运行原 `.agents/skills/verify-dsh-cua-plus/verify.mjs doctor` 并执行 `checkDoctor`（`DSH-CUA-WIN11`、VMware、交互 shell、`busy=[]`、`sessionFlags=1`、未锁定、空闲 ≥2 秒）。
@@ -63,14 +74,14 @@ node --test bench/rc4/host/*.test.mjs bench/fast-control/lab/*.test.mjs bench/fa
 `entry-offline.test.mjs` 与 `test-support/` 提供真实入口离线编排回归：
 
 - 直接在真实工作树启动 `node bench/rc4/host/verify.mjs invalid-offline-only` 等多参数反例，验证入口能加载并拒绝到场景校验，不报 `ERR_MODULE_NOT_FOUND` 或 TDZ，也不提前创建 Evidence 目录。
-- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下覆盖全部 6 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
+- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下覆盖全部 7 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
 - 负例覆盖伪造 `dispatchAt`、错误 `launch.allowed`（含回放篡改 `allowed`）、非在审分支、脏工作树、非祖先集成提交、共享目录可写、Doctor `busy`。
 - 边界说明：stub 替代了 `runtime.mjs`（子进程与 `pwsh` 来宾执行）与 `plus.mjs`（离线 Plus 构建），所以来宾 `guest.mjs` 本身不在此测试中执行；`guest.mjs` 的 T1 动态 `import()` 路径解析与 `runT1`/`smoke` 导出由独立真实导入测试覆盖。双窗场景用进程内事件流另测；不能把这些结果当作虚拟机实测。
 
 ```powershell
 # 以下启动命令仅由获准的控制器在已开机、独占、已登录解锁的 DSH-CUA-WIN11 上串行执行：
 node bench/rc4/host/verify.mjs v030-form-v022
-# 或 v030-form-integration / v030-t1-v022 / v030-guard05 / v030-focus-xproc（每次必须另获许可）
+# 或 v030-form-integration / v030-t1-v022 / v030-guard05 / v030-focus-xproc / v030-focus-prepared / v030-button-prepared（每次必须另获许可）
 
 # 只读离线复核本轮 Evidence 目录（输出复核摘要或拒绝）：
 node bench/fast-control/lab/replay.mjs "<主树 .scratch/v0.3.0-fast-control/evidence/lab 下本轮 ID 目录>"

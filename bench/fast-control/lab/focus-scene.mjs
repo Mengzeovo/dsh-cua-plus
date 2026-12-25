@@ -2,13 +2,13 @@
 import assert from 'node:assert/strict'
 import { setTimeout as delay } from 'node:timers/promises'
 import { runMonitoredPair } from './pair-scene.mjs'
-import { checkFocusPrefix, checkFocusState, focusValue } from './focus-verdict.mjs'
+import { checkButtonTiming, checkFocusPrefix, checkFocusState, focusValue } from './focus-verdict.mjs'
 
 export function runFocus(args) {
   return runMonitoredPair(args, { kind: 'focus', checkPrefix: checkFocusPrefix, expected: focusValue, perform })
 }
 
-async function perform({ id, row, request, check, observe, run, guard, recheck }) {
+async function perform({ id, row, request, check, observe, run, guard, recheck, mode }) {
   const { B } = request.windows
   const actions = row.actions = []
   const value = focusValue(id)
@@ -46,8 +46,10 @@ async function perform({ id, row, request, check, observe, run, guard, recheck }
     act.replyAt = Date.now()
     assert.ok(act.result.dispatched === true && act.result.foregroundChanged === false, method + ' incomplete or foreground unknown/changed')
     // Only wait for independent observability. Never send the action again.
-    await delay(300)
+    const message = i === 1 && mode.buttonMessage
+    await delay(message ? 1800 : 300)
     const { received } = check(i + 1)
+    if (message) checkButtonTiming(received[i], act, row.streams)
     assert.ok(received[i].wall >= act.intentAt, 'receipt predates intent')
     const since = Math.max(act.replyAt, received[i].wall)
     for (const role of ['A', 'B']) {

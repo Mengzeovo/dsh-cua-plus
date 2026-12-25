@@ -10,7 +10,23 @@ export const focusValue = id => 'focus-' + id
 const positive = n => Number.isSafeInteger(n) && n > 0
 const runtime = hwnd => `42/${hwnd | 0}`
 
-export function checkFocusPrefix(id, windows, streams, count, now, baseline, preparedA = false) {
+// An ordinary UIA Click is not evidence of the candidate route. Verify the receiving
+// process saw a synchronous cross-thread BM_CLICK and the real Click nested in it.
+function checkButtonTrace(b, event, click) {
+  const t = event.buttonTrace
+  const inside = event === click
+  assert.ok(t && !Array.isArray(t) && t.messages === Number(!!click) && t.sent === !!click && t.inMessage === inside,
+    'missing, repeated or unrelated button message')
+  assert.ok(t.focus === false && t.down === false && t.up === false, 'button focus or mouse activity')
+  assert.equal(t.pointerSame, click && !inside ? true : null)
+  if (!click) assert.equal(t.enteredAt, null)
+  else {
+    assert.ok(positive(t.enteredAt) && t.enteredAt <= click.wall && t.enteredAt >= b[click.seq - 2].wall)
+    assert.equal(t.enteredAt, click.buttonTrace.enteredAt)
+  }
+}
+
+export function checkFocusPrefix(id, windows, streams, count, now, baseline, preparedA = false, buttonMessage = false) {
   assert.match(id, /^rc4-[0-9a-f]{8}-[0-9a-f]{4}$/)
   const { A, B } = windows
   assert.ok([0, 1, 2].includes(count) && baseline && positive(B.pid) && positive(B.hwnd))
@@ -31,6 +47,11 @@ export function checkFocusPrefix(id, windows, streams, count, now, baseline, pre
     if (e.seq >= ready.seq) {
       assert.ok(e.controlHwnd === ready.controlHwnd && e.buttonHwnd === ready.buttonHwnd, 'control replaced')
       assert.ok(e.tick - (pulse ?? ready).tick < 1500, 'B monitor gap')
+    }
+    if (!buttonMessage) assert.ok(!('buttonTrace' in e), 'unexpected message-trial evidence')
+    if (buttonMessage && e.seq >= ready.seq) {
+      const click = e.via === 'Click' ? e : received[1]
+      checkButtonTrace(streams.B, e, click)
     }
     if (e === ready) continue
     if (e.field === 'pulse' && e.via === 'Sample') {
@@ -73,7 +94,12 @@ export function checkFocusState(states, row, expected) {
 
 export function checkFocusRun(g, mode) {
   const { id, focus: row } = g
-  const expectedFeature = mode.preparedA ? 'v030-focus-prepared' : 'v030-focus-xproc'
+  const expectedFeature = mode.buttonMessage ? 'v030-button-prepared'
+    : mode.preparedA ? 'v030-focus-prepared' : 'v030-focus-xproc'
+  if (mode.buttonMessage) {
+    assert.equal(mode.preparedA, true)
+    assert.match(g.build.inputs['bench/fast-control/lab/FocusButton.cs'], /^[a-f0-9]{64}$/)
+  }
   assert.ok(mode.v030Focus && g.feature === expectedFeature && !g.guard05 && !g.t1 && !g.native && row.closed === true)
   checkPairProvider(g, mode, row)
   for (const name of ['ComUiaInterop', 'UiaElement', 'DesktopExecutor'])
@@ -83,7 +109,7 @@ export function checkFocusRun(g, mode) {
   assert.ok(request.id === id && request.archive === g.archive && request.backendRevision === mode.backendRevision)
   assert.ok(request.hostPid === g.provider.host.pid && request.appHandle === before.B.appHandle)
   assert.deepEqual(row.setup, { status: 'ready', baseline })
-  const { received } = checkFocusPrefix(id, windows, streams, 2, undefined, baseline, mode.preparedA)
+  const { received } = checkFocusPrefix(id, windows, streams, 2, undefined, baseline, mode.preparedA, mode.buttonMessage)
   const targets = checkFocusState(before, row, '')
   for (const state of [middle, after]) assert.deepEqual(checkFocusState(state, row, focusValue(id)), targets)
   assert.equal(actions.length, 2)
@@ -100,11 +126,23 @@ export function checkFocusRun(g, mode) {
       prefix[role] = streams[role].slice(0, n)
       if (i) assert.ok(prefix[role].some(e => e.via === 'Sample' && e.wall > since), 'missing observation before button')
     }
-    checkFocusPrefix(id, windows, prefix, i, act.intentAt, baseline, mode.preparedA)
+    checkFocusPrefix(id, windows, prefix, i, act.intentAt, baseline, mode.preparedA, mode.buttonMessage)
     since = Math.max(received[i].wall, act.replyAt)
   }
   for (const role of ['A', 'B']) assert.ok(streams[role].some(e => e.via === 'Sample' && e.wall > since), 'missing post-button observation')
-  const scope = mode.preparedA ? 'focus-prepared-winforms' : 'focus-xproc-winforms'
+  if (mode.buttonMessage) {
+    checkButtonTiming(received[1], actions[1], streams)
+  }
+  const scope = mode.buttonMessage ? 'button-prepared-winforms'
+    : mode.preparedA ? 'focus-prepared-winforms' : 'focus-xproc-winforms'
   return { scope, functionalOk: true, writesA: 0, writesB: 1, clicksB: 1, modelCalls: 0,
     safetyVerdict: 'not-assessed', t1CompleteSafetyPass: false, humanInterventionTested: false, realRunPoolCount: 0, speedClaim: false }
+}
+
+export function checkButtonTiming(click, action, streams) {
+  assert.ok(positive(action.replyAt) && click.buttonTrace.enteredAt >= action.intentAt && click.wall <= action.replyAt, 'message outside invoke')
+  for (const events of [streams.A, streams.B]) {
+    assert.ok(events.some(e => e.via === 'Sample' && e.tick - click.tick >= 1300 && e.wall > action.replyAt),
+      'missing post-click observation interval')
+  }
 }

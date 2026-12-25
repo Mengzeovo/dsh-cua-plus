@@ -14,13 +14,15 @@ import { assertStepResult, checkT1Progress, checkT1Run, mapT1Event, tokenHash } 
 
 const csc = 'C:\\Windows\\Microsoft.NET\\Framework64\\v4.0.30319\\csc.exe'
 
-export function compileFixture(guard05 = false, focus = false, preparedA = false) {
+export function compileFixture(guard05 = false, focus = false, preparedA = false, buttonMessage = false) {
   const root = resolve(import.meta.dirname, '../../../..')
   const source = join(root, 'bench/fast-control/interference/Fixture03.cs')
   const exe = join(root, 'bench/tmp/bin/dsh-cua-fixture03.exe')
   mkdirSync(dirname(exe), { recursive: true })
   assert.ok(!preparedA || (guard05 && focus), 'prepared A requires both foreground and focus telemetry')
-  const defines = [guard05 && 'GUARD05_FIXTURE', focus && 'FOCUS_FIXTURE', preparedA && 'PREPARED_A']
+  assert.ok(!buttonMessage || preparedA, 'message trial requires explicit A preparation')
+  const defines = [guard05 && 'GUARD05_FIXTURE', focus && 'FOCUS_FIXTURE', preparedA && 'PREPARED_A',
+    buttonMessage && 'BUTTON_MESSAGE_FIXTURE']
     .filter(Boolean).map(name => '/define:' + name)
   const r = spawnSync(csc, [...defines, '/nologo', '/target:exe', '/codepage:65001', '/out:' + exe,
     '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll', source], { encoding: 'utf8', windowsHide: true })

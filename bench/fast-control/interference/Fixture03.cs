@@ -35,6 +35,47 @@ sealed class Fixture03 : Form, IMessageFilter
 #if FOCUS_FIXTURE
     Button submitB;
 #endif
+#if BUTTON_MESSAGE_FIXTURE
+    // Only observe this fixture’s own submit control. Never consume or synthesize any message.
+    sealed class ObservedSubmit : Button
+    {
+        [DllImport("user32.dll")] static extern uint InSendMessageEx(IntPtr reserved);
+        [DllImport("user32.dll")] static extern bool GetCursorPos(out Point point);
+        int messages;
+        long? enteredAt;
+        bool sent, inside, focus, down, up;
+        bool? pointerSame;
+
+        protected override void WndProc(ref Message m)
+        {
+            if (m.Msg == 0x0007) focus = true; // WM_SETFOCUS
+            if (m.Msg == WM_LBUTTONDOWN) down = true;
+            if (m.Msg == 0x0202) up = true;
+            if (m.Msg != 0x00F5) { base.WndProc(ref m); return; } // BM_CLICK
+            messages++;
+            enteredAt = WallMs();
+            sent = InSendMessageEx(IntPtr.Zero) == 1; // ISMEX_SEND, not posted or already replied
+            Point before, after;
+            bool known = GetCursorPos(out before);
+            inside = true;
+            try { base.WndProc(ref m); }
+            finally
+            {
+                inside = false;
+                pointerSame = known && GetCursorPos(out after) && before == after;
+            }
+        }
+
+        public string Trace()
+        {
+            return ",\"buttonTrace\":{\"messages\":" + messages + ",\"enteredAt\":" + (enteredAt.HasValue ? enteredAt.ToString() : "null") +
+                ",\"sent\":" + Flag(sent) + ",\"inMessage\":" + Flag(inside) +
+                ",\"pointerSame\":" + (pointerSame.HasValue ? Flag(pointerSame.Value) : "null") +
+                ",\"focus\":" + Flag(focus) + ",\"down\":" + Flag(down) + ",\"up\":" + Flag(up) + "}";
+        }
+    }
+#endif
+
     Form dialog, unrelated;
     IntPtr lastFg = IntPtr.Zero;
     Timer fgTimer;
@@ -160,6 +201,9 @@ sealed class Fixture03 : Form, IMessageFilter
 #endif
 #if FOCUS_FIXTURE
             ",\"buttonHwnd\":" + (submitB == null || !submitB.IsHandleCreated ? 0 : submitB.Handle.ToInt64()) +
+#if BUTTON_MESSAGE_FIXTURE
+            (submitB == null ? "" : ((ObservedSubmit)submitB).Trace()) +
+#endif
 #endif
 #endif
             (extra ?? "") + "}";
@@ -172,7 +216,12 @@ sealed class Fixture03 : Form, IMessageFilter
 
     Button MakeButton(string name, string text, int x, int y, Action onClick, Control parent)
     {
+#if BUTTON_MESSAGE_FIXTURE
+        Button b = name == "submitB" ? new ObservedSubmit() : new Button();
+        b.Name = b.AccessibleName = name; b.Text = text; b.SetBounds(x, y, 120, 30);
+#else
         var b = new Button { Name = name, AccessibleName = name, Text = text, Left = x, Top = y, Width = 120, Height = 30 };
+#endif
         b.Click += delegate {
             int n; clickCounts.TryGetValue(name, out n); n++; clickCounts[name] = n;
             Form f = b.FindForm();

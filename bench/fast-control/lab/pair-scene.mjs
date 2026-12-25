@@ -7,7 +7,7 @@ import { selectWindow } from '../../harness/programs.mjs'
 import { scenario } from '../../rc4/host/scenarios.mjs'
 import { compileFixture, guardWindow, startFixture } from '../interference/lab-unattended/t1-scene.mjs'
 import { baseline05, setupLimit05 } from './guard05-contract.mjs'
-import { checkObservations05 } from './guard05-verdict.mjs'
+import { checkObservations05, checkSeparateProcesses } from './guard05-verdict.mjs'
 import { preparedBaseline, preparedLimit } from './prepared-a.mjs'
 
 async function waitForA(id, window, fixture, prepared) {
@@ -28,7 +28,7 @@ async function waitForA(id, window, fixture, prepared) {
 export async function runMonitoredPair({ cua, id, receipt, recheck, trackFixtures }, { kind, checkPrefix, expected, perform }) {
   const mode = scenario(receipt.feature)
   assert.ok(mode.labKind === kind && (mode.v030Guard05 || mode.v030Focus) && mode.backendRevision === receipt.build.backendRevision && id === receipt.id)
-  const { root, exe } = compileFixture(true, kind === 'focus', mode.preparedA)
+  const { root, exe } = compileFixture(true, kind === 'focus', mode.preparedA, mode.buttonMessage)
   assert.equal(root, receipt.scratch)
   const file = name => join(root, kind + '-' + name)
   const fx = {}, windows = {}, streams = {}, before = {}, after = {}
@@ -38,8 +38,9 @@ export async function runMonitoredPair({ cua, id, receipt, recheck, trackFixture
   const run = async (program, label) => JSON.parse((await cua.run(program, label)).text.split('\n')[0])
   const guard = role => guardWindow('lab05' + role, windows[role].windowId, windows[role].title)
   const check = count => {
+    if (mode.buttonMessage) checkSeparateProcesses(receipt.provider, windows)
     for (const role of roles) assert.ok(fx[role].child.exitCode === null && !fx[role].child.signalCode)
-    return checkPrefix(id, windows, streams, count, Date.now(), row.setup.baseline, mode.preparedA)
+    return checkPrefix(id, windows, streams, count, Date.now(), row.setup.baseline, mode.preparedA, mode.buttonMessage)
   }
   const observe = async (states, count) => {
     for (const role of roles) {
@@ -97,7 +98,7 @@ export async function runMonitoredPair({ cua, id, receipt, recheck, trackFixture
     assert.deepEqual(cua.elicitations.map(e => e.result), [{ action: 'accept', content: { decision: 'Allow for this session' } }])
     const request = row.request = { id, hostPid: receipt.provider.host.pid, backendRevision: mode.backendRevision,
       archive: receipt.archive, appHandle: before.B.appHandle, windows, baseline: row.setup.baseline, issuedAt: Date.now() }
-    await perform({ id, cua, row, file, request, check, observe, run, guard, recheck })
+    await perform({ id, cua, row, file, request, check, observe, run, guard, recheck, mode })
     await observe(after, 2)
     for (const role of roles) {
       await recheck(windows[role].pid)

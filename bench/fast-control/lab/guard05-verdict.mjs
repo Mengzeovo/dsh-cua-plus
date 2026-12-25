@@ -21,8 +21,14 @@ export function checkObservations05(states, windows, expected) {
   return ids
 }
 
+export function checkSeparateProcesses(provider, windows) {
+  const pids = [provider.host.pid, provider.server.pid, windows.A.pid, windows.B.pid]
+  assert.ok(pids.every(p => Number.isSafeInteger(p) && p > 0) && new Set(pids).size === 4, 'expected separate host, helper, A and B processes')
+}
+
 export function checkPairProvider(g, mode, row) {
   const { build, provider, samples } = g
+  if (mode.buttonMessage) checkSeparateProcesses(provider, row.request.windows)
   const exe = win32.join(g.scratch, 'bench/tmp/bin/dsh-cua-fixture03.exe')
   assert.equal(row.exe, exe)
   assert.deepEqual(g.launch.allowed, [exe])
