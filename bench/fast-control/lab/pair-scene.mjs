@@ -8,14 +8,17 @@ import { scenario } from '../../rc4/host/scenarios.mjs'
 import { compileFixture, guardWindow, startFixture } from '../interference/lab-unattended/t1-scene.mjs'
 import { baseline05, setupLimit05 } from './guard05-contract.mjs'
 import { checkObservations05 } from './guard05-verdict.mjs'
+import { preparedBaseline, preparedLimit } from './prepared-a.mjs'
 
-async function waitForA(id, window, fixture) {
-  const deadline = performance.now() + setupLimit05
+async function waitForA(id, window, fixture, prepared) {
+  const limit = prepared ? preparedLimit : setupLimit05
+  const readBaseline = prepared ? preparedBaseline : baseline05
+  const deadline = performance.now() + limit
   while (performance.now() < deadline) {
     assert.ok(fixture.child.exitCode === null && !fixture.child.signalCode, 'A exited during startup')
     const now = Date.now()
-    assert.ok(now - fixture.ready.wall < setupLimit05, 'A startup timed out')
-    const baseline = baseline05(id, window, fixture.events, now)
+    assert.ok(now - fixture.ready.wall < limit, 'A startup timed out')
+    const baseline = readBaseline(id, window, fixture.events, now)
     if (baseline) return baseline
     await delay(25) // observe only; no activation, input or second attempt
   }
@@ -25,7 +28,7 @@ async function waitForA(id, window, fixture) {
 export async function runMonitoredPair({ cua, id, receipt, recheck, trackFixtures }, { kind, checkPrefix, expected, perform }) {
   const mode = scenario(receipt.feature)
   assert.ok(mode.labKind === kind && (mode.v030Guard05 || mode.v030Focus) && mode.backendRevision === receipt.build.backendRevision && id === receipt.id)
-  const { root, exe } = compileFixture(true, kind === 'focus')
+  const { root, exe } = compileFixture(true, kind === 'focus', mode.preparedA)
   assert.equal(root, receipt.scratch)
   const file = name => join(root, kind + '-' + name)
   const fx = {}, windows = {}, streams = {}, before = {}, after = {}
@@ -36,7 +39,7 @@ export async function runMonitoredPair({ cua, id, receipt, recheck, trackFixture
   const guard = role => guardWindow('lab05' + role, windows[role].windowId, windows[role].title)
   const check = count => {
     for (const role of roles) assert.ok(fx[role].child.exitCode === null && !fx[role].child.signalCode)
-    return checkPrefix(id, windows, streams, count, Date.now(), row.setup.baseline)
+    return checkPrefix(id, windows, streams, count, Date.now(), row.setup.baseline, mode.preparedA)
   }
   const observe = async (states, count) => {
     for (const role of roles) {
@@ -63,7 +66,14 @@ export async function runMonitoredPair({ cua, id, receipt, recheck, trackFixture
   try {
     try {
       await start('A')
-      const baseline = await waitForA(id, windows.A, fx.A)
+      const baseline = await waitForA(id, windows.A, fx.A, mode.preparedA)
+      if (mode.preparedA) {
+        // The ordinary desktop idle, lock, process and provider checks run again BEFORE B exists.
+        trackFixtures([{ ProcessId: windows.A.pid, ExecutablePath: exe }])
+        await recheck(windows.A.pid)
+        assert.ok(fx.A.child.exitCode === null && !fx.A.child.signalCode)
+        assert.deepEqual(preparedBaseline(id, windows.A, streams.A, Date.now()), baseline)
+      }
       row.setup = { status: 'ready', baseline }
     } catch (error) {
       row.setup.reason = error.message.split('\n')[0]

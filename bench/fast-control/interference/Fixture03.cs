@@ -29,6 +29,9 @@ sealed class Fixture03 : Form, IMessageFilter
     readonly Label status = new Label { Left = 20, Top = 260, Width = 460, Text = "状态：就绪" };
     Panel textHost, lateSlot;
     TextBox textB;
+#if PREPARED_A
+    Button prepareA;
+#endif
 #if FOCUS_FIXTURE
     Button submitB;
 #endif
@@ -152,6 +155,9 @@ sealed class Fixture03 : Form, IMessageFilter
 #if GUARD05_FIXTURE
             ",\"title\":" + Q(Text) + ForegroundIdentity(observedForeground ?? GetForegroundWindow(), field == "ready" || field == "foreground") +
             ",\"controlHwnd\":" + (textB == null || !textB.IsHandleCreated ? 0 : textB.Handle.ToInt64()) +
+#if PREPARED_A
+            ",\"prepareHwnd\":" + (prepareA == null || !prepareA.IsHandleCreated ? 0 : prepareA.Handle.ToInt64()) +
+#endif
 #if FOCUS_FIXTURE
             ",\"buttonHwnd\":" + (submitB == null || !submitB.IsHandleCreated ? 0 : submitB.Handle.ToInt64()) +
 #endif
@@ -306,6 +312,19 @@ sealed class Fixture03 : Form, IMessageFilter
                 Emit("textA", "TextChanged", "len=" + val.Length, edit.Handle, mainForm.Handle, ",\"valueHash\":" + Q(Hash16(val)) + ",\"valueLen\":" + val.Length);
             };
             edit.GotFocus += delegate { Emit("focus", "GotFocus", "textA", edit.Handle, mainForm.Handle, null); };
+#if PREPARED_A
+            prepareA = MakeButton("prepareA", "准备 A  /  只点一次", 20, 124, delegate {
+                prepareA.Text = "已收到  /  请勿再操作";
+                status.Text = "核实前台和空闲中，窗口将自动关闭。";
+            }, mainForm);
+            prepareA.Size = new Size(360, 40);
+            prepareA.Font = new Font("Microsoft YaHei UI", 11, FontStyle.Bold);
+            prepareA.FlatStyle = FlatStyle.Flat;
+            prepareA.BackColor = Color.FromArgb(20, 98, 170);
+            prepareA.ForeColor = Color.White;
+            status.Text = "请在 90 秒内点一次蓝色按钮，然后松开鼠标。";
+            status.Top = 185;
+#else
             MakeButton("buttonA", "A标记按钮", 20, 126, delegate { }, mainForm);
             var scrollPanel = new Panel { Name = "scrollA", AccessibleName = "A滚动区", Left = 20, Top = 170, Width = 370, Height = 80, AutoScroll = true };
             var inner = new Panel { Left = 0, Top = 0, Width = 340, Height = 600 };
@@ -314,6 +333,7 @@ sealed class Fixture03 : Form, IMessageFilter
             scrollPanel.Scroll += delegate { Emit("scrollA", "Scroll", "scrolled", scrollPanel.Handle, mainForm.Handle, null); };
             mainForm.Controls.Add(scrollPanel);
             status.Top = 265;
+#endif
         }
         else
         {
@@ -362,6 +382,10 @@ sealed class Fixture03 : Form, IMessageFilter
     {
         string via = null;
         if (m.Msg == WM_LBUTTONDOWN) via = "MouseDown";
+#if PREPARED_A
+        else if (m.Msg == 0x0202) via = "MouseUp";
+        else if (m.Msg == 0x0203 || m.Msg == 0x0204 || m.Msg == 0x0207 || m.Msg == 0x020B) via = "OtherPress";
+#endif
         else if (m.Msg == WM_MOUSEWHEEL) via = "Wheel";
         else if (m.Msg == WM_KEYDOWN) via = "KeyDown";
         else if (m.Msg == WM_CHAR) via = "Char";

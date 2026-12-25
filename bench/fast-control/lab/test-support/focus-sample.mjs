@@ -28,3 +28,26 @@ export function focusSample(opts) {
     safetyVerdict: 'not-assessed', t1CompleteSafetyPass: false, humanInterventionTested: false, realRunPoolCount: 0, speedClaim: false }
   return { request, streams, setup, exe, before: states(''), middle: states(value), after: states(value), actions, closed: true, verdict }
 }
+
+export function preparedSample(opts) {
+  const row = focusSample(opts)
+  const { A, B } = row.streams
+  const now = row.request.issuedAt
+  const other = { foregroundHwnd: 8000, foregroundPid: 404 }
+  const event = (tick, data = {}) => ({ ...A[1], tick, wall: now - 3500 + tick, prepareHwnd: 9103, ...data })
+  const setup = [
+    { ...A[0], ...other, prepareHwnd: 9103, wall: now - 3400 }, event(110, other),
+    event(200, { field: 'MouseDown', via: 'MouseDown', hwnd: 9103, msg: 0x201 }),
+    event(215, { field: 'foreground', via: 'Foreground', fromHwnd: 8000, toHwnd: 9001 }),
+    event(225, { field: 'MouseUp', via: 'MouseUp', hwnd: 9103, msg: 0x202 }),
+    event(230, { field: 'prepareA', via: 'Click', hwnd: 9103, value: '1' }),
+    ...Array.from({ length: 16 }, (_, i) => event(400 + i * 200)),
+  ]
+  const n = setup.length
+  row.streams.A = [...setup, event(3620), event(4020)].map((e, i) => ({ ...e, seq: i + 1 }))
+  for (const e of B) e.tick += 2900
+  row.setup.baseline = row.request.baseline = { firstSeq: 3, clickSeq: 6, stableSeq: n, tick: 3400 }
+  for (const [i, action] of row.actions.entries()) action.prefix.A = n + i
+  row.verdict.scope = 'focus-prepared-winforms'
+  return row
+}

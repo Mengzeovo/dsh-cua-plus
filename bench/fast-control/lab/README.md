@@ -13,6 +13,7 @@
 | `v030-t1-v022` | `e417c971cffff76ce776121b6bb4977cb0375591` | 无真人 T1 双窗：A 只读观察不点击；B 两次 `setValue`/`invoke` 定点设值并各确认一次 |
 | `v030-guard05` | `44ae0f37272e8a7587dbdfec33dfa276b3945d38` | 仅隔离候选：先确认 A 持续在前台，再启动 B，只请求一次受保护的双步 `setValue`，不点击确认 |
 | `v030-focus-xproc` | `814fd364e6ff3e836811869f30b893627b7c9563` | 普通生产后端：两个 WinForms 进程，A 保持前台，B 先填写并读回，再确认一次 |
+| `v030-focus-prepared` | `814fd364e6ff3e836811869f30b893627b7c9563` | 单独许可的准备轮：参与者仅单击 A，恢复空闲后再运行同一 B 功能验证 |
 
 - 发起约束：必须在干净的 `integration/v030-fast-control` 或 `v030/<在审短名>` 分支检出内运行（`git status --porcelain` 为空），且 `refs/heads/integration/v030-fast-control` 为 `HEAD` 祖先；拒绝 `main`、detached HEAD、旧 `fix/v022-rc4-com` 分支名、标签和任意 ref。
 - 证据目录：只能写主树 `D:/0-CodeVault/dsh-cua-plus/.scratch/v0.3.0-fast-control/evidence/lab/<runId>/`（`<runId>` 为每次新生成的 `rc4-<hex>-<hex>`），不再写入 `.scratch/rc4-sync/evidence`。`transfer/` 临时中转目录在 `finally` 移除；`report.json`、`doctor.json`、`guest.json`、`build.log` 与 PNG 无论成功或失败均保留。
@@ -36,6 +37,14 @@
 - 若 A 失活、B 激活、前台未知、意外输入、重复或缺失回执，停止后续动作，原样保存失败证据。不重放、不用鼠标或键盘补救。20 毫秒前台监视、200 毫秒采样与激活通知是观测，不代表持续、无间隙的保证。控件提供程序本身仍可能主动聚焦。
 - `focus-xproc-winforms` 仅是无模型功能结果。它不证明 05 用户接管、WPF、浏览器或速度；不与同进程专窗证据混算，也不把按钮加入批次白名单。
 
+## 独立模式：由参与者准备 A，再检查 B
+
+`v030-focus-prepared` 需要单独同意，不能当成无人轮次或真人接管 B。只有 A 的准备动作由专机参与者完成：等 D5A 窗口出现，在 90 秒内用鼠标左键单击蓝色的“准备 A / 只点一次”。松开后不要继续操作，直至窗口自动关闭。没有看到按钮不要点桌面、切窗或补点。
+
+- 不伪造输入，不请求强制激活。只接受同一准备按钮句柄的一次左键按下、抬起和点击；此处记录的是靶窗收到的事件，并不能独立认证操作者。误触、重复、失焦、监测中断或等待超时即停。
+- 从显示开始保留全部原始事件；只允许起始前台自然或由参与者一次切入 A。点击后前台须保持至少 3 秒并有连续采样。再在只有 A 的情况下核对锁屏、桌面空闲 ≥2 秒、服务身份和测试进程，之后才可创建 B。
+- B 的允许动作、独立收件、读回、前台与清理要求不变；全程不再允许用户输入。证据标记为 `focus-prepared-winforms`，不计入无人、接管或速度成绩。原始无人模式 5 秒规则不变。
+
 ## 运行链路与安全门禁（沿用既有公开验证器）
 
 1. 核对 `.vmx` 中 `plus` 映射为只读（`writeAccess=FALSE`、`hostPath` 为主树），核对 VM 在运行列表中，然后在主树运行原 `.agents/skills/verify-dsh-cua-plus/verify.mjs doctor` 并执行 `checkDoctor`（`DSH-CUA-WIN11`、VMware、交互 shell、`busy=[]`、`sessionFlags=1`、未锁定、空闲 ≥2 秒）。
@@ -54,7 +63,7 @@ node --test bench/rc4/host/*.test.mjs bench/fast-control/lab/*.test.mjs bench/fa
 `entry-offline.test.mjs` 与 `test-support/` 提供真实入口离线编排回归：
 
 - 直接在真实工作树启动 `node bench/rc4/host/verify.mjs invalid-offline-only` 等多参数反例，验证入口能加载并拒绝到场景校验，不报 `ERR_MODULE_NOT_FOUND` 或 TDZ，也不提前创建 Evidence 目录。
-- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下覆盖全部 5 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
+- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下覆盖全部 6 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
 - 负例覆盖伪造 `dispatchAt`、错误 `launch.allowed`（含回放篡改 `allowed`）、非在审分支、脏工作树、非祖先集成提交、共享目录可写、Doctor `busy`。
 - 边界说明：stub 替代了 `runtime.mjs`（子进程与 `pwsh` 来宾执行）与 `plus.mjs`（离线 Plus 构建），所以来宾 `guest.mjs` 本身不在此测试中执行；`guest.mjs` 的 T1 动态 `import()` 路径解析与 `runT1`/`smoke` 导出由独立真实导入测试覆盖。双窗场景用进程内事件流另测；不能把这些结果当作虚拟机实测。
 

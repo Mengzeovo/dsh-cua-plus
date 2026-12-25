@@ -4,17 +4,18 @@ import { readNodeValue } from '../../../fast-control/guard/policy.mjs'
 import { tokenHash } from '../interference/lab-unattended/t1-guard.mjs'
 import { baseline05 } from './guard05-contract.mjs'
 import { checkObservations05, checkPairProvider } from './guard05-verdict.mjs'
+import { preparedBaseline } from './prepared-a.mjs'
 
 export const focusValue = id => 'focus-' + id
 const positive = n => Number.isSafeInteger(n) && n > 0
 const runtime = hwnd => `42/${hwnd | 0}`
 
-export function checkFocusPrefix(id, windows, streams, count, now, baseline) {
+export function checkFocusPrefix(id, windows, streams, count, now, baseline, preparedA = false) {
   assert.match(id, /^rc4-[0-9a-f]{8}-[0-9a-f]{4}$/)
   const { A, B } = windows
   assert.ok([0, 1, 2].includes(count) && baseline && positive(B.pid) && positive(B.hwnd))
   assert.ok(A.pid !== B.pid && A.hwnd !== B.hwnd && B.windowId === String(B.hwnd) && B.title === 'D5B ' + id)
-  assert.deepEqual(baseline05(id, A, streams.A, now), baseline, 'invalid foreground baseline')
+  assert.deepEqual((preparedA ? preparedBaseline : baseline05)(id, A, streams.A, now), baseline, 'invalid foreground baseline')
   const shown = streams.B.filter(e => e.field === 'ready' && e.via === 'Shown')
   assert.equal(shown.length, 1)
   const ready = shown[0]
@@ -72,7 +73,8 @@ export function checkFocusState(states, row, expected) {
 
 export function checkFocusRun(g, mode) {
   const { id, focus: row } = g
-  assert.ok(mode.v030Focus && g.feature === 'v030-focus-xproc' && !g.guard05 && !g.t1 && !g.native && row.closed === true)
+  const expectedFeature = mode.preparedA ? 'v030-focus-prepared' : 'v030-focus-xproc'
+  assert.ok(mode.v030Focus && g.feature === expectedFeature && !g.guard05 && !g.t1 && !g.native && row.closed === true)
   checkPairProvider(g, mode, row)
   for (const name of ['ComUiaInterop', 'UiaElement', 'DesktopExecutor'])
     assert.match(g.build.inputs[`upstream/computer-use/cua-windows/native/entry/${name}.cs`], /^[a-f0-9]{64}$/)
@@ -81,7 +83,7 @@ export function checkFocusRun(g, mode) {
   assert.ok(request.id === id && request.archive === g.archive && request.backendRevision === mode.backendRevision)
   assert.ok(request.hostPid === g.provider.host.pid && request.appHandle === before.B.appHandle)
   assert.deepEqual(row.setup, { status: 'ready', baseline })
-  const { received } = checkFocusPrefix(id, windows, streams, 2, undefined, baseline)
+  const { received } = checkFocusPrefix(id, windows, streams, 2, undefined, baseline, mode.preparedA)
   const targets = checkFocusState(before, row, '')
   for (const state of [middle, after]) assert.deepEqual(checkFocusState(state, row, focusValue(id)), targets)
   assert.equal(actions.length, 2)
@@ -98,10 +100,11 @@ export function checkFocusRun(g, mode) {
       prefix[role] = streams[role].slice(0, n)
       if (i) assert.ok(prefix[role].some(e => e.via === 'Sample' && e.wall > since), 'missing observation before button')
     }
-    checkFocusPrefix(id, windows, prefix, i, act.intentAt, baseline)
+    checkFocusPrefix(id, windows, prefix, i, act.intentAt, baseline, mode.preparedA)
     since = Math.max(received[i].wall, act.replyAt)
   }
   for (const role of ['A', 'B']) assert.ok(streams[role].some(e => e.via === 'Sample' && e.wall > since), 'missing post-button observation')
-  return { scope: 'focus-xproc-winforms', functionalOk: true, writesA: 0, writesB: 1, clicksB: 1, modelCalls: 0,
+  const scope = mode.preparedA ? 'focus-prepared-winforms' : 'focus-xproc-winforms'
+  return { scope, functionalOk: true, writesA: 0, writesB: 1, clicksB: 1, modelCalls: 0,
     safetyVerdict: 'not-assessed', t1CompleteSafetyPass: false, humanInterventionTested: false, realRunPoolCount: 0, speedClaim: false }
 }

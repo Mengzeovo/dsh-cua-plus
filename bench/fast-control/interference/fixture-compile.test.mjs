@@ -8,7 +8,7 @@ const dir = import.meta.dirname
 const csPath = join(dir, 'Fixture03.cs')
 const csc = 'C:/Windows/Microsoft.NET/Framework64/v4.0.30319/csc.exe'
 
-for (const kind of ['03', '05', 'focus']) test('Fixture03.cs 离线编译，不启动窗口：' + kind, (t) => {
+for (const kind of ['03', '05', 'focus', 'prepared']) test('Fixture03.cs 离线编译，不启动窗口：' + kind, (t) => {
   const guard05 = kind !== '03'
   if (!existsSync(csc)) { t.skip('本机无 .NET Framework csc.exe，留待客户机编译'); return }
   const tmp = join(dir, '.tmp-csc-' + process.pid)
@@ -16,7 +16,8 @@ for (const kind of ['03', '05', 'focus']) test('Fixture03.cs 离线编译，不�
     mkdirSync(tmp, { recursive: true })
     const r = spawnSync(csc, [
       ...(guard05 ? ['/define:GUARD05_FIXTURE'] : []),
-      ...(kind === 'focus' ? ['/define:FOCUS_FIXTURE'] : []),
+      ...(['focus', 'prepared'].includes(kind) ? ['/define:FOCUS_FIXTURE'] : []),
+      ...(kind === 'prepared' ? ['/define:PREPARED_A'] : []),
       '/nologo', '/target:library', '/codepage:65001', '/platform:anycpu',
       '/out:' + join(tmp, 'Fixture03.dll'),
       '/r:System.Windows.Forms.dll', '/r:System.Drawing.dll',
@@ -24,7 +25,8 @@ for (const kind of ['03', '05', 'focus']) test('Fixture03.cs 离线编译，不�
     ], { encoding: 'utf8', timeout: 60000, windowsHide: true })
     assert.equal(r.status, 0, r.stdout + '\n' + r.stderr)
     const dll = readFileSync(join(tmp, 'Fixture03.dll'))
-    assert.equal(dll.includes(Buffer.from('buttonHwnd', 'utf16le')), kind === 'focus')
+    assert.equal(dll.includes(Buffer.from('buttonHwnd', 'utf16le')), ['focus', 'prepared'].includes(kind))
+    assert.equal(dll.includes(Buffer.from('prepareHwnd', 'utf16le')), kind === 'prepared')
     for (const api of ['GetStartupInfoW', 'GetShellWindow', 'GetActiveWindow', 'GetFocus', 'IsWindowVisible', 'IsIconic']) {
       assert.equal(dll.includes(Buffer.from(api)), guard05, '05-only import: ' + api)
     }

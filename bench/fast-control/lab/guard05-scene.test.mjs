@@ -11,24 +11,29 @@ import { guard05Sample } from './test-support/guard05-sample.mjs'
 import { guard05Command } from './guard05-contract.mjs'
 import { runGuard05 } from './guard05-scene.mjs'
 import { runFocus } from './focus-scene.mjs'
-import { focusSample } from './test-support/focus-sample.mjs'
+import { focusSample, preparedSample } from './test-support/focus-sample.mjs'
 
 const cases = {
   guard05: ['success', 'denied', 'lost', 'stopped', 'foreground', 'late', 'not-ready', 'unknown', 'lost-A', 'wrong-pid', 'B-open'],
   focus: ['success', 'denied', 'lost', 'foreground', 'unknown', 'B-open', 'activated', 'unknown-ack', 'bad-read', 'button-focus', 'lost-click', 'read-focus', 'wrong-id', 'early', 'no-pulse'],
+  prepared: ['success', 'prepared-double', 'prepared-wrong', 'prepared-lose', 'prepared-busy'],
 }
-for (const [kind, outcomes] of Object.entries(cases)) for (const outcome of outcomes) {
-  test(kind + ' guest: ' + outcome + ' closes started streams and never falls back', async t => {
-    const focus = kind === 'focus'
-    const id = 'rc4-00000000-0001', feature = focus ? 'v030-focus-xproc' : 'v030-guard05'
+for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of outcomes) {
+  test(variant + ' guest: ' + outcome + ' closes started streams and never falls back', async t => {
+    const prepared = variant === 'prepared', focus = variant !== 'guard05'
+    const kind = focus ? 'focus' : 'guard05'
+    const id = 'rc4-00000000-0001', feature = prepared ? 'v030-focus-prepared' : focus ? 'v030-focus-xproc' : 'v030-guard05'
     const scratch = resolve(import.meta.dirname, '../../..'), backendRevision = scenario(feature).backendRevision
     const receipt = { id, feature, archive: 'b'.repeat(64), scratch, build: { backendRevision }, provider: { host: { pid: 778 } } }
-    const sample = (focus ? focusSample : guard05Sample)({ id, archive: receipt.archive, backendRevision, now: Date.now() })
-    if (focus) sample.streams.A.length = 4 // only the baseline is available on launch
+    const sample = (prepared ? preparedSample : focus ? focusSample : guard05Sample)({ id, archive: receipt.archive, backendRevision, now: Date.now() })
+    if (focus) sample.streams.A.length = sample.request.baseline.stableSeq // only the baseline is available on launch
     const files = new Map(), out = {}, closed = [], calls = [], tracked = []
     const programs = [], started = []
     const foreign = { foregroundHwnd: 65796, foregroundPid: 303, foregroundProcess: 'other' }
     const a = sample.streams.A
+    if (outcome === 'prepared-double') a.push({ ...a[2], seq: a.length + 1, tick: 3450, wall: Date.now() })
+    if (outcome === 'prepared-wrong') a[2].hwnd++
+    if (outcome === 'prepared-lose') Object.assign(a.at(-1), foreign)
     if (outcome === 'not-ready') {
       const pulses = Array.from({ length: 26 }, (_, i) => ({ ...a[1], ...foreign, seq: i + 2,
         tick: 110 + i * 200, wall: a[1].wall - 5000 + i * 200 }))
@@ -57,6 +62,7 @@ for (const [kind, outcomes] of Object.entries(cases)) for (const outcome of outc
     t.mock.method(cp, 'spawnSync', (_, args) => {
       assert.ok(args.includes('/define:GUARD05_FIXTURE'))
       assert.equal(args.includes('/define:FOCUS_FIXTURE'), focus)
+      assert.equal(args.includes('/define:PREPARED_A'), prepared)
       return { status: 0 }
     })
     t.mock.method(cp, 'spawn', (_, [name, title], options) => {
@@ -66,7 +72,10 @@ for (const [kind, outcomes] of Object.entries(cases)) for (const outcome of outc
       const stdout = new PassThrough()
       out[role] = e => stdout.write(JSON.stringify(e) + '\n')
       started.push(role)
-      if (role === 'B') assert.ok(files.get(kind + '-A.jsonl').includes('"tick":530'), 'B started before stable A')
+      if (role === 'B') {
+        assert.ok(files.get(kind + '-A.jsonl').includes('"tick":' + sample.request.baseline.tick), 'B started before stable A')
+        if (prepared) assert.deepEqual(tracked.map(list => list.length), [1])
+      }
       queueMicrotask(() => {
         if (role === 'B') return sample.streams.B.slice(0, 2).forEach(out.B)
         if (outcome !== 'late') return a.forEach(out.A)
@@ -98,7 +107,7 @@ for (const [kind, outcomes] of Object.entries(cases)) for (const outcome of outc
           else if (!i && outcome !== 'lost') out.B({ ...sample.streams.B[2], wall: outcome === 'early' ? 1 : Date.now() })
           else if (i && outcome !== 'lost-click') out.B({ ...sample.streams.B[4], wall: Date.now() })
           const wall = Date.now() + 20
-          if (outcome !== 'no-pulse') out.A({ ...a.at(-1), seq: 5 + i, tick: 750 + i * 400, wall })
+          if (outcome !== 'no-pulse') out.A({ ...a.at(-1), seq: a.length + 1 + i, tick: a.at(-1).tick + 220 + i * 400, wall })
           out.B({ ...sample.streams.B[i ? 5 : 3], wall })
           const foregroundChanged = !i && outcome === 'unknown-ack' ? null : Boolean(i && outcome === 'button-focus')
           return { text: JSON.stringify({ dispatched: true, foregroundChanged }) }
@@ -127,8 +136,11 @@ for (const [kind, outcomes] of Object.entries(cases)) for (const outcome of outc
         return { text: 'observed' }
       },
     }
-    const run = () => (focus ? runFocus : runGuard05)({ cua, receipt, id, trackFixtures: list => tracked.push(list), recheck: async pid => assert.ok([101, 202].includes(pid)) })
-    if (['not-ready', 'unknown', 'lost-A', 'wrong-pid'].includes(outcome)) {
+    const run = () => (focus ? runFocus : runGuard05)({ cua, receipt, id, trackFixtures: list => tracked.push(list), recheck: async pid => {
+      assert.ok([101, 202].includes(pid))
+      if (outcome === 'prepared-busy') throw new Error('desktop active')
+    } })
+    if (['not-ready', 'unknown', 'lost-A', 'wrong-pid'].includes(outcome) || outcome.startsWith('prepared-')) {
       await assert.rejects(run, /A foreground not ready/)
       assert.equal(receipt[kind].setup.status, 'not-ready')
       assert.deepEqual(receipt[kind].launcher, { pid: process.pid, parentPid: process.ppid })
@@ -156,6 +168,6 @@ for (const [kind, outcomes] of Object.entries(cases)) for (const outcome of outc
     assert.equal(calls.length, noAction ? 0 : both ? 2 : 1)
     if (focus) assert.equal(files.has('guard05-request.json'), false)
     assert.deepEqual(closed, ['B', 'A'])
-    assert.deepEqual(tracked.map(list => list.length), [2, 0])
+    assert.deepEqual(tracked.map(list => list.length), prepared ? [1, 2, 0] : [2, 0])
   })
 }

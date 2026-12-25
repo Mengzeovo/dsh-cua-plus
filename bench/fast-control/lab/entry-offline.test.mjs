@@ -200,6 +200,7 @@ for (const [feature, expectedBackend, kind] of [
   ['v030-t1-v022', 'e417c971cffff76ce776121b6bb4977cb0375591', 't1'],
   ['v030-guard05', '44ae0f37272e8a7587dbdfec33dfa276b3945d38', 'guard05'],
   ['v030-focus-xproc', '814fd364e6ff3e836811869f30b893627b7c9563', 'focus'],
+  ['v030-focus-prepared', '814fd364e6ff3e836811869f30b893627b7c9563', 'focus'],
 ]) {
   test(`临时非 worktree 全编排零子进程走通：${feature}`, () => {
     const { sb, r, callsLog, sourcesJson } = runOrchestrator(feature)
@@ -238,13 +239,16 @@ for (const [feature, expectedBackend, kind] of [
         assert.throws(() => checkV030EvidenceFiles({ dirName: report.id, report, doctor: readJ('doctor.json'), rawGuest, images }))
       }
     } else if (kind === 'focus') {
-      assert.equal(replayOut.scope, 'focus-xproc-winforms')
+      const prepared = feature === 'v030-focus-prepared'
+      assert.equal(replayOut.scope, prepared ? 'focus-prepared-winforms' : 'focus-xproc-winforms')
       assert.equal(replayOut.safetyVerdict, 'not-assessed')
       assert.equal(replayOut.writesB, 1)
       assert.equal(replayOut.clicksB, 1)
       const readJ = f => JSON.parse(readFileSync(join(evDir, f), 'utf8'))
       const images = { 'a.png': readFileSync(join(evDir, 'a.png')), 'b.png': readFileSync(join(evDir, 'b.png')) }
       for (const mutate of [
+        ...(prepared ? [f => f.streams.A[2].hwnd++, f => f.streams.A[5].value = '2', f => f.request.baseline.clickSeq++,
+          f => f.streams.A[4].msg++, f => f.streams.A[6].via = 'Deactivated'] : []),
         f => f.actions[0].result.foregroundChanged = null, f => f.actions[1].result.foregroundChanged = true,
         f => f.actions[1].method = 'setValue', f => f.actions[1].elementId = '42/999', f => f.actions[0].dispatchAt = 0,
         f => f.streams.B[4].foregroundPid++, f => f.streams.A[3].foregroundHwnd++, f => f.streams.B[4].hwnd++,

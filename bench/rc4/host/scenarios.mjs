@@ -85,6 +85,7 @@ export function v030ExtraSources(mode) {
     'bench/fast-control/lab/guard05-contract.mjs',
     'bench/fast-control/lab/guard05-verdict.mjs',
     'bench/fast-control/lab/pair-scene.mjs',
+    'bench/fast-control/lab/prepared-a.mjs',
     ...(mode.v030Focus ? ['bench/fast-control/lab/focus-scene.mjs', 'bench/fast-control/lab/focus-verdict.mjs']
       : ['bench/fast-control/lab/guard05-scene.mjs']),
   ]
@@ -97,6 +98,7 @@ export function scenario(feature) {
   if (feature === 'v030-t1-v022') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030T1: true, labKind: 't1', backendRevision: v030Backends.v022 }
   if (feature === 'v030-guard05') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Guard05: true, labKind: 'guard05', backendRevision: v030Backends.guard05 }
   if (feature === 'v030-focus-xproc') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Focus: true, labKind: 'focus', backendRevision: v030Backends.focus }
+  if (feature === 'v030-focus-prepared') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Focus: true, preparedA: true, labKind: 'focus', backendRevision: v030Backends.focus }
   if (feature === 'builtin-native') return { partition: '02', keyboard: false, plus: false, backendRevision: null }
   if (feature === 'plus-keyboard') return { partition: '03', keyboard: true, plus: true, backendRevision: revisions.B }
   if (feature === 'plus-dpi') return { partition: '10', keyboard: false, plus: true, backendRevision: revisions.B }
