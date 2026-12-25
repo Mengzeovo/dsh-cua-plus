@@ -4,7 +4,7 @@ import { readNodeValue } from '../../../fast-control/guard/policy.mjs'
 import { tokenHash } from '../interference/lab-unattended/t1-guard.mjs'
 import { baseline05 } from './guard05-contract.mjs'
 import { checkObservations05, checkPairProvider } from './guard05-verdict.mjs'
-import { preparedBaseline } from './prepared-a.mjs'
+import { preparedBaseline, shellBaseline } from './prepared-a.mjs'
 
 export const focusValue = id => 'focus-' + id
 const positive = n => Number.isSafeInteger(n) && n > 0
@@ -26,12 +26,15 @@ function checkButtonTrace(b, event, click) {
   }
 }
 
-export function checkFocusPrefix(id, windows, streams, count, now, baseline, preparedA = false, buttonMessage = false) {
+export function checkFocusPrefix(id, windows, streams, count, now, baseline, preparedA = false, buttonMessage = false, shell = false) {
   assert.match(id, /^rc4-[0-9a-f]{8}-[0-9a-f]{4}$/)
   const { A, B } = windows
   assert.ok([0, 1, 2].includes(count) && baseline && positive(B.pid) && positive(B.hwnd))
   assert.ok(A.pid !== B.pid && A.hwnd !== B.hwnd && B.windowId === String(B.hwnd) && B.title === 'D5B ' + id)
-  assert.deepEqual((preparedA ? preparedBaseline : baseline05)(id, A, streams.A, now), baseline, 'invalid foreground baseline')
+  assert.ok(!shell || (buttonMessage && !preparedA), 'invalid shell mode')
+  const readBaseline = shell ? shellBaseline : preparedA ? preparedBaseline : baseline05
+  assert.deepEqual(readBaseline(id, A, streams.A, now), baseline, 'invalid foreground baseline')
+  if (shell) assert.ok(B.pid !== baseline.shellPid && B.hwnd !== baseline.shellHwnd)
   const shown = streams.B.filter(e => e.field === 'ready' && e.via === 'Shown')
   assert.equal(shown.length, 1)
   const ready = shown[0]
@@ -43,7 +46,9 @@ export function checkFocusPrefix(id, windows, streams, count, now, baseline, pre
   for (const [i, e] of streams.B.entries()) {
     assert.ok(e.role === 'B' && e.pid === B.pid && e.title === B.title && e.windowHwnd === B.hwnd)
     assert.ok(e.seq === i + 1 && positive(e.tick) && positive(e.wall) && (!i || e.tick >= streams.B[i - 1].tick))
-    assert.ok(e.foregroundHwnd === A.hwnd && e.foregroundPid === A.pid, 'A lost foreground during B observation')
+    if (shell) assert.ok(e.shellHwnd === baseline.shellHwnd && e.foregroundHwnd === baseline.shellHwnd &&
+      e.foregroundPid === baseline.shellPid, 'shell changed during B observation')
+    else assert.ok(e.foregroundHwnd === A.hwnd && e.foregroundPid === A.pid, 'A lost foreground during B observation')
     if (e.seq >= ready.seq) {
       assert.ok(e.controlHwnd === ready.controlHwnd && e.buttonHwnd === ready.buttonHwnd, 'control replaced')
       assert.ok(e.tick - (pulse ?? ready).tick < 1500, 'B monitor gap')
@@ -94,11 +99,12 @@ export function checkFocusState(states, row, expected) {
 
 export function checkFocusRun(g, mode) {
   const { id, focus: row } = g
-  const expectedFeature = mode.buttonMessage ? 'v030-button-prepared'
+  const expectedFeature = mode.shellWitness ? 'v030-button-shell' : mode.buttonMessage ? 'v030-button-prepared'
     : mode.preparedA ? 'v030-focus-prepared' : 'v030-focus-xproc'
   if (mode.buttonMessage) {
-    assert.equal(mode.preparedA, true)
-    assert.match(g.build.inputs['bench/fast-control/lab/FocusButton.cs'], /^[a-f0-9]{64}$/)
+    assert.equal(Boolean(mode.preparedA), !mode.shellWitness)
+    const source = mode.shellWitness ? 'ShellButton' : 'FocusButton'
+    assert.match(g.build.inputs['bench/fast-control/lab/' + source + '.cs'], /^[a-f0-9]{64}$/)
   }
   assert.ok(mode.v030Focus && g.feature === expectedFeature && !g.guard05 && !g.t1 && !g.native && row.closed === true)
   checkPairProvider(g, mode, row)
@@ -109,7 +115,7 @@ export function checkFocusRun(g, mode) {
   assert.ok(request.id === id && request.archive === g.archive && request.backendRevision === mode.backendRevision)
   assert.ok(request.hostPid === g.provider.host.pid && request.appHandle === before.B.appHandle)
   assert.deepEqual(row.setup, { status: 'ready', baseline })
-  const { received } = checkFocusPrefix(id, windows, streams, 2, undefined, baseline, mode.preparedA, mode.buttonMessage)
+  const { received } = checkFocusPrefix(id, windows, streams, 2, undefined, baseline, mode.preparedA, mode.buttonMessage, mode.shellWitness)
   const targets = checkFocusState(before, row, '')
   for (const state of [middle, after]) assert.deepEqual(checkFocusState(state, row, focusValue(id)), targets)
   assert.equal(actions.length, 2)
@@ -126,14 +132,14 @@ export function checkFocusRun(g, mode) {
       prefix[role] = streams[role].slice(0, n)
       if (i) assert.ok(prefix[role].some(e => e.via === 'Sample' && e.wall > since), 'missing observation before button')
     }
-    checkFocusPrefix(id, windows, prefix, i, act.intentAt, baseline, mode.preparedA, mode.buttonMessage)
+    checkFocusPrefix(id, windows, prefix, i, act.intentAt, baseline, mode.preparedA, mode.buttonMessage, mode.shellWitness)
     since = Math.max(received[i].wall, act.replyAt)
   }
   for (const role of ['A', 'B']) assert.ok(streams[role].some(e => e.via === 'Sample' && e.wall > since), 'missing post-button observation')
   if (mode.buttonMessage) {
     checkButtonTiming(received[1], actions[1], streams)
   }
-  const scope = mode.buttonMessage ? 'button-prepared-winforms'
+  const scope = mode.shellWitness ? 'button-shell-winforms' : mode.buttonMessage ? 'button-prepared-winforms'
     : mode.preparedA ? 'focus-prepared-winforms' : 'focus-xproc-winforms'
   return { scope, functionalOk: true, writesA: 0, writesB: 1, clicksB: 1, modelCalls: 0,
     safetyVerdict: 'not-assessed', t1CompleteSafetyPass: false, humanInterventionTested: false, realRunPoolCount: 0, speedClaim: false }

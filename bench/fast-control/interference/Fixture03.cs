@@ -83,7 +83,11 @@ sealed class Fixture03 : Form, IMessageFilter
     int seq;
 
 #if GUARD05_FIXTURE
+#if SHELL_WITNESS
+    protected override bool ShowWithoutActivation { get { return true; } }
+#else
     protected override bool ShowWithoutActivation { get { return role == "B"; } }
+#endif
     [DllImport("user32.dll")] static extern uint GetWindowThreadProcessId(IntPtr hwnd, out uint pid);
     [DllImport("user32.dll")] static extern IntPtr GetActiveWindow();
     [DllImport("user32.dll")] static extern IntPtr GetFocus();
@@ -195,6 +199,9 @@ sealed class Fixture03 : Form, IMessageFilter
             ",\"wall\":" + WallMs() +
 #if GUARD05_FIXTURE
             ",\"title\":" + Q(Text) + ForegroundIdentity(observedForeground ?? GetForegroundWindow(), field == "ready" || field == "foreground") +
+#if SHELL_WITNESS
+            ",\"shellHwnd\":" + GetShellWindow().ToInt64() +
+#endif
             ",\"controlHwnd\":" + (textB == null || !textB.IsHandleCreated ? 0 : textB.Handle.ToInt64()) +
 #if PREPARED_A
             ",\"prepareHwnd\":" + (prepareA == null || !prepareA.IsHandleCreated ? 0 : prepareA.Handle.ToInt64()) +
@@ -393,8 +400,13 @@ sealed class Fixture03 : Form, IMessageFilter
 
 #if FOCUS_FIXTURE
         // An activation between two samples still invalidates the observation. Not a mouse event.
+#if SHELL_WITNESS
+        Activated += delegate { Emit("activation", "Activated", role, Handle, Handle, null); };
+        Deactivate += delegate { Emit("activation", "Deactivated", role, Handle, Handle, null); };
+#else
         if (role == "B") Activated += delegate { Emit("activation", "Activated", role, Handle, Handle, null); };
         else Deactivate += delegate { Emit("activation", "Deactivated", role, Handle, Handle, null); };
+#endif
 #endif
         fgTimer = new Timer { Interval = 20 };
 #if GUARD05_FIXTURE
@@ -431,7 +443,7 @@ sealed class Fixture03 : Form, IMessageFilter
     {
         string via = null;
         if (m.Msg == WM_LBUTTONDOWN) via = "MouseDown";
-#if PREPARED_A
+#if PREPARED_A || SHELL_WITNESS
         else if (m.Msg == 0x0202) via = "MouseUp";
         else if (m.Msg == 0x0203 || m.Msg == 0x0204 || m.Msg == 0x0207 || m.Msg == 0x020B) via = "OtherPress";
 #endif

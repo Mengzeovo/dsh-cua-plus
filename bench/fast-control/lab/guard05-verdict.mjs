@@ -42,7 +42,7 @@ export function checkPairProvider(g, mode, row) {
   const protocol = build.files['native/bin/win-x64/CuaProtocol.dll']
   assert.match(protocol, /^[a-f0-9]{64}$/)
   const pair = Object.values(row.request.windows).map(w => ({ ProcessId: w.pid, ExecutablePath: exe })).sort((a, b) => a.ProcessId - b.ProcessId)
-  assert.ok(pair.length === 2 && samples.length >= (mode.preparedA ? 4 : 3))
+  assert.ok(pair.length === 2 && samples.length >= (mode.preparedA || mode.shellWitness ? 4 : 3))
   assert.equal(provider.host.patchMatched, true)
   assert.ok(provider.host.pid > 0 && provider.host.start && provider.host.profile && provider.host.patch)
   for (const [i, p] of samples.entries()) {
@@ -52,7 +52,7 @@ export function checkPairProvider(g, mode, row) {
     assert.deepEqual(p.foreign, [])
     assert.deepEqual(p.hosts.filter(h => h.profile), [provider.host])
     assert.ok(p.hosts.every(h => h.path === g.launch.dshExe && (!h.patch || h.patchMatched)))
-    const expected = mode.preparedA && i === 1 ? pair.filter(f => f.ProcessId === row.request.windows.A.pid)
+    const expected = (mode.preparedA || mode.shellWitness) && i === 1 ? pair.filter(f => f.ProcessId === row.request.windows.A.pid)
       : i && i < samples.length - 1 ? pair : []
     assert.deepEqual([...p.fixtures].sort((a, b) => a.ProcessId - b.ProcessId), expected)
   }

@@ -10,12 +10,13 @@ import test from 'node:test'
 import { exportPlusInputs, measurePlus, plusExe } from '../../rc4/host/plus.mjs'
 import { scenario } from '../../rc4/host/scenarios.mjs'
 
-for (const kind of ['guard05', 'focus', 'button', 'button-default']) test(kind + ': compile pinned plugin and net48 helper without starting either', { timeout: 150000 }, t => {
+for (const kind of ['guard05', 'focus', 'button', 'button-default', 'shell', 'shell-default']) test(kind + ': compile pinned plugin and net48 helper without starting either', { timeout: 150000 }, t => {
   const button = kind === 'button', focus = kind !== 'guard05'
   const candidate = button || kind === 'button-default'
+  const shell = kind === 'shell', shellExport = shell || kind === 'shell-default'
   const repo = resolve(import.meta.dirname, '../../..')
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
-  const feature = candidate ? 'v030-button-prepared' : focus ? 'v030-focus-xproc' : 'v030-guard05'
+  const feature = shellExport ? 'v030-button-shell' : candidate ? 'v030-button-prepared' : focus ? 'v030-focus-xproc' : 'v030-guard05'
   const head = git('rev-parse', 'HEAD'), revision = scenario(feature).backendRevision
   assert.notEqual(revision, scenario('v030-t1-v022').backendRevision)
   const temp = mkdtempSync(join(tmpdir(), 'isolated-guard05-'))
@@ -39,7 +40,7 @@ for (const kind of ['guard05', 'focus', 'button', 'button-default']) test(kind +
   ].join('\n')
   const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, entry, ...(focus ? [] : [revision])], {
     cwd, windowsHide: true, encoding: 'utf8', timeout: 120000,
-    env: { ...process.env, CuaButtonTrial: String(button), RestoreLockedMode: 'true', NuGetAudit: 'false', RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'), DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
+    env: { ...process.env, CuaShellTrial: String(shell), CuaButtonTrial: String(button), RestoreLockedMode: 'true', NuGetAudit: 'false', RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'), DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
   })
   assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-1800))
   const measured = measurePlus(dir, head, {}, revision)
@@ -52,10 +53,12 @@ for (const kind of ['guard05', 'focus', 'button', 'button-default']) test(kind +
     const exe = readFileSync(join(cwd, plusExe))
     for (const symbol of ['QueryAutomation2', 'DisableAutoSetFocus', 'ReadAutoSetFocus', 'ReadSelectionOffset']) assert.ok(exe.includes(Buffer.from(symbol)), symbol)
     assert.equal(exe.includes(Buffer.from('FocusButton')), button)
-    assert.equal(exe.includes(Buffer.from('SendMessageTimeoutW')), button)
+    assert.equal(exe.includes(Buffer.from('ShellButton')), shell)
+    assert.equal(exe.includes(Buffer.from('SendMessageTimeoutW')), button || shell)
+    assert.equal(existsSync(join(cwd, 'bench/fast-control/lab/ShellButton.cs')), shellExport)
     assert.equal(existsSync(join(cwd, 'bench/fast-control/lab/FocusButton.cs')), candidate)
-    if (candidate) {
-      const file = 'bench/fast-control/lab/FocusButton.cs'
+    if (candidate || shellExport) {
+      const file = shellExport ? 'bench/fast-control/lab/ShellButton.cs' : 'bench/fast-control/lab/FocusButton.cs'
       const source = base => readFileSync(join(base, file), 'utf8').replaceAll('\r\n', '\n')
       assert.equal(source(cwd), source(repo), 'button source must match the frozen experiment')
     }

@@ -11,24 +11,25 @@ import { guard05Sample } from './test-support/guard05-sample.mjs'
 import { guard05Command } from './guard05-contract.mjs'
 import { runGuard05 } from './guard05-scene.mjs'
 import { runFocus } from './focus-scene.mjs'
-import { buttonSample, focusSample, preparedSample } from './test-support/focus-sample.mjs'
+import { shellSample, buttonSample, focusSample, preparedSample } from './test-support/focus-sample.mjs'
 
 const cases = {
   guard05: ['success', 'denied', 'lost', 'stopped', 'foreground', 'late', 'not-ready', 'unknown', 'lost-A', 'wrong-pid', 'B-open'],
   focus: ['success', 'denied', 'lost', 'foreground', 'unknown', 'B-open', 'activated', 'unknown-ack', 'bad-read', 'button-focus', 'lost-click', 'read-focus', 'wrong-id', 'early', 'no-pulse'],
   prepared: ['success', 'prepared-double', 'prepared-wrong', 'prepared-lose', 'prepared-busy'],
   button: ['success', 'denied', 'bad-read', 'same-process', 'unsent', 'changed-pointer', 'timeout'],
+  shell: ['success', 'denied', 'same-process', 'unsent', 'timeout', 'not-ready', 'B-open'],
 }
 for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of outcomes) {
   test(variant + ' guest: ' + outcome + ' closes started streams and never falls back', async t => {
-    const button = variant === 'button'
-    const prepared = button || variant === 'prepared', focus = variant !== 'guard05'
+    const shell = variant === 'shell', button = shell || variant === 'button'
+    const prepared = variant === 'button' || variant === 'prepared', focus = variant !== 'guard05'
     const kind = focus ? 'focus' : 'guard05'
-    const id = 'rc4-00000000-0001', feature = button ? 'v030-button-prepared'
+    const id = 'rc4-00000000-0001', feature = shell ? 'v030-button-shell' : button ? 'v030-button-prepared'
       : prepared ? 'v030-focus-prepared' : focus ? 'v030-focus-xproc' : 'v030-guard05'
     const scratch = resolve(import.meta.dirname, '../../..'), backendRevision = scenario(feature).backendRevision
     const receipt = { id, feature, archive: 'b'.repeat(64), scratch, build: { backendRevision }, provider: { host: { pid: 778 }, server: { pid: outcome === 'same-process' ? 202 : 777 } } }
-    const makeSample = button ? buttonSample : prepared ? preparedSample : focus ? focusSample : guard05Sample
+    const makeSample = shell ? shellSample : button ? buttonSample : prepared ? preparedSample : focus ? focusSample : guard05Sample
     const sample = makeSample({ id, archive: receipt.archive, backendRevision, now: Date.now() })
     if (focus) sample.streams.A.length = sample.request.baseline.stableSeq // only the baseline is available on launch
     const files = new Map(), out = {}, closed = [], calls = [], tracked = []
@@ -68,6 +69,7 @@ for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of o
       assert.equal(args.includes('/define:FOCUS_FIXTURE'), focus)
       assert.equal(args.includes('/define:PREPARED_A'), prepared)
       assert.equal(args.includes('/define:BUTTON_MESSAGE_FIXTURE'), button)
+      assert.equal(args.includes('/define:SHELL_WITNESS'), shell)
       return { status: 0 }
     })
     t.mock.method(cp, 'spawn', (_, [name, title], options) => {
@@ -79,7 +81,7 @@ for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of o
       started.push(role)
       if (role === 'B') {
         assert.ok(files.get(kind + '-A.jsonl').includes('"tick":' + sample.request.baseline.tick), 'B started before stable A')
-        if (prepared) assert.deepEqual(tracked.map(list => list.length), [1])
+        if (prepared || shell) assert.deepEqual(tracked.map(list => list.length), [1])
       }
       queueMicrotask(() => {
         if (role === 'B') return sample.streams.B.slice(0, 2).forEach(out.B)
@@ -165,8 +167,8 @@ for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of o
       assert.equal(receipt[kind].setup.status, 'not-ready')
       assert.deepEqual(receipt[kind].launcher, { pid: process.pid, parentPid: process.ppid })
       if (outcome === 'not-ready') {
-        assert.deepEqual(receipt.guard05.streams.A[0].startup, a[0].startup)
-        assert.deepEqual(JSON.parse(files.get('guard05-A.jsonl').split('\n')[0]).startup, a[0].startup)
+        assert.deepEqual(receipt[kind].streams.A[0].startup, a[0].startup)
+        assert.deepEqual(JSON.parse(files.get(kind + '-A.jsonl').split('\n')[0]).startup, a[0].startup)
       }
       assert.deepEqual(receipt[kind].streams.A.map(e => e.foregroundHwnd), a.map(e => e.foregroundHwnd))
       assert.deepEqual(started, ['A'])
@@ -188,6 +190,6 @@ for (const [variant, outcomes] of Object.entries(cases)) for (const outcome of o
     assert.equal(calls.length, noAction ? 0 : both ? 2 : 1)
     if (focus) assert.equal(files.has('guard05-request.json'), false)
     assert.deepEqual(closed, ['B', 'A'])
-    assert.deepEqual(tracked.map(list => list.length), prepared ? [1, 2, 0] : [2, 0])
+    assert.deepEqual(tracked.map(list => list.length), prepared || shell ? [1, 2, 0] : [2, 0])
   })
 }

@@ -15,6 +15,7 @@
 | `v030-focus-xproc` | `814fd364e6ff3e836811869f30b893627b7c9563` | 普通生产后端：两个 WinForms 进程，A 保持前台，B 先填写并读回，再确认一次 |
 | `v030-focus-prepared` | `814fd364e6ff3e836811869f30b893627b7c9563` | 单独许可的准备轮：参与者仅单击 A，恢复空闲后再运行同一 B 功能验证 |
 | `v030-button-prepared` | `c4a35f397908ea658d0f5eda5b5244ba0990135e` | 专机实验构建：本人准备 A，分进程填写和读回，向 B 的指定按钮请求一次原生确认 |
+| `v030-button-shell` | `7b1bc388d09c3ef3b51382785be861d60acdf8cf` | 无人值守的独立对照：系统桌面保持前台，A 被动观察，B 分进程收件 |
 
 - 发起约束：必须在干净的 `integration/v030-fast-control` 或 `v030/<在审短名>` 分支检出内运行（`git status --porcelain` 为空），且 `refs/heads/integration/v030-fast-control` 为 `HEAD` 祖先；拒绝 `main`、detached HEAD、旧 `fix/v022-rc4-com` 分支名、标签和任意 ref。
 - 证据目录：只能写主树 `D:/0-CodeVault/dsh-cua-plus/.scratch/v0.3.0-fast-control/evidence/lab/<runId>/`（`<runId>` 为每次新生成的 `rc4-<hex>-<hex>`），不再写入 `.scratch/rc4-sync/evidence`。`transfer/` 临时中转目录在 `finally` 移除；`report.json`、`doctor.json`、`guest.json`、`build.log` 与 PNG 无论成功或失败均保留。
@@ -56,6 +57,14 @@
 - B 在自身窗口过程内记录消息，必须恰有一次同步送达和一次嵌套真实 `Click`，且发生在请求和返回之间。发送端、接收端各自核对指针首尾位置，不记录坐标。按钮获焦、左键按下或抬起、前台变化、后续样本缺失都不通过；A 和 B 均须有点击后至少 1.3 秒的观察。
 - 结果单列为 `button-prepared-winforms`。只能说明此控件在本轮的表现，不代表连续无干扰、用户接管、通用按钮或速度验收。
 
+## 独立模式：系统桌面保持前台的无人对照
+
+`v030-button-shell` 仅在获准、已开机且通过预检的专机上运行。与 `v030-button-prepared` 使用不同的修订、入口、前台条件和结果名，不发送准备点击，不自动切换模式。
+
+- A 和 B 均以不请求激活的方式显示。宿主、共享服务及两个靶子须为不同进程。只接受建窗前已经处于前台的系统桌面：核对系统桌面句柄、前台句柄和进程号；不向桌面发动作，不读取桌面内容。A 至少有 3 个样本、跨度至少 400 毫秒，之后重新核对独占、空闲、解锁与进程身份，才允许启动 B。
+- 两端的事件流及动作前后的原生检查须保持同一系统桌面；任何靶窗激活、输入、前台未知或变化、监测中断都会使该轮无效。后端仅允许在指定运行目录和测试程序中执行单次定值填写，读回经确认后再发一次原生按钮请求。沿用独立点击、双端指针、截图和清理要求，超时不补发。
+- 单列 `button-shell-winforms`。只能说明专机系统桌面作前台时的跨进程功能，不能推断前台办公软件、人工操作 A、接管 B 或速度。
+
 ## 运行链路与安全门禁（沿用既有公开验证器）
 
 1. 核对 `.vmx` 中 `plus` 映射为只读（`writeAccess=FALSE`、`hostPath` 为主树），核对 VM 在运行列表中，然后在主树运行原 `.agents/skills/verify-dsh-cua-plus/verify.mjs doctor` 并执行 `checkDoctor`（`DSH-CUA-WIN11`、VMware、交互 shell、`busy=[]`、`sessionFlags=1`、未锁定、空闲 ≥2 秒）。
@@ -74,14 +83,14 @@ node --test bench/rc4/host/*.test.mjs bench/fast-control/lab/*.test.mjs bench/fa
 `entry-offline.test.mjs` 与 `test-support/` 提供真实入口离线编排回归：
 
 - 直接在真实工作树启动 `node bench/rc4/host/verify.mjs invalid-offline-only` 等多参数反例，验证入口能加载并拒绝到场景校验，不报 `ERR_MODULE_NOT_FOUND` 或 TDZ，也不提前创建 Evidence 目录。
-- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下覆盖全部 7 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
+- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下覆盖全部 8 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
 - 负例覆盖伪造 `dispatchAt`、错误 `launch.allowed`（含回放篡改 `allowed`）、非在审分支、脏工作树、非祖先集成提交、共享目录可写、Doctor `busy`。
 - 边界说明：stub 替代了 `runtime.mjs`（子进程与 `pwsh` 来宾执行）与 `plus.mjs`（离线 Plus 构建），所以来宾 `guest.mjs` 本身不在此测试中执行；`guest.mjs` 的 T1 动态 `import()` 路径解析与 `runT1`/`smoke` 导出由独立真实导入测试覆盖。双窗场景用进程内事件流另测；不能把这些结果当作虚拟机实测。
 
 ```powershell
 # 以下启动命令仅由获准的控制器在已开机、独占、已登录解锁的 DSH-CUA-WIN11 上串行执行：
 node bench/rc4/host/verify.mjs v030-form-v022
-# 或 v030-form-integration / v030-t1-v022 / v030-guard05 / v030-focus-xproc / v030-focus-prepared / v030-button-prepared（每次必须另获许可）
+# 或 v030-form-integration / v030-t1-v022 / v030-guard05 / v030-focus-xproc / v030-focus-prepared / v030-button-prepared / v030-button-shell（每次必须另获许可）
 
 # 只读离线复核本轮 Evidence 目录（输出复核摘要或拒绝）：
 node bench/fast-control/lab/replay.mjs "<主树 .scratch/v0.3.0-fast-control/evidence/lab 下本轮 ID 目录>"

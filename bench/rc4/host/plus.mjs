@@ -103,8 +103,9 @@ export function exportPlusInputs(repo, dir, source, driverRevision) {
     ...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs',
     ...['policy', 'program', 'service'].map(n => 'fast-control/guard/' + n + '.mjs'),
     ...['build-guard05', 'guard05-contract', 'guard05-host', 'guard05-vm'].map(n => 'bench/fast-control/lab/' + n + '.mjs'),
-  ] : source === 'clean-head' || source === v030Backends.focus || source === v030Backends.button
+  ] : source === 'clean-head' || source === v030Backends.focus || source === v030Backends.button || source === v030Backends.shell
     ? [...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs',
+      ...(source === v030Backends.shell ? ['bench/fast-control/lab/ShellButton.cs'] : []),
       ...(source === v030Backends.button ? ['bench/fast-control/lab/FocusButton.cs'] : [])]
     : sources
   run('git', ['archive', '--format=tar', '--output=' + tar, backendRevision, '--', ...inputs], { cwd: repo })
@@ -114,7 +115,8 @@ export function exportPlusInputs(repo, dir, source, driverRevision) {
 
 export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B, probe }) {
   assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }), '', 'unclean driver checkout')
-  if (source === v030Backends.guard05 || source === v030Backends.focus || source === v030Backends.button) assert.ok(!probe, 'no probe overlays on isolated candidates')
+  if ([v030Backends.guard05, v030Backends.focus, v030Backends.button, v030Backends.shell].includes(source))
+    assert.ok(!probe, 'no probe overlays on isolated candidates')
   const { cwd, backendRevision } = exportPlusInputs(repo, dir, source, driverRevision)
   const names = readdirSync(cwd, { recursive: true }).filter(n => !lstatSync(join(cwd, n)).isDirectory())
     .map(name => name.replaceAll('\\', '/')).sort()
@@ -129,6 +131,7 @@ export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B
   const compiled = measurement ? fingerprints(cwd, measurement) : null
   const env = { ...process.env, RestoreLockedMode: 'true', DOTNET_CLI_TELEMETRY_OPTOUT: '1',
     CuaButtonTrial: String(source === v030Backends.button),
+    CuaShellTrial: String(source === v030Backends.shell),
     RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'),
     npm_config_logs_max: '0', npm_config_update_notifier: 'false' }
   function build(exe, args) {

@@ -53,7 +53,10 @@ export function preparedSample(opts) {
 }
 
 export function buttonSample(opts) {
-  const row = preparedSample(opts)
+  return withMessage(preparedSample(opts))
+}
+
+function withMessage(row) {
   const { A, B } = row.streams
   const clicked = B[4]
   B.forEach((e, i) => {
@@ -65,5 +68,17 @@ export function buttonSample(opts) {
     for (let i = 1; i <= 7; i++) stream.push({ ...last, seq: last.seq + i, tick: last.tick + 200 * i, wall: last.wall + 200 * i })
   }
   row.verdict.scope = 'button-prepared-winforms'
+  return row
+}
+
+export function shellSample(opts) {
+  const row = withMessage(focusSample(opts))
+  const { A, B } = row.streams
+  const shell = { foregroundHwnd: 8000, foregroundPid: 404, shellHwnd: 8000 }
+  for (const e of [...A, ...B]) Object.assign(e, shell)
+  A[0].startup = { beforeCreateHwnd: 8000, beforeCreatePid: 404, shellDesktop: true,
+    showWithoutActivation: true, visibleStyle: true, minimized: false }
+  row.setup.baseline = row.request.baseline = { stableSeq: 4, tick: 530, shellHwnd: 8000, shellPid: 404 }
+  row.verdict.scope = 'button-shell-winforms'
   return row
 }

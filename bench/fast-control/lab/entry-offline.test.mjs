@@ -202,6 +202,7 @@ for (const [feature, expectedBackend, kind] of [
   ['v030-focus-xproc', '814fd364e6ff3e836811869f30b893627b7c9563', 'focus'],
   ['v030-focus-prepared', '814fd364e6ff3e836811869f30b893627b7c9563', 'focus'],
   ['v030-button-prepared', 'c4a35f397908ea658d0f5eda5b5244ba0990135e', 'focus'],
+  ['v030-button-shell', '7b1bc388d09c3ef3b51382785be861d60acdf8cf', 'focus'],
 ]) {
   test(`临时非 worktree 全编排零子进程走通：${feature}`, () => {
     const { sb, r, callsLog, sourcesJson } = runOrchestrator(feature)
@@ -240,15 +241,19 @@ for (const [feature, expectedBackend, kind] of [
         assert.throws(() => checkV030EvidenceFiles({ dirName: report.id, report, doctor: readJ('doctor.json'), rawGuest, images }))
       }
     } else if (kind === 'focus') {
-      const button = feature === 'v030-button-prepared'
-      const prepared = button || feature === 'v030-focus-prepared'
-      assert.equal(replayOut.scope, button ? 'button-prepared-winforms' : prepared ? 'focus-prepared-winforms' : 'focus-xproc-winforms')
+      const shell = feature === 'v030-button-shell'
+      const button = shell || feature === 'v030-button-prepared'
+      const prepared = !shell && (button || feature === 'v030-focus-prepared')
+      assert.equal(replayOut.scope, shell ? 'button-shell-winforms' : button ? 'button-prepared-winforms'
+        : prepared ? 'focus-prepared-winforms' : 'focus-xproc-winforms')
       assert.equal(replayOut.safetyVerdict, 'not-assessed')
       assert.equal(replayOut.writesB, 1)
       assert.equal(replayOut.clicksB, 1)
       const readJ = f => JSON.parse(readFileSync(join(evDir, f), 'utf8'))
       const images = { 'a.png': readFileSync(join(evDir, 'a.png')), 'b.png': readFileSync(join(evDir, 'b.png')) }
       for (const mutate of [
+        ...(shell ? [f => f.streams.A[0].startup.shellDesktop = false, f => f.streams.B.at(-1).shellHwnd++,
+          f => f.request.baseline.shellPid++, f => f.streams.A[1].via = 'Activated'] : []),
         ...(button ? [f => f.streams.B[4].buttonTrace.sent = false, f => f.streams.B[4].buttonTrace.inMessage = false,
           f => f.streams.B.at(-1).buttonTrace.pointerSame = false, f => f.streams.B[4].buttonTrace.enteredAt -= 100,
           f => f.actions[1].replyAt = f.actions[1].intentAt, f => f.streams.A.splice(-7)] : []),
