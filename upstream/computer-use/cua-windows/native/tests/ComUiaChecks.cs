@@ -24,6 +24,7 @@ internal static class ComUiaChecks
         CheckErrorMappingAndFallbackBoundary(check);
         CheckComCacheHelpers(check);
         CheckComRawUiaVtableDispatch(check);
+        CheckClientFocus(check);
         CheckComUiaElementReadNode(check);
         CheckSnapshotOwnershipAndPinning(check, refuses);
         CheckPatternComDispatch(check);
@@ -32,6 +33,64 @@ internal static class ComUiaChecks
     internal static async Task RunAsync(Action<bool, string> check)
     {
         await CheckOperationPrepareDisposal(check);
+    }
+
+    // Only the two SDK slots used after a successful IUIAutomation2 query. No desktop or UIA server.
+    private unsafe struct FocusClient
+    {
+        public nint* Methods;
+        public int Initial, PutHr, ReadHr, After, Gets, Puts, Written;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static unsafe int GetFocus(nint self, int* value)
+    {
+        var client = (FocusClient*)self;
+        bool initial = ++client->Gets == 1;
+        *value = initial ? client->Initial : client->After;
+        return initial ? 0 : client->ReadHr;
+    }
+
+    [UnmanagedCallersOnly(CallConvs = [typeof(System.Runtime.CompilerServices.CallConvStdcall)])]
+    private static unsafe int PutFocus(nint self, int value)
+    {
+        var client = (FocusClient*)self;
+        client->Puts++;
+        client->Written = value;
+        return client->PutHr;
+    }
+
+    private static unsafe void CheckClientFocus(Action<bool, string> check)
+    {
+        check(UiaIds.ClsidCUIAutomation8 == new Guid("e22ad333-b25f-460c-83d0-0581107395c9")
+            && UiaIds.IidIUIAutomation2 == new Guid("34723aff-0c9d-49d0-9896-7ab52df8cd8a"), "SDK UIA8 class and v2 interface IDs");
+        using var unrelated = new ComPtrLease(Marshal.GetComInterfaceForObject(new MockInvoke(), typeof(IUIAutomationInvokePattern)));
+        bool rejected = false;
+        try { using var unexpected = ComRawUia.QueryAutomation2(unrelated.Value); }
+        catch (NativeFailure e) when (e.Code == "UNSUPPORTED") { rejected = true; }
+        check(rejected, "Missing IUIAutomation2 never falls back to the default focusing client");
+
+        nint* methods = stackalloc nint[60];
+        methods[58] = (nint)(delegate* unmanaged[Stdcall]<nint, int*, int>)&GetFocus;
+        methods[59] = (nint)(delegate* unmanaged[Stdcall]<nint, int, int>)&PutFocus;
+        foreach (var (initial, putHr, readHr, after, expected) in new[]
+        {
+            (1, 0, 0, 0, "ok"), (0, 0, 0, 0, "ok"), (-1, 0, 0, 0, "unsupported"),
+            (1, 1, 0, 0, "unsupported"), (1, UiaIds.E_ACCESSDENIED, 0, 0, "denied"),
+            (1, 0, UiaIds.UIA_E_TIMEOUT, 0, "timeout"), (1, 0, 1, 0, "unsupported"),
+            (1, 0, 0, 1, "unsupported"), (1, 0, 0, -1, "unsupported"),
+        })
+        {
+            var client = new FocusClient { Methods = methods, Initial = initial, PutHr = putHr, ReadHr = readHr, After = after, Written = -1 };
+            string result;
+            try { result = ComRawUia.DisableAutoSetFocus((nint)(&client)) == (initial == 1) ? "ok" : "wrong-initial"; }
+            catch (NativeFailure e) when (e.Code == "UNSUPPORTED") { result = "unsupported"; }
+            catch (UnauthorizedAccessException) { result = "denied"; }
+            catch (TimeoutException) { result = "timeout"; }
+            check(result == expected && client.Puts == (initial == -1 ? 0 : 1) && (client.Puts == 0 || client.Written == 0)
+                && client.Gets == (initial == -1 || putHr != 0 ? 1 : 2),
+                $"AutoSetFocus: {initial}/{putHr}/{readHr}/{after} => {expected}, put(FALSE) once and verify");
+        }
     }
 
     private static void CheckVariantLayoutAndScalars(Action<bool, string> check)
@@ -504,16 +563,23 @@ internal static class ComUiaChecks
         ComOwnershipTracker.ResetForTests();
     }
 
-    private sealed class MockTextRange(string documentText, int start, int end) : IUIAutomationTextRange
+    private sealed class MockTextRange(string documentText, int start, int end, MockTextPattern owner) : IUIAutomationTextRange
     {
         public string DocumentText { get; } = documentText;
         public int Start { get; private set; } = start;
         public int End { get; private set; } = end;
 
         public void Clone(out IUIAutomationTextRange? clonedRange) =>
-            clonedRange = new MockTextRange(DocumentText, Start, End);
+            clonedRange = new MockTextRange(DocumentText, Start, End, owner);
         public void Compare(IUIAutomationTextRange range, out int areSame) => throw new NotImplementedException();
-        public void CompareEndpoints(int srcEndPoint, IUIAutomationTextRange range, int targetEndPoint, out int compValue) => throw new NotImplementedException();
+        public void CompareEndpoints(int srcEndPoint, IUIAutomationTextRange range, int targetEndPoint, out int compValue)
+        {
+            if (owner.CompareError is int hr) throw new COMException("Comparison failed", hr);
+            var other = (MockTextRange)range;
+            int here = srcEndPoint == (int)TextPatternRangeEndpoint.Start ? Start : End;
+            int there = targetEndPoint == (int)TextPatternRangeEndpoint.Start ? other.Start : other.End;
+            compValue = here.CompareTo(there); // Only ordering is portable, not the distance.
+        }
         public void ExpandToEnclosingUnit(int textUnit) => throw new NotImplementedException();
         public void FindAttribute(int attr, ComVariant val, int backward, out IUIAutomationTextRange? found) => throw new NotImplementedException();
         public void FindText(string text, int backward, int ignoreCase, out IUIAutomationTextRange? found) => throw new NotImplementedException();
@@ -529,6 +595,7 @@ internal static class ComUiaChecks
         public void MoveEndpointByUnit(int endpoint, int unit, int count, out int moved) => throw new NotImplementedException();
         public void MoveEndpointByRange(int srcEndPoint, IUIAutomationTextRange range, int targetEndPoint)
         {
+            owner.EndpointMoves++;
             var other = (MockTextRange)range;
             var pos = targetEndPoint == (int)TextPatternRangeEndpoint.Start ? other.Start : other.End;
             if (srcEndPoint == (int)TextPatternRangeEndpoint.Start) Start = pos;
@@ -550,13 +617,15 @@ internal static class ComUiaChecks
     private sealed class MockTextPattern(string documentText, int selStart, int selEnd,
         SupportedTextSelection supported = SupportedTextSelection.Single) : IUIAutomationTextPattern
     {
+        public int EndpointMoves { get; set; }
+        public int? CompareError { get; set; }
         public void RangeFromPoint(ComPoint pt, out IUIAutomationTextRange? range) => throw new NotImplementedException();
         public void RangeFromChild(IUIAutomationElement child, out IUIAutomationTextRange? range) => throw new NotImplementedException();
         public void GetSelection(out IUIAutomationTextRangeArray? ranges) =>
-            ranges = new MockTextRangeArray([new MockTextRange(documentText, selStart, selEnd)]);
+            ranges = new MockTextRangeArray([new MockTextRange(documentText, selStart, selEnd, this)]);
         public void GetVisibleRanges(out IUIAutomationTextRangeArray? ranges) => throw new NotImplementedException();
         public void get_DocumentRange(out IUIAutomationTextRange? range) =>
-            range = new MockTextRange(documentText, 0, documentText.Length);
+            range = new MockTextRange(documentText, 0, documentText.Length, this);
         public void get_SupportedTextSelection(out int supportedTextSelection) =>
             supportedTextSelection = (int)supported;
     }
@@ -568,6 +637,7 @@ internal static class ComUiaChecks
 
         private readonly Dictionary<int, Func<ComVariant>> props = new();
         private readonly Dictionary<int, object> patterns = new();
+        public ReadNodeMockElement? Current { get; set; }
 
         public List<(int PropId, int IgnoreDefault)> QueriedProps { get; } = [];
         public int PatternCalls { get; private set; }
@@ -635,7 +705,8 @@ internal static class ComUiaChecks
         public void FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElementArray? found) => throw new NotImplementedException();
         public int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? updatedElement) => throw new NotImplementedException();
         public int GetCurrentPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
-        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) =>
+            (Current ?? throw new NotImplementedException()).GetCachedPropertyValueEx(propertyId, ignoreDefaultValue, out retVal);
         public int GetCachedPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
         public int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal)
         {
@@ -677,6 +748,51 @@ internal static class ComUiaChecks
         var ctx = new RequestContext();
         static ComUiaElement Wrap(ReadNodeMockElement mock) =>
             new(Marshal.GetComInterfaceForObject(mock, typeof(IUIAutomationElement)));
+
+        // Change live UIA properties without changing the retained snapshot.
+        foreach (var button in new[] { true, false })
+        {
+            var type = button ? UiaIds.ButtonControlType : UiaIds.EditControlType;
+            var pattern = button ? UiaIds.IsInvokePatternAvailable : UiaIds.IsValuePatternAvailable;
+            var snapshot = new ReadNodeMockElement().SetInt(UiaIds.ControlType, type).SetBool(pattern, true)
+                .SetString(UiaIds.Name, "Save").SetString(UiaIds.AutomationId, "task");
+            var live = snapshot.Current = new ReadNodeMockElement().SetInt(UiaIds.ControlType, type).SetBool(pattern, true)
+                .SetString(UiaIds.Name, "Save").SetString(UiaIds.AutomationId, "task").SetInt(30020, 21)
+                .SetBool(UiaIds.IsEnabled, true).SetBool(UiaIds.HasKeyboardFocus, false).SetBool(UiaIds.ValueIsReadOnly, false);
+            using var elem = Wrap(snapshot);
+            bool Same() => elem.MatchesBackgroundAction(21, button, ctx);
+            if (button)
+            {
+                check(!Same(), "No BM_CLICK if InvokePattern disappeared despite the advertised flag");
+                snapshot.SetPattern(UiaIds.InvokePattern, new MockInvoke());
+            }
+            check(elem.SupportsBackgroundAction(button) && !elem.SupportsBackgroundAction(!button) && Same(), "Match the original HWND, role and pattern");
+            live.SetInt(30020, 22); check(!Same(), "Reject a new native handle");
+            live.SetInt(30020, 21).SetString(UiaIds.AutomationId, "other"); check(!Same(), "Reject a replaced control");
+            live.SetString(UiaIds.AutomationId, "task").SetString(UiaIds.Name, "Delete"); check(!Same(), "Reject a renamed action");
+            live.SetString(UiaIds.Name, "Save").SetBool(UiaIds.IsEnabled, false); check(!Same(), "Reject a disabled control");
+            live.SetBool(UiaIds.IsEnabled, true).SetBool(UiaIds.HasKeyboardFocus, true); check(!Same(), "Reject keyboard focus");
+            live.SetBool(UiaIds.HasKeyboardFocus, false).SetBool(pattern, false); check(!Same(), "Reject a lost pattern");
+            live.SetBool(pattern, true).SetBool(UiaIds.ValueIsReadOnly, true); check(Same() == button, "Never write a read-only Edit");
+        }
+
+        // Exercise the public native action resolvers with in-memory COM providers, not just the action table.
+        {
+            var first = new MockValue(); var live = new MockValue();
+            var mock = new ReadNodeMockElement().SetPattern(UiaIds.ValuePattern, first);
+            using var elem = Wrap(mock);
+            var write = elem.ResolveSetValue(WireJson.Parse("\"PAIR-OK\""), ctx);
+            mock.SetPattern(UiaIds.ValuePattern, live);
+            write();
+            check(first.Last is null && live.Last == "PAIR-OK" && mock.PatternCalls == 2, "SetValue rechecks live provider before dispatch");
+            check(elem.ResolveInvoke(ctx) is null, "No action on Edit does not trigger a click fallback");
+            var button = new MockInvoke();
+            mock.SetPattern(UiaIds.InvokePattern, button);
+            var invoke = elem.ResolveInvoke(ctx);
+            check(button.Last is null && invoke is not null, "Resolving Invoke does not press the button");
+            invoke!();
+            check(button.Last == "Invoke", "Default button dispatch reaches the COM provider");
+        }
 
         // Case 1: Button + pattern-guarded skip + bounds cache reuse.
         {
@@ -766,6 +882,65 @@ internal static class ComUiaChecks
                 && node.SelectedText == "world" && node.Selection == new TextMatch(6, 5)
                 && mock.PatternCalls == 1 && ComOwnershipTracker.Snapshot().LiveTransient == 0,
                 "ReadNode reads TextPattern document, selection, and Document fallback with zero transient leaks");
+        }
+
+        // WindowsEditBoxRange may focus its HWND even when moving a cloned endpoint to itself.
+        // Count actual provider calls, not just explicit element.SetFocus or selection changes.
+        var edits = new (string Text, int Start, int End, TextMatch? Expected)[]
+        {
+            ("", 0, 0, new(0, 0)),
+            ("PAIR-OK", 0, 0, new(0, 0)),
+            ("PAIR-OK", 7, 7, new(7, 0)),
+            ("PAIR-OK", 3, 3, null),
+            ("A💡编号Z", 3, 5, new(3, 2)),
+            ("aaaa", 1, 3, null), // overlapping duplicate: never guess the first occurrence
+        };
+        foreach (var (text, start, end, expected) in edits)
+        foreach (bool readOnly in new[] { false, true })
+        {
+            var pattern = new MockTextPattern(text, start, end);
+            var mock = new ReadNodeMockElement()
+                .SetInt(UiaIds.ControlType, UiaIds.EditControlType)
+                .SetString(UiaIds.AutomationId, "localPairB")
+                .SetBool(UiaIds.HasKeyboardFocus, false)
+                .SetBool(UiaIds.IsValuePatternAvailable, true)
+                .SetBool(UiaIds.ValueIsReadOnly, readOnly)
+                .SetString(UiaIds.ValueValue, text)
+                .SetBool(UiaIds.IsTextPatternAvailable, true)
+                .SetPattern(UiaIds.TextPattern, pattern);
+            using var elem = Wrap(mock);
+            var node = elem.ReadNode(ctx);
+            check(node.Value == text && node.ValueWritable == (readOnly ? "false" : "true")
+                && node.HasSelection && node.SelectedText == text[start..end] && node.Focused == false
+                && ComOwnershipTracker.Snapshot().LiveTransient == 0,
+                "Observation must retain value, writability and selected text without leaking ranges");
+            check(pattern.EndpointMoves == 0, $"Reading {start}:{end} in an Edit must not move even cloned endpoints");
+            check(node.Selection == expected, $"Wrong selection at {start}:{end} for {text}");
+            if (expected is null)
+                check(AccessibilityText.Format(node, "42", true).Contains("selection=unavailable"),
+                    "An ambiguous selection offset is unavailable, not zero");
+        }
+
+        // A unique occurrence in the returned prefix is not necessarily unique in the document.
+        {
+            var pattern = new MockTextPattern("ABC ABC", 4, 7);
+            using var elem = Wrap(new ReadNodeMockElement().SetBool(UiaIds.IsTextPatternAvailable, true)
+                .SetPattern(UiaIds.TextPattern, pattern));
+            var capped = new RequestContext { Config = ctx.Config with { MaxResponseBytes = 4 } };
+            var node = elem.ReadNode(capped);
+            check(node.Value == "ABC " && node.SelectedText == "ABC" && node.Selection is null && pattern.EndpointMoves == 0,
+                "A truncated read must not place the second selection at the first match");
+        }
+        {
+            var pattern = new MockTextPattern("PAIR-OK", 0, 0) { CompareError = UiaIds.UIA_E_NOTSUPPORTED };
+            using var elem = Wrap(new ReadNodeMockElement().SetBool(UiaIds.IsTextPatternAvailable, true)
+                .SetPattern(UiaIds.TextPattern, pattern));
+            var node = elem.ReadNode(ctx);
+            check(node.Value == "PAIR-OK" && node.Selection is null && pattern.EndpointMoves == 0,
+                "Unsupported comparisons must not cause a mutating fallback");
+            pattern.CompareError = UiaIds.E_ACCESSDENIED;
+            try { elem.ReadNode(ctx); check(false, "Access denied must not be masked as an unknown position"); }
+            catch (UnauthorizedAccessException) { check(ComOwnershipTracker.Snapshot().LiveTransient == 0, "Release ranges on failure"); }
         }
 
         // Case 5: RangeValuePattern.

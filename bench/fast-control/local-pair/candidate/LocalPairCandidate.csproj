@@ -1,0 +1,32 @@
+<Project Sdk="Microsoft.NET.Sdk">
+  <!-- Dedicated GUI test: compile the actual net48 backend, replacing only the service entry point. -->
+  <PropertyGroup>
+    <TargetFramework>net48</TargetFramework>
+    <OutputType>WinExe</OutputType>
+    <AssemblyName>LocalPairCandidate</AssemblyName>
+    <StartupObject>Trial</StartupObject>
+    <LangVersion>14.0</LangVersion>
+    <UseWindowsForms>true</UseWindowsForms>
+    <UseWPF>true</UseWPF>
+    <ImplicitUsings>enable</ImplicitUsings>
+    <Nullable>enable</Nullable>
+    <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
+    <AutoGenerateBindingRedirects>true</AutoGenerateBindingRedirects>
+    <DefineConstants>$(DefineConstants);PAIR_CANDIDATE</DefineConstants>
+    <Backend>$(MSBuildThisFileDirectory)../../../../upstream/computer-use/cua-windows/native</Backend>
+    <ApplicationManifest>$(Backend)/entry/app.manifest</ApplicationManifest>
+    <DebugType>none</DebugType>
+    <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
+  </PropertyGroup>
+  <ItemGroup>
+    <Compile Include="SelfCheck.cs;ReceiptButton.cs;FocusPolicy.cs;../PairSignals.cs;../WindowPair.cs" />
+    <Compile Include="$(Backend)/entry/*.cs" Exclude="$(Backend)/entry/Program.cs" LinkBase="Backend" />
+    <ProjectReference Include="$(Backend)/protocol/CuaProtocol.csproj" />
+    <PackageReference Include="PolySharp" Version="1.15.0" PrivateAssets="all" />
+    <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
+    <PackageReference Include="Polyfill" Version="12.0.0" PrivateAssets="all" />
+    <PackageReference Include="System.CommandLine" Version="2.0.14" />
+    <PackageReference Include="Microsoft.Windows.SDK.Contracts" Version="10.0.26100.9457" />
+    <PackageReference Include="WindowsAPICodePack" Version="8.0.15.2" />
+  </ItemGroup>
+</Project>

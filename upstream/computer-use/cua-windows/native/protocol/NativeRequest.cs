@@ -56,7 +56,11 @@ public sealed record NativeRequest(string Id, string Method, JsonElement Params,
         using var stream = typeof(NativeRequest).Assembly.GetManifestResourceStream("DeepSeek.Cua.NativeRequestSchema.json")
             ?? throw new InvalidOperationException("The native request schema is missing");
         using var reader = new StreamReader(stream, WireJson.Utf8);
+#if CUA_BATCH_GUARD_HARNESS
+        return JsonSchema.FromText(BatchGuardAdmission.Extend(reader.ReadToEnd()));
+#else
         return JsonSchema.FromText(reader.ReadToEnd());
+#endif
     }
 
     public static NativeRequest Parse(JsonElement value)

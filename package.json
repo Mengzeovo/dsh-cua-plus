@@ -1,6 +1,6 @@
 {
   "name": "dsh-cua-plus",
-  "version": "0.2.2",
+  "version": "0.3.0",
   "private": true,
   "description": "Replaces the built-in Windows computer use provider of DeepSeek Harness with a tuned fork.",
   "license": "SEE LICENSE IN LICENSE",
@@ -49,7 +49,9 @@
   },
   "files": [
     "lib/windows.js",
-    "native/bin/win-x64",
+    "native/bin/win-x64/dsh-cua-windows.exe",
+    "native/bin/win-x64/dsh-cua-windows.exe.config",
+    "native/bin/win-x64/**/*.dll",
     "cordis.patch.yml",
     "locale/*.json",
     "icon.svg",

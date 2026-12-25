@@ -13,7 +13,7 @@ export function desktopState() {
   return cached.value
 }
 
-function sampleDesktop() {
+function desktopCommand() {
   const script = [
     "Add-Type -Namespace W5 -Name S -MemberDefinition '[DllImport(\"wtsapi32.dll\", SetLastError=true)] public static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes); [DllImport(\"wtsapi32.dll\")] public static extern void WTSFreeMemory(IntPtr p); [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; } [DllImport(\"user32.dll\")] public static extern bool GetLastInputInfo(ref LII p);'",
     '$sid = (Get-Process -Id $PID).SessionId; $buf = [IntPtr]::Zero; $n = 0; $flags = -1',
@@ -22,10 +22,24 @@ function sampleDesktop() {
     '$l = New-Object W5.S+LII; $l.cbSize = 8; [void][W5.S]::GetLastInputInfo([ref]$l); $idle = [Environment]::TickCount - [int]$l.dwTime',
     "'{0}|{1}|{2}' -f $flags, $logonUI, $idle",
   ].join('; ')
-  const r = spawnSync('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 30_000, windowsHide: true })
-  const [flags, logonUI, idle] = (r.stdout ?? '').trim().split(/\r?\n/).at(-1).split('|')
+  return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 30_000, windowsHide: true }]
+}
+
+function parseDesktop(stdout, strict = false) {
+  const line = (stdout ?? '').trim().split(/\r?\n/).at(-1)
+  if (strict && !/^(?:-1|0|1)\|(?:True|False)\|-?[0-9]+$/.test(line)) throw new Error('invalid desktop sample')
+  const [flags, logonUI, idle] = line.split('|')
   const sessionFlags = Number(flags)
   return { locked: sessionFlags === 0 || logonUI === 'True', sessionFlags, logonUI: logonUI === 'True', idleMs: Number(idle) }
+}
+
+function sampleDesktop() {
+  return parseDesktop(spawnSync(...desktopCommand()).stdout)
+}
+
+// No memoisation: the guest must keep reading fixture output while this check runs.
+export async function sampleDesktopAsync(run) {
+  return parseDesktop(await run(...desktopCommand()), true)
 }
 
 /**

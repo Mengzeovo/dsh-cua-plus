@@ -167,9 +167,13 @@ internal sealed class RequestContext(NativeConfig config, CancellationToken canc
     internal TimeSpan Elapsed => clock.Elapsed;
     internal NativeConfig Config { get; } = config;
     internal CancellationToken Cancellation { get; } = cancellation;
+#if CUA_BATCH_GUARD_HARNESS
+    internal string? GuardId { get; set; }
+#endif
     internal MtaDispatcher Mta { get; } = mta;
     internal StaDispatcher Sta { get; } = sta;
     internal HeldInputs HeldInputs { get; } = heldInputs;
+    internal WinFormsBinding? BackgroundControl { get; set; }
     private WindowDispatch? dispatch;
     internal WindowDispatch Dispatch => dispatch ??= new();
     internal void Check() => Cancellation.ThrowIfCancellationRequested();
@@ -188,10 +192,11 @@ internal sealed class RequestContext(NativeConfig config, CancellationToken canc
         Check();
         var completed = 0;
         NativeFailure TimedOut() => new("AX_TIMEOUT", "A Windows accessibility call did not return within its configured deadline; its outcome is unknown");
+        var timeout = BackgroundControl?.AxTimeout(this) ?? Config.AxTimeoutMs;
         using var timer = new Timer(_ =>
         {
             if (Interlocked.CompareExchange(ref completed, 2, 0) == 0) reportFailure(TimedOut());
-        }, null, Config.AxTimeoutMs, Timeout.Infinite);
+        }, null, timeout, Timeout.Infinite);
         try
         {
             var result = call();

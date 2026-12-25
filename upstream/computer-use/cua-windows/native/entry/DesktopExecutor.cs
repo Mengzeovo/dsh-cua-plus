@@ -79,8 +79,17 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     private static PointerSite? ElementSite(AppState app, ElementReference element, PointerGesture gesture) =>
         element.ObservedCenter is { } center ? new(app, element.Window, null, new(element.Window.Id, center.X, center.Y, gesture)) : null;
 
+#if CUA_BATCH_GUARD_HARNESS
+    internal void Connect(ClientState state, NativeConfig config)
+    {
+        activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
+        clients[state.Connection] = state;
+        SyncGuardInputSink();
+    }
+#else
     internal void Connect(ClientState state, NativeConfig config) =>
         activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
+#endif
 
     /// <summary>Runs one request. Every operation takes the same steps: it resolves, a request that asked for it
     /// sends its <c>prepare</c> frame, and then the resolved step acts.</summary>
@@ -88,6 +97,25 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
         Action<NativeFailure> reportFailure)
     {
         cancellation.ThrowIfCancellationRequested();
+#if CUA_BATCH_GUARD_HARNESS
+        if (request.Method == "armBatchGuard")
+        {
+            // Read the same client/window/snapshot maps as getState, under its desktop slot.
+            await EnterDesktopQueueAsync(null, cancellation);
+            try
+            {
+                return await inputThread.Invoke(_ =>
+                {
+                    cancellation.ThrowIfCancellationRequested();
+                    return ArmBatchGuard(request.Params);
+                }, CancellationToken.None);
+            }
+            finally { queue.Release(); }
+        }
+        if (request.Method == "getBatchGuardStatus") return GetBatchGuardStatusParam(request.Params);
+        if (request.Method == "disarmBatchGuard") return DisarmBatchGuardParam(request.Params);
+        if (request.Method == "cancelBatchGuard") return CancelBatchGuardParam(request.Params);
+#endif
         if (request.Method == "takeWindowActivity")
         {
             var key = OptionalString(request.Params, "readKey");
@@ -95,6 +123,10 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 .Select(row => new { appHandle = row.AppHandle, windowId = row.WindowId, source = row.Source }).ToArray();
         }
         var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs, inputThread);
+#if CUA_BATCH_GUARD_HARNESS
+        if (guardsField is { } guard && BatchGuard.IsBusinessMethod(request.Method, OptionalString(request.Params, "direction")))
+            context.GuardId = guard.CaptureRequestGuard(state.Connection, BatchGuardTargets.OptionalWindowId(request.Params));
+#endif
         // A screenshot holds the queue only while it resolves its window; the capture runs beside other operations.
         // It has no position, so it never waits for the client and has no turn to give up.
         if (request.Method == "screenshot")
@@ -114,7 +146,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 return new(() => activity.Observe(state.Connection, app.Handle, window.Id, window.ProcessId,
                     () => capture.Capture(app, window, context)));
             });
-        return await ExecuteWithInputGapAsync(request, state, context, config.InputGap.For(request.Method, request.Params), cancellation);
+        try { return await ExecuteWithInputGapAsync(request, state, context, config.InputGap.For(request.Method, request.Params), cancellation); }
+        finally { context.BackgroundControl?.Watch.Dispose(); }
     }
 
     // The input gap admits a request before it resolves, so a request that the gap refuses sends no prepare frame,
@@ -148,7 +181,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var current = site.Window.Geometry(site.App, context);
                 OperationPrepare.RequireUnchanged(prepared.Pixels, prepared.Dpi, current.Pixels, current.Dpi);
             },
+#if CUA_BATCH_GUARD_HARNESS
+            operation => guardsField is null ? operation.Perform() : GuardPerformAsync(state, request, context, operation));
+#else
             operation => operation.Perform());
+#endif
     }
 
     // Each case makes every check that can refuse the operation before it acts, and returns the step that acts. A read
@@ -437,11 +474,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     pin.Dispose();
                     return Acting(() => new { dispatched = false });
                 }
+                if (await TryWinForms(app, target, element, pin, parameters, foreground, context, completed, null) is { } guarded) return guarded;
                 return new(async () =>
                 {
                     await mta.Invoke(() => { act(); return true; }, cancellation);
-                    record(target);
-                    return new { dispatched = true };
+                    return completed(target, foreground, true);
                 }, ElementSite(app, element, new PointerGesture.Click(1, 0)), pin.Dispose);
             }
             case "setValue":
@@ -453,8 +490,27 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     try { return (element, pin, AccessibilityActions.ResolveSetValue(element, parameters.GetProperty("value"), context)); }
                     catch { pin.Dispose(); throw; }
                 }, cancellation);
+#if CUA_BATCH_GUARD_HARNESS
+                return new(async () =>
+                {
+                    await mta.Invoke(() =>
+                    {
+                        if (context.GuardId is { } id)
+                        {
+                            target.RequireControl();
+                            Guards.CheckDispatch(state.Connection, app.Handle, target.Id, id);
+                            context.Check();
+                        }
+                        act();
+                        return true;
+                    }, cancellation);
+                    return completed(target, foreground, true);
+                }, ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
+#else
+                if (await TryWinForms(app, target, element, pin, parameters, foreground, context, completed, act) is { } guarded) return guarded;
                 return new(async () => { await mta.Invoke(() => { act(); return true; }, cancellation); return completed(target, foreground, true); },
                     ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
+#endif
             }
             case "selectText":
             {
@@ -480,6 +536,11 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
 
     internal async Task ReleaseConnection(ClientState state, int graceMs)
     {
+#if CUA_BATCH_GUARD_HARNESS
+        clients.TryRemove(state.Connection, out _);
+        guardsField?.OnConnectionClosed(state.Connection);
+        SyncGuardInputSink();
+#endif
         activity.Disconnect(state.Connection);
         await inputs.ReleaseOnDisconnect(state.Connection, queue, graceMs, sta.Invoke);
         try

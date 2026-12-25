@@ -19,6 +19,9 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
     private bool unreadable;
     private readonly bool registered;
     private readonly WindowActivity activity;
+#if CUA_BATCH_GUARD_HARNESS
+    internal volatile Action<nint, uint, long>? GuardInputSink;
+#endif
 
     [StructLayout(LayoutKind.Sequential)]
     private struct Device { internal ushort Page, Usage; internal uint Flags; internal nint Target; }
@@ -84,18 +87,34 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
         {
             var size = (uint)Marshal.SizeOf<Packet>();
             if (GetRawInputData(message.LParam, RidInput, out var packet, ref size, headerSize) == uint.MaxValue)
+#if CUA_BATCH_GUARD_HARNESS
+            {
                 Volatile.Write(ref unreadable, true);
+                GuardInputSink?.Invoke(0, 0, Expand(GetMessageTime()));
+            }
+#else
+                Volatile.Write(ref unreadable, true);
+#endif
             else if (packet.Header.Type switch { 0 => packet.Header.Device != 0 || packet.Data.MouseExtra != AgentInputTag,
                 1 => packet.Header.Device != 0 || packet.Data.KeyboardExtra != AgentInputTag, _ => false })
             {
                 var time = Expand(GetMessageTime());
                 Interlocked.Exchange(ref lastInput, Math.Max(lastInput, time));
+#if CUA_BATCH_GUARD_HARNESS
+                if (packet.Header.Type == 1)
+                {
+                    Interlocked.Exchange(ref lastKeyboardInput, Math.Max(lastKeyboardInput, time));
+                    WindowInputMonitor.Keyboard(activity, time, GuardInputSink);
+                }
+                else WindowInputMonitor.Mouse(activity, packet.Data.Buttons, time, GuardInputSink);
+#else
                 if (packet.Header.Type == 1)
                 {
                     Interlocked.Exchange(ref lastKeyboardInput, Math.Max(lastKeyboardInput, time));
                     WindowInputMonitor.Keyboard(activity, time);
                 }
                 else WindowInputMonitor.Mouse(activity, packet.Data.Buttons, time);
+#endif
             }
         }
         base.WndProc(ref message);

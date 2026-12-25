@@ -1,8 +1,27 @@
 # dsh-cua-plus
 
-基于 **DeepSeek Harness（DSH）原版**（`deepseek-harness` 标签 `dsh-v0.3.0-rc.4`，提交 `22a53e17f6`；v0.2.0–v0.2.1 基于 `dsh-v0.3.0-rc.2` / `3c8592f541`）的 `packages/computer-use` 做的 Windows 自动电脑操作后端优化插件。
+**Windows x64 · v0.3.0**　[下载安装包](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz) · [SHA-256](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz.sha256) · [更新说明](https://github.com/Mengzeovo/dsh-cua-plus/releases/tag/v0.3.0) · [安装方法](#安装)
 
-本项目并非独立重写的新框架：核心接口、授权机制、通信协议与界面体验全部沿用 DSH 原版，仅在原版 Windows 后端代码之上做可对照验证的增量修复与性能优化。目标是像普通插件一样安装即可替换自带 Windows 后端，卸载后自动恢复原版。
+dsh-cua-plus 是 DeepSeek Harness（DSH）的 Windows 自动电脑操作后端插件。它替换内置 Windows 后端，沿用原有的操作接口、应用授权和偏好设置。停用或卸载插件即可恢复内置后端。
+
+当前版本基于 DSH `dsh-v0.3.0-rc.4`（`22a53e17f6`）的 `packages/computer-use`，适配 `>=0.3.0-rc.4 <0.3.1`。预构建包无需安装 .NET SDK。
+
+## v0.3.0：WinForms 后台填写与单次确认
+
+当另一个窗口位于前台时，插件可以在已授权的独立后台窗口中填写文本、确认按钮，无需主动切换前台或移动系统指针。符合条件的控件默认使用新路径，不需要额外权限或实验开关。
+
+| 操作 | 适用控件 | 处理方式 |
+| --- | --- | --- |
+| `setValue` | 可核实身份、可写的 WinForms 文本框 | 通过 UI Automation 值接口填写，不模拟键盘输入 |
+| `invoke` | 支持 Invoke 的普通 WinForms 按钮 | 向按钮自身发送一次限时 `BM_CLICK`，不模拟系统鼠标点击 |
+
+**例如，填完表单再确认：** 读取目标窗口的可访问性树，用文本框标识填写；重新读树，核对实际内容，再用新树中的按钮标识确认一次。最后检查应用的结果，`dispatched: true` 只表示已派发，不代表业务提交成功。
+
+- **目标变化时停止。** 等待后会重新核对窗口、进程、控件、父窗口与前台归属。受保护的控件若已失效、禁用或持有键盘焦点，不执行该操作。
+- **超时不补发。** 发送后如遇超时、前台或指针变化，动作可能已生效。请先观察结果，不要直接重试。应用自身仍可能打开对话框或改变焦点。
+- **适用范围。** 前台操作、其他框架和不适用的控件保留原有 UIA 行为。本版没有启用自动批量提交，也不保证真人接管、WPF 或浏览器场景下的焦点行为。
+
+**验证范围：** 2,914 项原生检查和 537 项离线回归通过，覆盖控件身份、超时、防重试和安装包清单。隔离 Win11 中的实验后端已完成一次跨进程填写、读回和确认，期间系统桌面保持前台。该实验不等于正式包的桌面验收；下方性能数据属于各节标注的历史版本。
 
 ## 相对原版的优化
 
@@ -111,6 +130,7 @@
 ```text
 upstream/computer-use/   上游 deepseek-harness 的 packages/computer-use，原样导入（upstream 分支）
 scripts/build.mjs        构建：TS 打包 + dotnet publish 辅助程序
+fast-control/            任务级模型选择（默认关闭）与独立保护实验；批量保护接口不随正式包发布
 dev/cua-mcp.patch.yml    测试用：让 dsh --profile cua-mcp 改用本插件
 cordis.patch.yml         插件补丁（桌面版 / web 配置）
 locale/、icon.svg        插件页显示的名称、说明和图标
@@ -119,24 +139,30 @@ bench/                   测试：用例、测试工具和基线数据（原 dsh
 
 ## 构建
 
-需要 Node.js 22+ 和 .NET SDK 10（`dotnet` 在 PATH 里，或装在 `%LOCALAPPDATA%\Microsoft\dotnet`）。
+从源码构建需要 Node.js 22.12+ 和 .NET SDK 10（`dotnet` 在 PATH 里，或装在 `%LOCALAPPDATA%\Microsoft\dotnet`）。
 
 ```powershell
-npm install
+npm ci --legacy-peer-deps
 npm run build
 ```
 
 ## 安装
 
-- **从 GitHub Release 预构建包安装（推荐，无需本机安装 .NET SDK）**：
-  在 DSH 的 **插件 > 添加插件** 中使用 Release 中的 `.tgz` 链接，或命令行执行：
+**推荐：** 下载 [v0.3.0 Windows x64 安装包](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz)，在 DSH 的 **插件 > 添加插件** 中选择下载的 `.tgz` 文件。请勿选择 GitHub 自动生成的 Source code 压缩包。
 
-  ```powershell
-  dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.2.2/dsh-cua-plus-0.2.2.tgz
-  ```
+也可以用 DSH CLI 直接安装，将 `<你的profile>` 替换为目标配置名称：
 
-- **从本地源码目录安装**：
-  先执行 `npm install && npm run build`，再在 DSH 的 **插件 > 添加插件** 里选择本目录（本地目录安装会链接到这里，重新构建后重新加载即可生效）。
+```powershell
+dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz
+```
+
+安装后，在 **插件 > 内置插件配置** 中开启「自动电脑操作」。辅助程序由本项目构建，未经 DeepSeek 数字签名。可在下载目录运行以下命令，与 [SHA-256 校验文件](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz.sha256) 中的摘要比对：
+
+```powershell
+Get-FileHash .\dsh-cua-plus-0.3.0.tgz -Algorithm SHA256
+```
+
+**本地开发：** 完成[构建](#构建)后，选择源码目录即可链接安装；若需可分发的本地安装包，运行 `npm pack`。
 
 ## 上游同步
 

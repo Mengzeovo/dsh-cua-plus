@@ -1,4 +1,4 @@
-﻿<Project Sdk="Microsoft.NET.Sdk">
+<Project Sdk="Microsoft.NET.Sdk">
 
   <PropertyGroup>
     <OutputType>Exe</OutputType>
@@ -8,6 +8,8 @@
     <UseWindowsForms>true</UseWindowsForms>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
+    <!-- 离线测试专用编译常量：仅在测试程序集定义，生产 CuaWindows.csproj 与 build.mjs 均不包含；不能由请求/配置/环境变量开启。 -->
+    <DefineConstants>$(DefineConstants);CUA_BATCH_GUARD_HARNESS</DefineConstants>
     <AllowUnsafeBlocks>true</AllowUnsafeBlocks>
   </PropertyGroup>
 
@@ -16,6 +18,7 @@
 	<PackageReference Include="WindowsAPICodePack" Version="8.0.15.2" />
 	<Compile Include="../entry/ActionResult.cs" Link="ActionResult.cs" />
 	<Compile Include="../entry/ComUiaInterop.cs" Link="ComUiaInterop.cs" />
+    <Compile Include="../entry/WinFormsAction.cs" Link="WinFormsAction.cs" />
 	<Compile Include="../entry/UiaElement.cs" Link="UiaElement.cs" />
 	<Compile Include="../entry/SnapshotResources.cs" Link="SnapshotResources.cs" />
 	<Compile Include="../entry/PatternActions.cs" Link="PatternActions.cs" />
@@ -28,6 +31,7 @@
     <Compile Include="../entry/DesktopExecutor.InputGap.cs" Link="DesktopExecutor.InputGap.cs" />
     <Compile Include="../entry/InputGap.cs" Link="InputGap.cs" />
     <Compile Include="../entry/WindowActivity.cs" Link="WindowActivity.cs" />
+    <Compile Include="../entry/BatchGuard.cs" Link="BatchGuard.cs" />
     <Compile Include="../entry/HeldInputs.cs" Link="HeldInputs.cs" />
     <Compile Include="../entry/OperationPrepare.cs" Link="OperationPrepare.cs" />
 	<Compile Include="../entry/SharedJob.cs" Link="SharedJob.cs" />

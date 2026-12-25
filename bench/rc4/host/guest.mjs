@@ -3,23 +3,15 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { checkDesktop, checkDoctor, checkProvider, helper, version } from './guard.mjs'
+import { checkDoctor, checkProvider, helper, version } from './guard.mjs'
+import { desktop, processes, ps, sampleProvider } from './guest-probes.mjs'
 import { emit, run, runtime, sha } from './runtime.mjs'
-import { scenario } from './scenarios.mjs'
+import { launchAllowed, scenario, t1SessionMatcher } from './scenarios.mjs'
 
 const [id, digest] = process.argv.slice(2)
 const env = process.env
 const root = resolve(import.meta.dirname, '../../..')
 const receipt = { id, machine: env.COMPUTERNAME, node: process.version, scratch: root, ok: false }
-const ps = code => JSON.parse(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-  `$ErrorActionPreference='Stop'; ${code.join('; ')} | ConvertTo-Json -Compress -Depth 5`], { timeout: 30000 }))
-let sample = 0
-async function desktop() {
-  // Bypass the benchmark's 10s memoisation for each pre-input observation.
-  const d = (await import(`../../harness/desktop.mjs?read=${++sample}`)).desktopState()
-  checkDesktop(d)
-  return d
-}
 
 function session() {
   return ps([
@@ -34,21 +26,6 @@ function environment(edge) {
     `Add-Type -Namespace Lab -Name Display -MemberDefinition '[DllImport("shcore.dll")] public static extern int GetScaleFactorForDevice(int device);'`,
     '$display=@(Get-CimInstance Win32_VideoController | Where-Object CurrentHorizontalResolution | Select-Object CurrentHorizontalResolution,CurrentVerticalResolution)',
     `@{os=(Get-CimInstance Win32_OperatingSystem).Version;display=$display;scalePercent=[Lab.Display]::GetScaleFactorForDevice(0);edge=(Get-Item -LiteralPath '${edge}').VersionInfo.ProductVersion}`,
-  ])
-}
-
-function processes() {
-  return ps([
-    `$all=@(Get-CimInstance Win32_Process -Filter "Name='dsh-cua-windows.exe' OR Name='DeepSeek Harness.exe' OR Name='dsh-cua-fixture.exe' OR Name='node.exe'")`,
-    '$helpers=@($all | Where-Object Name -eq dsh-cua-windows.exe | ForEach-Object { @{path=$_.ExecutablePath;pid=$_.ProcessId;start=[string]$_.CreationDate.Ticks;server=($_.CommandLine -like "*--shared-server*")} })',
-    ` $hosts=@($all | Where-Object Name -eq 'DeepSeek Harness.exe' | ForEach-Object {
-      $matchPatch = $env:DSH_CUA_PATCH -and $_.CommandLine -match ('\\s--patch\\s+"?' + [regex]::Escape($env:DSH_CUA_PATCH) + '"?$')
-      @{path=$_.ExecutablePath;pid=$_.ProcessId;parent=$_.ParentProcessId;start=[string]$_.CreationDate.Ticks;
-        profile=($_.CommandLine -like '*--profile cua-mcp*');patch=($_.CommandLine -like '*--patch*');patchMatched=$matchPatch}
-    })`,
-    '$fixtures=@($all | Where-Object Name -eq dsh-cua-fixture.exe | Select-Object ProcessId,ExecutablePath)',
-    `$foreign=@($all | Where-Object { $_.Name -eq 'node.exe' -and $_.ProcessId -ne ${process.pid} } | Select-Object -ExpandProperty ProcessId)`,
-    '@{helpers=$helpers;hosts=$hosts;fixtures=$fixtures;foreign=$foreign}',
   ])
 }
 
@@ -98,7 +75,8 @@ async function verify() {
   const { nativeFixtureExe } = await import('../../harness/native-fixture.mjs')
   assert.equal(dshHome, home)
   assert.equal(dshExe, join(root, 'DeepSeek Harness.exe'))
-  receipt.launch = { dshExe, dshCli, home, profile: 'cua-mcp', patch: env.DSH_CUA_PATCH ?? null, allowed: [nativeFixtureExe] }
+  const t1FixtureExe = join(root, 'bench/tmp/bin', 'dsh-cua-fixture03.exe')
+  receipt.launch = { dshExe, dshCli, home, profile: 'cua-mcp', patch: env.DSH_CUA_PATCH ?? null, allowed: launchAllowed(mode, nativeFixtureExe, t1FixtureExe) }
   receipt.session = session()
   receipt.desktop = await desktop()
   checkDoctor({ ...receipt, feature: 'doctor', ready: true })
@@ -123,24 +101,35 @@ async function verify() {
     assert.equal(resolve(receipt.linkConfig.cache), join(home, 'cache'))
   }
   const { connectCua } = await import('../../harness/dsh-mcp.mjs')
-  const scene = uwp ? (await import('../uwp/adapter.mjs')).run
+  const pair = mode.v030T1 || mode.v030Guard05 || mode.v030Focus
+  const scene = mode.v030Focus ? (await import('../../fast-control/lab/focus-scene.mjs')).runFocus
+    : mode.v030Guard05 ? (await import('../../fast-control/lab/guard05-scene.mjs')).runGuard05
+    : mode.v030T1 ? (await import('../../fast-control/interference/lab-unattended/t1-scene.mjs')).runT1
+    : uwp ? (await import('../uwp/adapter.mjs')).run
     : mode.mouse ? (await import('../mouse/scenario.mjs')).run
     : mode.recipient ? (await import('../keyboard/recipient.mjs')).runRecipient
     : keyboard ? (await import('../keyboard/scenario.mjs')).run
     : dpi ? (await import('../dpi/scenario.mjs')).run
     : (await import('./native.mjs')).smoke
-  const allowApps = uwp
-    ? [/dsh-cua-fixture/i, new RegExp(`\\bUWP ${id}\\?`)]
-    : [/dsh-cua-fixture/i]
+  const trackedFixtures = []
+  const allowApps = pair
+    ? [t1SessionMatcher(t1FixtureExe, trackedFixtures, () => processes().fixtures)]
+    : uwp
+      ? [/dsh-cua-fixture/i, new RegExp(`\\bUWP ${id}\\?`)]
+      : [/dsh-cua-fixture/i]
   const cua = await connectCua({ allowApps })
   try {
     const result = await cua.run('inspect(JSON.stringify(await cua.getCapabilities()))', 'Verify isolated Windows capabilities')
     const caps = JSON.parse(result.text.split('\n')[0])
     receipt.samples = []
     let peerCaps
+    function trackFixtures(list) {
+      assert.ok(pair && Array.isArray(list))
+      trackedFixtures.splice(0, trackedFixtures.length, ...list)
+    }
     async function recheck(pid) {
-      const live = processes()
-      const p = { ...caps, dsh, patch: receipt.launch.patch, ...live, desktop: await desktop() }
+      const { live, desktop } = await sampleProvider(mode)
+      const p = { ...caps, dsh, patch: receipt.launch.patch, ...live, desktop }
       receipt.samples.push(p)
       const server = checkProvider(p, expectedPath, expectedPatch)
       if (plus) {
@@ -150,9 +139,23 @@ async function verify() {
         assert.equal(sha(expectedPath), receipt.build.exe)
         assert.equal(sha(expectedPatch), receipt.build.patch)
         assert.equal(sha(join(root, 'plus/lib/windows.js')), receipt.build.js)
+        if (mode.v030Guard05 || mode.v030Focus) {
+          const protocol = 'native/bin/win-x64/CuaProtocol.dll'
+          p.protocol = sha(join(root, 'plus', protocol))
+          assert.equal(p.protocol, receipt.build.files[protocol])
+        }
       }
       assert.deepEqual(live.foreign, [])
-      assert.deepEqual(live.fixtures, pid ? [{ ProcessId: pid, ExecutablePath: nativeFixtureExe }] : [])
+      if (pair) {
+        const expected = [...trackedFixtures].sort((x, y) => x.ProcessId - y.ProcessId)
+        const actual = [...live.fixtures].sort((x, y) => x.ProcessId - y.ProcessId)
+        const exe = t1FixtureExe
+        assert.ok(expected.every(f => f.ExecutablePath === exe && Number.isSafeInteger(f.ProcessId)))
+        assert.deepEqual(actual, expected)
+        if (pid != null) assert.ok(expected.some(f => f.ProcessId === pid), 'active fixture is not tracked')
+      } else {
+        assert.deepEqual(live.fixtures, pid ? [{ ProcessId: pid, ExecutablePath: nativeFixtureExe }] : [])
+      }
       assert.ok(live.hosts.every(h => h.path === dshExe && (!h.patch || (plus && h.patchMatched))))
       const hosts = live.hosts.filter(h => h.parent === process.pid && h.profile)
       assert.equal(hosts.length, peerCaps ? 2 : 1, 'not the isolated cua-mcp processes')
@@ -205,12 +208,26 @@ async function verify() {
         return out
       },
     }
-    await scene({ cua: sceneCua, id, receipt, recheck, withPeer })
+    await scene({ cua: sceneCua, id, receipt, recheck, withPeer, trackFixtures })
     await recheck()
     receipt.grants = cua.elicitations.map(e => e.result.action)
     if (uwp) assert.deepEqual(receipt.grants, ['accept', 'accept'])
-    else if (!dpi) assert.deepEqual(receipt.grants, ['accept'])
-  } finally { await cua.close() }
+    else if (pair) {
+      assert.deepEqual(receipt.grants, ['accept'])
+      assert.deepEqual(cua.elicitations[0].result.content, { decision: 'Allow for this session' })
+    } else if (!dpi) assert.deepEqual(receipt.grants, ['accept'])
+    if (mode.v030Guard05) {
+      const { checkGuard05Run } = await import('../../fast-control/lab/guard05-verdict.mjs')
+      receipt.guard05.verdict = checkGuard05Run(receipt, mode)
+    } else if (mode.v030Focus) {
+      const { checkFocusRun } = await import('../../fast-control/lab/focus-verdict.mjs')
+      receipt.focus.verdict = checkFocusRun(receipt, mode)
+    }
+  } finally {
+    // Keep only the outcome even when application binding failed before the first action.
+    if (pair) receipt.grants = cua.elicitations.map(e => e.result.action)
+    await cua.close()
+  }
   receipt.end = await desktop()
   receipt.finalSession = session()
   checkDoctor({ ...receipt, session: receipt.finalSession, desktop: receipt.end, feature: 'doctor', ready: true })
@@ -231,6 +248,8 @@ try {
     receipt.dpi.summary = { ...parts, waivedStableMismatch: !parts.covered }
   }
   const mode = scenario(receipt.feature)
-  receipt.ok = !mode.keyboard || Object.values((mode.mouse ? receipt.mouse : mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean)
+  receipt.ok = mode.v030Guard05 ? receipt.guard05?.verdict?.functionalOk === true
+    : mode.v030Focus ? receipt.focus?.verdict?.functionalOk === true
+    : mode.v030T1 ? receipt.t1?.ok === true : (!mode.keyboard || Object.values((mode.mouse ? receipt.mouse : mode.recipient ? receipt.recipient : receipt.keyboard).verdict).every(Boolean))
 } catch (error) { receipt.error = error.stack }
 emit(receipt)
