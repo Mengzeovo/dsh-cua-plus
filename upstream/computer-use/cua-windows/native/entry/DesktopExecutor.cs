@@ -475,7 +475,15 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 }
                 return new(async () =>
                 {
+#if CUA_SHELL_TRIAL
+                    await mta.Invoke(() =>
+                    {
+                        ShellButton.Dispatch(app, target, element, parameters, foreground, context, null);
+                        return true;
+                    }, cancellation);
+#else
                     await mta.Invoke(() => { act(); return true; }, cancellation);
+#endif
                     return completed(target, foreground, true);
                 }, ElementSite(app, element, new PointerGesture.Click(1, 0)), pin.Dispose);
             }
@@ -488,7 +496,17 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     try { return (element, pin, AccessibilityActions.ResolveSetValue(element, parameters.GetProperty("value"), context)); }
                     catch { pin.Dispose(); throw; }
                 }, cancellation);
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_SHELL_TRIAL
+                return new(async () =>
+                {
+                    await mta.Invoke(() =>
+                    {
+                        ShellButton.Dispatch(app, target, element, parameters, foreground, context, act);
+                        return true;
+                    }, cancellation);
+                    return completed(target, foreground, true);
+                }, ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
+#elif CUA_BATCH_GUARD_HARNESS
                 return new(async () =>
                 {
                     await mta.Invoke(() =>

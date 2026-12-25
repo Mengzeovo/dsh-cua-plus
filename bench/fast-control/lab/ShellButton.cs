@@ -22,20 +22,34 @@ internal static class ShellButton
     private static extern nint SendMessageTimeoutW(nint hwnd, uint msg, nuint wParam, nint lParam,
         uint flags, uint timeoutMs, out nuint result);
 
-    private static void Require(bool ok)
+    private static void Require(bool ok, [System.Runtime.CompilerServices.CallerLineNumber] int guard = 0)
     {
-        if (!ok) throw new NativeFailure("WINDOW_CHANGED", "Dedicated button trial is not bound to the expected pair");
+        if (!ok) throw new NativeFailure("WINDOW_CHANGED", $"Dedicated button trial is not bound to the expected pair (guard {guard})");
+    }
+
+    private static string TrialRoot(DirectoryInfo bin)
+    {
+        string id = bin.Parent?.Parent?.Parent?.Parent?.Name ?? "";
+        Require(Regex.IsMatch(id, @"\Arc4-[0-9a-f]{8}-[0-9a-f]{4}\z"));
+        // offlineEnv redirects USERPROFILE, so net48 LocalApplicationData resolves inside
+        // the disposable home (or to an empty string). Only this VM’s standard, unrelocated
+        // system profile layout is supported; neither redirected variable chooses the root.
+        var profile = Environment.GetFolderPath(Environment.SpecialFolder.UserProfile);
+        Require(!string.IsNullOrWhiteSpace(profile) && Path.IsPathRooted(profile));
+        var root = Path.Combine(profile, "AppData", "Local", id);
+        var home = Path.Combine(root, "home");
+        Require(string.Equals(Environment.GetEnvironmentVariable("USERPROFILE"), home, StringComparison.OrdinalIgnoreCase));
+        Require(string.Equals(Environment.GetEnvironmentVariable("LOCALAPPDATA"), Path.Combine(home, "local"), StringComparison.OrdinalIgnoreCase));
+        Require(string.Equals(bin.FullName.TrimEnd(Path.DirectorySeparatorChar), Path.Combine(root, "plus", "native", "bin", "win-x64"),
+            StringComparison.OrdinalIgnoreCase));
+        return root;
     }
 
     private static (string Id, string Exe) Trial()
     {
         Require(Environment.MachineName == "DSH-CUA-WIN11");
-        var bin = new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory);
-        string id = bin.Parent?.Parent?.Parent?.Parent?.Name ?? "";
-        Require(Regex.IsMatch(id, @"\Arc4-[0-9a-f]{8}-[0-9a-f]{4}\z"));
-        var root = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData), id);
-        Require(string.Equals(bin.FullName.TrimEnd(Path.DirectorySeparatorChar), Path.Combine(root, "plus", "native", "bin", "win-x64"),
-            StringComparison.OrdinalIgnoreCase));
+        var root = TrialRoot(new DirectoryInfo(AppDomain.CurrentDomain.BaseDirectory));
+        var id = Path.GetFileName(root);
         using var manifest = JsonDocument.Parse(File.ReadAllBytes(Path.Combine(root, "measurement.json")));
         Require(manifest.RootElement.GetProperty("id").GetString() == id &&
             manifest.RootElement.GetProperty("feature").GetString() == "v030-button-shell");
