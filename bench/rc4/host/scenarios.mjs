@@ -12,7 +12,7 @@ export const v030Backends = Object.freeze({
   guard05: '44ae0f37272e8a7587dbdfec33dfa276b3945d38',
   focus: '814fd364e6ff3e836811869f30b893627b7c9563',
   button: 'c4a35f397908ea658d0f5eda5b5244ba0990135e',
-  shell: '7b1bc388d09c3ef3b51382785be861d60acdf8cf',
+  shell: 'd6ba6c8f63384623a7bb09794ac1887dbf9ddb63',
 })
 
 export function requireV030Branch(branch) {

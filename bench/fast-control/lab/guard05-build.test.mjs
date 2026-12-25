@@ -9,6 +9,7 @@ import { pathToFileURL } from 'node:url'
 import test from 'node:test'
 import { exportPlusInputs, measurePlus, plusExe } from '../../rc4/host/plus.mjs'
 import { scenario } from '../../rc4/host/scenarios.mjs'
+import { checkShellRoot } from './test-support/check-shell-root.mjs'
 
 for (const kind of ['guard05', 'focus', 'button', 'button-default', 'shell', 'shell-default']) test(kind + ': compile pinned plugin and net48 helper without starting either', { timeout: 150000 }, t => {
   const button = kind === 'button', focus = kind !== 'guard05'
@@ -55,6 +56,7 @@ for (const kind of ['guard05', 'focus', 'button', 'button-default', 'shell', 'sh
     assert.equal(exe.includes(Buffer.from('FocusButton')), button)
     assert.equal(exe.includes(Buffer.from('ShellButton')), shell)
     assert.equal(exe.includes(Buffer.from('SendMessageTimeoutW')), button || shell)
+    if (shell) checkShellRoot(join(cwd, plusExe))
     assert.equal(existsSync(join(cwd, 'bench/fast-control/lab/ShellButton.cs')), shellExport)
     assert.equal(existsSync(join(cwd, 'bench/fast-control/lab/FocusButton.cs')), candidate)
     if (candidate || shellExport) {

@@ -202,7 +202,7 @@ for (const [feature, expectedBackend, kind] of [
   ['v030-focus-xproc', '814fd364e6ff3e836811869f30b893627b7c9563', 'focus'],
   ['v030-focus-prepared', '814fd364e6ff3e836811869f30b893627b7c9563', 'focus'],
   ['v030-button-prepared', 'c4a35f397908ea658d0f5eda5b5244ba0990135e', 'focus'],
-  ['v030-button-shell', '7b1bc388d09c3ef3b51382785be861d60acdf8cf', 'focus'],
+  ['v030-button-shell', 'd6ba6c8f63384623a7bb09794ac1887dbf9ddb63', 'focus'],
 ]) {
   test(`临时非 worktree 全编排零子进程走通：${feature}`, () => {
     const { sb, r, callsLog, sourcesJson } = runOrchestrator(feature)
