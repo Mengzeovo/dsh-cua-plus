@@ -32,7 +32,7 @@ test('self-test requires a matching build and both UIA reads bracketing one rece
   }
 })
 
-test('visible local pair requires independently recorded confirmation after read-back, never a mere invoke reply', () => {
+function confirmationSample() {
   const { image, rows, audit } = sample()
   rows.splice(4, 0, { ...rows[3], event: 'confirmed', ms: 3420, samples: 30 })
   rows[5].ms = 5020
@@ -41,6 +41,11 @@ test('visible local pair requires independently recorded confirmation after read
   for (const [step, ms, confirmations] of [['invoke-enter', 3400, 0], ['invoke-returned', 3410, 0], ['click-verified', 3460, 1]]) {
     audit.push({ ...audit[5], step, ms, samples: 30, confirmations, phase: confirmations ? 'confirmed' : 'received' })
   }
+  return { image, rows, audit }
+}
+
+test('visible local pair requires independently recorded confirmation after read-back, never a mere invoke reply', () => {
+  const { image, rows, audit } = confirmationSample()
   assert.equal(assessLocalConfirmation(rows, audit, image), 'local-confirmation-observed')
   // Regression: the button event can still arrive after A.Deactivate has stopped the run.
   const stop = { ...rows[4], event: 'stopped', cause: 'a-deactivated', lost: true, confirmations: 0 }
@@ -52,6 +57,33 @@ test('visible local pair requires independently recorded confirmation after read
     r => r.splice(4, 1), r => r[4].confirmations++, r => r[4].bActivations++, r => r[4].lost = true,
     r => r[4].touched = true, r => r[4].ms = 3390, (r, a) => a[6].foregroundA = false, (r, a) => a[7].autoFocus = true,
     (r, a) => a[8].confirmations = 0, (r, a) => a.splice(5, 1), (r, a) => a.push(a[8]),
+  ]) {
+    const [r, a] = structuredClone([rows, audit]); corrupt(r, a)
+    assert.equal(assessLocalConfirmation(r, a, image), 'unverified')
+  }
+})
+
+test('local BM_CLICK requires synchronous Click inside exactly one button message without focus or mouse input', () => {
+  const { image, rows, audit } = confirmationSample()
+  audit[6].step = 'bm-click-enter'
+  Object.assign(audit[7], { step: 'bm-click-returned', ms: 3421, phase: 'confirmed', confirmations: 1, pointerUnchanged: true })
+  rows.forEach((row, i) => Object.assign(row, {
+    buttonMessages: Number(i >= 4), buttonMessageMs: i >= 4 ? 3419 : null, clickInMessage: i >= 4,
+    buttonFocusMs: null, buttonDownMs: null, buttonUpMs: null,
+  }))
+  assert.equal(assessLocalConfirmation(rows, audit, image), 'local-button-message-observed')
+  for (const corrupt of [
+    r => r[4].buttonMessageMs = 3399, r => r[4].buttonMessageMs = 3421, r => r[5].buttonMessageMs++,
+    r => r[6].buttonMessages++, r => r[3].buttonMessages++, r => r[4].clickInMessage = false,
+    r => r[5].buttonFocusMs = 3430, r => r[4].buttonDownMs = 3420, r => r[4].buttonUpMs = 3420,
+    r => delete r[4].buttonFocusMs, r => r[5].bActivations++, r => r[6].lost = true,
+    r => r[4].ms = 3422, r => r[4].confirmations++, (r, a) => a.splice(7, 1),
+    r => Object.assign(r[5], { event: 'stopped', cause: 'bm-click-delivery-unknown' }),
+    (r, a) => a[6].samples++, (r, a) => a[7].samples--,
+    (r, a) => a[7].pointerUnchanged = false, (r, a) => delete a[7].pointerUnchanged,
+    (r, a) => Object.assign(a[7], { phase: 'received', confirmations: 0, ms: 3420 }),
+    (r, a) => a[7].step = 'invoke-returned',
+    (r, a) => { a[6].step = 'invoke-enter'; a[7].step = 'invoke-returned' },
   ]) {
     const [r, a] = structuredClone([rows, audit]); corrupt(r, a)
     assert.equal(assessLocalConfirmation(r, a, image), 'unverified')

@@ -67,7 +67,9 @@ export function assessLocalConfirmation(rows, audit, image) {
   if (end.ms - click.ms < 1300 || end.samples - click.samples < 3 ||
       rows.some((r, i) => r.confirmations !== Number(i >= 4)) || audit.slice(0, 6).some(a => a.confirmations !== 0) ||
       audit[6]?.ms > click.ms || audit[8]?.ms < click.ms) return 'unverified'
-  const steps = ['invoke-enter', 'invoke-returned', 'click-verified']
+  const message = audit[6]?.step === 'bm-click-enter'
+  const steps = message ? ['bm-click-enter', 'bm-click-returned', 'click-verified']
+    : ['invoke-enter', 'invoke-returned', 'click-verified']
   for (let i = 6; i < audit.length; i++) {
     const a = audit[i], prev = audit[i - 1]
     if (!a || a.step !== steps[i - 6] || a.image !== image || a.foregroundA !== true || a.autoFocus !== false ||
@@ -76,5 +78,17 @@ export function assessLocalConfirmation(rows, audit, image) {
         a.samples > end.samples || ![0, 1].includes(a.confirmations) || a.phase !== (a.confirmations ? 'confirmed' : 'received') ||
         (a.confirmations ? a.ms < click.ms : a.ms > click.ms)) return 'unverified'
   }
-  return audit[6].confirmations === 0 && audit[8].confirmations === 1 ? 'local-confirmation-observed' : 'unverified'
+  if (audit[6].confirmations !== 0 || audit[8].confirmations !== 1) return 'unverified'
+  if (!message) {
+    return rows.some(r => 'buttonMessages' in r) ? 'unverified' : 'local-confirmation-observed'
+  }
+  // Only the synchronous WinForms path: the event must be inside the message, before return.
+  const received = click.buttonMessageMs
+  if (!counter(received) || received < audit[6].ms || received > click.ms || audit[7].confirmations !== 1 ||
+      audit[7].pointerUnchanged !== true || audit[6].samples > click.samples || audit[7].samples < click.samples ||
+      rows.some((r, i) => r.buttonMessages !== Number(i >= 4) || r.buttonMessageMs !== (i >= 4 ? received : null) ||
+        r.clickInMessage !== (i >= 4) || r.buttonFocusMs !== null || r.buttonDownMs !== null || r.buttonUpMs !== null)) {
+    return 'unverified'
+  }
+  return 'local-button-message-observed'
 }

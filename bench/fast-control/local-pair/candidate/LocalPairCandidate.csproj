@@ -19,7 +19,7 @@
     <EnableDefaultCompileItems>false</EnableDefaultCompileItems>
   </PropertyGroup>
   <ItemGroup>
-    <Compile Include="SelfCheck.cs;FocusPolicy.cs;../PairSignals.cs;../WindowPair.cs" />
+    <Compile Include="SelfCheck.cs;ReceiptButton.cs;FocusPolicy.cs;../PairSignals.cs;../WindowPair.cs" />
     <Compile Include="$(Backend)/entry/*.cs" Exclude="$(Backend)/entry/Program.cs" LinkBase="Backend" />
     <ProjectReference Include="$(Backend)/protocol/CuaProtocol.csproj" />
     <PackageReference Include="PolySharp" Version="1.15.0" PrivateAssets="all" />

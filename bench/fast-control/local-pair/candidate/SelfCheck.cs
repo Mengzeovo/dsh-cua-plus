@@ -11,7 +11,7 @@ static partial class Trial
     static readonly CancellationTokenSource abort = new();
     static volatile bool sending;
     static bool started, confirmationVerified;
-    static Forms.Button confirm = null!;
+    static ReceiptButton confirm = null!;
     static volatile bool confirmArmed;
     static int confirmations;
     static void CancelCandidate() => abort.Cancel();
@@ -59,10 +59,10 @@ static partial class Trial
         var result = AccessibilityTreeRead.Walk(adapter, 40, 25, false, true, _ => { }, (id, e, _) =>
         {
             var node = nodes[e];
-            if (node.AutomationId == "localConfirmB")
+            if (node.AutomationId == ButtonId)
             {
                 Require(id == Runtime(buttonHandle) && node.ControlType == "Button" && node.Enabled == true
-                    && node.Focused == false && node.Patterns.Contains("Invoke"), "button");
+                    && node.Name is ButtonId or Caption && node.Focused == false && node.Patterns.Contains("Invoke"), "button");
                 buttons.Add(e);
                 return;
             }
@@ -89,6 +89,8 @@ static partial class Trial
         try
         {
             var front = a.Handle; var root = b.Handle; var edit = field.Handle; var buttonHandle = confirm.Handle;
+            uint uiThread = Win32.GetCurrentThreadId();
+            confirm.HandleDestroyed += delegate { if (!closing && Measuring) Stop("按钮已失效", "button-destroyed"); };
             using var file = File.OpenRead(Forms.Application.ExecutablePath);
             using var hash = SHA256.Create();
             string image = BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "");
@@ -103,13 +105,13 @@ static partial class Trial
                 return ComUiaClient.Current.InitialAutoSetFocus;
             }, abort.Token);
             bool autoFocus = await mta.Invoke(ComUiaClient.RequirePairFocusOff, abort.Token);
-            void Mark(string step)
+            void Mark(string step, bool? pointerUnchanged = null)
             {
                 if (!mta.IsCurrentThread) Require(CheckA() && !signals.Touched && signals.Activations == 0, "foreground");
                 VerifyOwn(front, root, edit);
                 audit.WriteLine(JsonSerializer.Serialize(new { step, image, ms = Clock.ElapsedMilliseconds, samples, writes,
                     phase, confirmations, foregroundA = GetForegroundWindow() == front, activations = signals.Activations, mouse = signals.Touched,
-                    autoFocusBefore, autoFocus }));
+                    autoFocusBefore, autoFocus, pointerUnchanged }));
             }
             var config = new NativeConfig(1048576, 1048576, 4000, 0, 5000, 10000, 1000, 25, 5000, 50,
                 new InputGapConfig(null, new(1000, 4000, InputEvents.Keyboard), new(500, 1000, InputEvents.All)));
@@ -156,25 +158,40 @@ static partial class Trial
             }, abort.Token);
             Mark("read-back-verified");
             Require(phase == "received" && writes == 1 && confirmations == 0 && field.Text == Expected && field.ReadOnly, "not-received");
-            stage = "invoke";
-            await mta.Invoke(() =>
+            stage = "bm-click";
+            Require(confirm.Parent == b && confirm.IsHandleCreated && confirm.Handle == buttonHandle && confirm.Enabled
+                && confirm.Visible && confirm.Name == ButtonId && confirm.Text == Caption
+                && !confirm.Interrupted && confirm.Messages == 0, "button");
+            bool samePointer = await mta.Invoke(() =>
             {
                 DesktopSession.RequireInteractive();
                 VerifyOwn(front, root, buttonHandle);
-                var invoke = button.ResolveInvoke(ctx) ?? throw new InvalidOperationException("patterns");
+                Require(button.GetLiveRuntimeId(ctx) is [42, var id] && id == unchecked((int)buttonHandle), "button");
                 autoFocus = ComUiaClient.RequirePairFocusOff();
-                Mark("invoke-enter");
                 VerifyOwn(front, root, edit);
                 VerifyOwn(front, root, buttonHandle);
+                const uint GaRoot = 2, AbortIfHung = 2, ErrorOnExit = 0x20;
+                Require(Win32.GetCurrentThreadId() != uiThread && Win32.GetAncestor(buttonHandle, GaRoot) == root
+                    && Win32.GetWindowThreadProcessId(buttonHandle, out uint pid) == uiThread && pid == Win32.GetCurrentProcessId()
+                    && IsWindowEnabled(root) && IsWindowEnabled(buttonHandle), "button");
+                Mark("bm-click-enter");
+                Require(Win32.GetCursorPos(out var before), "pointer");
                 confirmArmed = true;
-                invoke(); // Test window only. No click, keyboard, or second attempt.
+                try
+                {
+                    VerifyOwn(front, root, buttonHandle);
+                    // BM_CLICK has no useful LRESULT. Failure/timeout is indeterminate: never retry.
+                    Require(SendMessageTimeoutW(buttonHandle, BmClick, 0, 0, AbortIfHung | ErrorOnExit, 1000, out _) != 0,
+                        "delivery-unknown");
+                }
+                finally { confirmArmed = false; }
                 VerifyOwn(front, root, buttonHandle);
-                return true;
+                return Win32.GetCursorPos(out var after) && before.X == after.X && before.Y == after.Y;
             }, abort.Token);
-            Mark("invoke-returned");
-            for (int i = 0; i < 40 && phase == "received"; i++) await Task.Delay(25, abort.Token);
-            confirmArmed = false;
-            Require(phase == "confirmed" && confirmations == 1 && writes == 1 && field.Text == Expected, "not-confirmed");
+            Mark("bm-click-returned", samePointer);
+            Require(samePointer, "pointer");
+            Require(phase == "confirmed" && confirmations == 1 && clickInMessage && confirm.Messages == 1
+                && writes == 1 && field.ReadOnly && field.Text == Expected, "not-confirmed");
             Mark("click-verified");
             confirmationVerified = true;
         }
@@ -182,7 +199,8 @@ static partial class Trial
         {
             if (closing || phase == "stopped") return;
             string reason = ex is InvalidOperationException && new[] { "identity", "patterns", "value", "empty-range",
-                "tree", "foreground", "ownership", "not-ready", "not-received", "button", "not-confirmed" }.Contains(ex.Message)
+                "tree", "foreground", "ownership", "not-ready", "not-received", "button", "not-confirmed",
+                "delivery-unknown", "pointer" }.Contains(ex.Message)
                 ? ex.Message : ex.GetType().Name;
             Stop("本轮未完成", stage + "-" + reason);
         }

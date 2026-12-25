@@ -93,6 +93,9 @@ static partial class Trial
             ",\"bMouseMs\":" + Time(signals.FirstMouseDownMs) + ",\"firstBQueryMs\":" + Time(firstBQueryMs) +
 #if PAIR_CANDIDATE
             ",\"confirmations\":" + confirmations +
+            ",\"buttonMessages\":" + confirm.Messages + ",\"buttonMessageMs\":" + Time(confirm.MessageMs) +
+            ",\"buttonFocusMs\":" + Time(confirm.FocusMs) + ",\"buttonDownMs\":" + Time(confirm.DownMs) +
+            ",\"buttonUpMs\":" + Time(confirm.UpMs) + ",\"clickInMessage\":" + Flag(clickInMessage) +
 #endif
             ",\"writes\":" + writes + ",\"lost\":" + Flag(lost) + ",\"touched\":" + Flag(signals.Touched) + ",\"exact\":" + Flag(exact) + "}");
     }
@@ -115,6 +118,9 @@ static partial class Trial
         {
             lost = true; Stop("A 不在前台", "a-not-foreground"); return false;
         }
+#if PAIR_CANDIDATE
+        if (confirm.Interrupted) { Stop("确认按钮状态异常", "button-interrupted"); return false; }
+#endif
         if (Clock.ElapsedMilliseconds - lastSample > 1000 || Clock.ElapsedMilliseconds - at > 60000)
         {
             Stop("观察超时", "monitor-timeout"); return false;
@@ -191,11 +197,13 @@ static partial class Trial
 #if PAIR_CANDIDATE
             start.Text = "开始一次填写和确认";
             field.Top = 60; receipt.Top = 157;
-            confirm = new Button { Name = "localConfirmB", AccessibleName = "localConfirmB", Text = "测试确认（勿点）",
+            confirm = new ReceiptButton { Name = ButtonId, AccessibleName = ButtonId, Text = Caption,
                 Left = 18, Top = 100, Width = width - 36, Height = 37, TabStop = false };
             confirm.Click += delegate {
                 confirmations++;
-                if (!confirmArmed || phase != "received" || !CheckA() || confirmations != 1 || field.Text != Expected || !field.ReadOnly)
+                clickInMessage = confirm.InMessage;
+                if (!confirmArmed || !clickInMessage || confirm.Messages != 1 || abort.IsCancellationRequested ||
+                    phase != "received" || !CheckA() || confirmations != 1 || field.Text != Expected || !field.ReadOnly)
                 { Stop("非预期确认", "unexpected-confirm"); return; }
                 confirmArmed = false;
                 Record("confirmed"); receipt.Text = "已收到一次填写和确认";
