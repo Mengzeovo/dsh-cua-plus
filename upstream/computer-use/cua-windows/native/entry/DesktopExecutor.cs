@@ -475,7 +475,15 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 }
                 return new(async () =>
                 {
+#if CUA_FOCUS_BUTTON_LAB
+                    await mta.Invoke(() =>
+                    {
+                        FocusButton.InvokeOnce(app, target, element, String(parameters, "elementId"), foreground, context);
+                        return true;
+                    }, cancellation);
+#else
                     await mta.Invoke(() => { act(); return true; }, cancellation);
+#endif
                     return completed(target, foreground, true);
                 }, ElementSite(app, element, new PointerGesture.Click(1, 0)), pin.Dispose);
             }
