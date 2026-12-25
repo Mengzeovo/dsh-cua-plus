@@ -6,15 +6,19 @@ import { checkProvider } from '../../rc4/host/guard.mjs'
 import { plusExe, plusPatch } from '../../rc4/host/plus.mjs'
 import { checkPrefix05, stages05, values05 } from './guard05-contract.mjs'
 
-export function checkObservations05(states, windows, expected) {
+export function checkObservations05(states, windows, expected, shellWitness = false) {
   const ids = {}
   for (const role of ['A', 'B']) {
     const st = states[role], w = windows[role]
     assert.ok(st.windowId === w.windowId && st.title === w.title && st.appHandle)
     const lines = st.tree.split(/\r?\n/).filter(l => l.includes(` automationId="text${role}"`))
     assert.equal(lines.length, 1)
-    const id = /^\s*- \[([0-9/]+)\] Edit /.exec(lines[0])?.[1]
-    assert.ok(id)
+    // Only the passive witness can be a multiline WinForms Document. Never a write target.
+    const passive = shellWitness && role === 'A'
+    const document = passive && /^\s*- \[(42\/[1-9]\d*)\] Document valueWritable=unknown selectionWritable=true "用户文本A" = "" automationId="textA" /.exec(lines[0])
+    const id = document ? document[1] : /^\s*- \[([0-9/]+)\] Edit /.exec(lines[0])?.[1]
+    assert.ok(id, 'unexpected fixture text control type for ' + role)
+    if (document) assert.deepEqual(readNodeValue(st.tree, id), { ok: true, writable: false, value: '' })
     ids[role] = id
     if (role === 'B') assert.deepEqual(readNodeValue(st.tree, id), { ok: true, writable: true, value: expected })
   }

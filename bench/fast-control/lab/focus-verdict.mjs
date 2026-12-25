@@ -76,10 +76,10 @@ export function checkFocusPrefix(id, windows, streams, count, now, baseline, pre
   return { ready, received }
 }
 
-export function checkFocusState(states, row, expected) {
+export function checkFocusState(states, row, expected, shellWitness = false) {
   const { windows } = row.request
   const ready = row.streams.B.find(e => e.via === 'Shown')
-  const ids = checkObservations05(states, windows, expected)
+  const ids = checkObservations05(states, windows, expected, shellWitness)
   for (const role of ['A', 'B']) {
     const state = states[role], w = windows[role]
     assert.equal(state.appHandle, row.before[role].appHandle)
@@ -116,8 +116,8 @@ export function checkFocusRun(g, mode) {
   assert.ok(request.hostPid === g.provider.host.pid && request.appHandle === before.B.appHandle)
   assert.deepEqual(row.setup, { status: 'ready', baseline })
   const { received } = checkFocusPrefix(id, windows, streams, 2, undefined, baseline, mode.preparedA, mode.buttonMessage, mode.shellWitness)
-  const targets = checkFocusState(before, row, '')
-  for (const state of [middle, after]) assert.deepEqual(checkFocusState(state, row, focusValue(id)), targets)
+  const targets = checkFocusState(before, row, '', mode.shellWitness)
+  for (const state of [middle, after]) assert.deepEqual(checkFocusState(state, row, focusValue(id), mode.shellWitness), targets)
   assert.equal(actions.length, 2)
   let since = request.issuedAt
   for (const [i, act] of actions.entries()) {

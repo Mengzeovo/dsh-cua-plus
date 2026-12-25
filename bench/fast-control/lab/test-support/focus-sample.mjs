@@ -74,6 +74,10 @@ function withMessage(row) {
 export function shellSample(opts) {
   const row = withMessage(focusSample(opts))
   const { A, B } = row.streams
+  // Actual multiline A shape from the disposable guest; only its numeric ID is normalized.
+  for (const state of [row.before, row.middle, row.after]) {
+    state.A.tree = state.A.tree.split('\n')[0] + '\n    - [42/9100] Document valueWritable=unknown selectionWritable=true "用户文本A" = "" automationId="textA" selection=[0,0] patterns=["Scroll", "Text"]'
+  }
   const shell = { foregroundHwnd: 8000, foregroundPid: 404, shellHwnd: 8000 }
   for (const e of [...A, ...B]) Object.assign(e, shell)
   A[0].startup = { beforeCreateHwnd: 8000, beforeCreatePid: 404, shellDesktop: true,

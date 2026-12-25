@@ -12,11 +12,11 @@ async function perform({ id, row, request, check, observe, run, guard, recheck, 
   const { B } = request.windows
   const actions = row.actions = []
   const value = focusValue(id)
-  const targets = checkFocusState(row.before, row, '')
+  const targets = checkFocusState(row.before, row, '', mode.shellWitness)
   for (const [i, method] of ['setValue', 'invoke'].entries()) {
     if (i) {
       await observe(row.middle = {}, 1)
-      assert.deepEqual(checkFocusState(row.middle, row, value), targets)
+      assert.deepEqual(checkFocusState(row.middle, row, value, mode.shellWitness), targets)
     }
     const state = (i ? row.middle : row.before).B
     // Read and resolve separately: if observation changes the foreground, stop before acting.

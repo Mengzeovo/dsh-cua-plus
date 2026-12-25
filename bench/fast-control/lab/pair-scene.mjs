@@ -53,7 +53,7 @@ export async function runMonitoredPair({ cua, id, receipt, recheck, trackFixture
       states[role] = await run(program, 'Observe ' + role + [' before', ' middle', ' after'][count])
       check(count)
     }
-    checkObservations05(states, windows, count ? expected(id) : '')
+    checkObservations05(states, windows, count ? expected(id) : '', mode.shellWitness)
   }
   const start = async role => {
     const title = 'D5' + role + ' ' + id, stream = file(role + '.jsonl')
