@@ -16,14 +16,6 @@
 	<RootNamespace>DeepSeek.Cua.Windows</RootNamespace>
   </PropertyGroup>
 
-  <!-- Opt-in only for the disposable, version-pinned Win11 lab export. -->
-  <PropertyGroup Condition="'$(CuaButtonTrial)' == 'true'">
-    <DefineConstants>$(DefineConstants);CUA_FOCUS_BUTTON_LAB</DefineConstants>
-  </PropertyGroup>
-  <ItemGroup Condition="'$(CuaButtonTrial)' == 'true'">
-    <Compile Include="$(MSBuildThisFileDirectory)../../../../../bench/fast-control/lab/FocusButton.cs" Link="Lab/FocusButton.cs" />
-  </ItemGroup>
-
   <ItemGroup>
     <PackageReference Include="Microsoft.NETFramework.ReferenceAssemblies" Version="1.0.3" PrivateAssets="all" />
     <PackageReference Include="Polyfill" Version="12.0.0" PrivateAssets="all" />
