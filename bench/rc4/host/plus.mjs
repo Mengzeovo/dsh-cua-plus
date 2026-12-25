@@ -103,7 +103,7 @@ export function exportPlusInputs(repo, dir, source, driverRevision) {
     ...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs',
     ...['policy', 'program', 'service'].map(n => 'fast-control/guard/' + n + '.mjs'),
     ...['build-guard05', 'guard05-contract', 'guard05-host', 'guard05-vm'].map(n => 'bench/fast-control/lab/' + n + '.mjs'),
-  ] : source === 'clean-head'
+  ] : source === 'clean-head' || source === v030Backends.focus
     ? [...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs']
     : sources
   run('git', ['archive', '--format=tar', '--output=' + tar, backendRevision, '--', ...inputs], { cwd: repo })
@@ -113,7 +113,7 @@ export function exportPlusInputs(repo, dir, source, driverRevision) {
 
 export function buildPlus({ repo, dir, driverRevision, log, source = revisions.B, probe }) {
   assert.equal(run('git', ['status', '--porcelain'], { cwd: repo }), '', 'unclean driver checkout')
-  if (source === v030Backends.guard05) assert.ok(!probe, 'no probe overlays on the isolated guard candidate')
+  if (source === v030Backends.guard05 || source === v030Backends.focus) assert.ok(!probe, 'no probe overlays on isolated candidates')
   const { cwd, backendRevision } = exportPlusInputs(repo, dir, source, driverRevision)
   const names = readdirSync(cwd, { recursive: true }).filter(n => !lstatSync(join(cwd, n)).isDirectory())
     .map(name => name.replaceAll('\\', '/')).sort()

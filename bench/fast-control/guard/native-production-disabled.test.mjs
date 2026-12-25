@@ -157,11 +157,20 @@ test('测试分支 DesktopExecutor.BatchGuard 接线：输入汇经同步包装�
   assert.throws(() => assertGuardSinkWiring(src.replace('guard.EnterProtectedPerform(', 'guard.BeforePerform(')), '自证：退回分离 BeforePerform 路径必须被抓')
 })
 
-test('生产分支源码零回归：剥离测试常量块后 DesktopExecutor/输入监控与 v0.2.2 基线源码一致', () => {
+test('生产分支源码基线：仅 invoke 成功回执补充前台采样，派发和输入监控保持不变', () => {
   for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs', 'InputFocus.cs', 'RecipientWatch.cs', 'Dispatchers.cs']) {
     const rel = nativeRel + '/entry/' + f
     const prodSrc = withoutHarnessBranches(fs.readFileSync(path.join(worktree, rel), 'utf8'))
     const baseSrc = execFileSync('git', ['show', 'c93a15f:' + rel], { cwd: worktree, maxBuffer: 16 * 1024 * 1024 }).toString('utf8').replace(/\r\n/g, '\n')
-    assert.equal(prodSrc, baseSrc, f + ' 剥离测试常量块后必须与 v0.2.2 基线 c93a15f 源码一致')
+    // The sole production exception is invoke's success receipt. Match the whole old sequence once;
+    // keep dispatch, the no-action branch, and every other byte pinned to the original baseline.
+    let expected = baseSrc
+    if (f === 'DesktopExecutor.cs') {
+      const dispatch = '                    await mta.Invoke(() => { act(); return true; }, cancellation);'
+      const original = [dispatch, '                    record(target);', '                    return new { dispatched = true };'].join('\n')
+      assert.equal(baseSrc.split(original).length, 2, 'expected exactly one legacy invoke success reply')
+      expected = baseSrc.replace(original, dispatch + '\n                    return completed(target, foreground, true);')
+    }
+    assert.equal(prodSrc, expected, f + ' 除显式列出的 invoke 成功回执外必须与 c93a15f 一致')
   }
 })

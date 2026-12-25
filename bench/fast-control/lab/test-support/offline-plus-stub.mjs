@@ -7,6 +7,7 @@ export function buildPlus({ driverRevision, source }) {
   const backendRevision = source === 'clean-head' ? driverRevision : source
   return {
     backendRevision, driverRevision, inputs: { 'package.json': h('9'),
+      ...Object.fromEntries(['ComUiaInterop', 'UiaElement', 'DesktopExecutor'].map(n => ['upstream/computer-use/cua-windows/native/entry/' + n + '.cs', h('a')])),
       'upstream/computer-use/cua-windows/native/protocol/BatchGuardAdmission.cs': h('b'),
       ...Object.fromEntries(['build-guard05', 'guard05-host', 'guard05-contract', 'guard05-vm'].map(n => ['bench/fast-control/lab/' + n + '.mjs', h('a')])) },
     files: { 'lib/windows.js': h('8'), 'native/bin/win-x64/dsh-cua-windows.exe': h('7'),

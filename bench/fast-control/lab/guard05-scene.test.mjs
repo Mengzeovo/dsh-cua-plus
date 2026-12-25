@@ -10,13 +10,21 @@ import { scenario } from '../../rc4/host/scenarios.mjs'
 import { guard05Sample } from './test-support/guard05-sample.mjs'
 import { guard05Command } from './guard05-contract.mjs'
 import { runGuard05 } from './guard05-scene.mjs'
+import { runFocus } from './focus-scene.mjs'
+import { focusSample } from './test-support/focus-sample.mjs'
 
-for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'late', 'not-ready', 'unknown', 'lost-A', 'wrong-pid', 'B-open']) {
-  test('guard05 guest: ' + outcome + ' closes started streams and never falls back', async t => {
-    const id = 'rc4-00000000-0001', feature = 'v030-guard05'
+const cases = {
+  guard05: ['success', 'denied', 'lost', 'stopped', 'foreground', 'late', 'not-ready', 'unknown', 'lost-A', 'wrong-pid', 'B-open'],
+  focus: ['success', 'denied', 'lost', 'foreground', 'unknown', 'B-open', 'activated', 'unknown-ack', 'bad-read', 'button-focus', 'lost-click', 'read-focus', 'wrong-id', 'early', 'no-pulse'],
+}
+for (const [kind, outcomes] of Object.entries(cases)) for (const outcome of outcomes) {
+  test(kind + ' guest: ' + outcome + ' closes started streams and never falls back', async t => {
+    const focus = kind === 'focus'
+    const id = 'rc4-00000000-0001', feature = focus ? 'v030-focus-xproc' : 'v030-guard05'
     const scratch = resolve(import.meta.dirname, '../../..'), backendRevision = scenario(feature).backendRevision
     const receipt = { id, feature, archive: 'b'.repeat(64), scratch, build: { backendRevision }, provider: { host: { pid: 778 } } }
-    const sample = guard05Sample({ id, archive: receipt.archive, backendRevision, now: Date.now() })
+    const sample = (focus ? focusSample : guard05Sample)({ id, archive: receipt.archive, backendRevision, now: Date.now() })
+    if (focus) sample.streams.A.length = 4 // only the baseline is available on launch
     const files = new Map(), out = {}, closed = [], calls = [], tracked = []
     const programs = [], started = []
     const foreign = { foregroundHwnd: 65796, foregroundPid: 303, foregroundProcess: 'other' }
@@ -46,7 +54,11 @@ for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'la
     t.mock.method(fs, 'appendFileSync', (path, body) => files.set(basename(path), files.get(basename(path)) + body))
     t.mock.method(fs, 'readFileSync', path => files.get(basename(path)))
     t.mock.method(fs, 'existsSync', path => files.has(basename(path)))
-    t.mock.method(cp, 'spawnSync', (_, args) => { assert.ok(args.includes('/define:GUARD05_FIXTURE')); return { status: 0 } })
+    t.mock.method(cp, 'spawnSync', (_, args) => {
+      assert.ok(args.includes('/define:GUARD05_FIXTURE'))
+      assert.equal(args.includes('/define:FOCUS_FIXTURE'), focus)
+      return { status: 0 }
+    })
     t.mock.method(cp, 'spawn', (_, [name, title], options) => {
       assert.deepEqual(options, { stdio: ['ignore', 'pipe', 'pipe'] }, 'direct spawn; do not change activation or shell options')
       const role = name.toUpperCase(), w = sample.request.windows[role]
@@ -54,7 +66,7 @@ for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'la
       const stdout = new PassThrough()
       out[role] = e => stdout.write(JSON.stringify(e) + '\n')
       started.push(role)
-      if (role === 'B') assert.ok(files.get('guard05-A.jsonl').includes('"tick":530'), 'B started before stable A')
+      if (role === 'B') assert.ok(files.get(kind + '-A.jsonl').includes('"tick":530'), 'B started before stable A')
       queueMicrotask(() => {
         if (role === 'B') return sample.streams.B.slice(0, 2).forEach(out.B)
         if (outcome !== 'late') return a.forEach(out.A)
@@ -69,11 +81,34 @@ for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'la
     const cua = { elicitations: [{ result: outcome === 'denied' ? { action: 'decline' } : { action: 'accept', content: { decision: 'Allow for this session' } } }],
       async run(code, label) {
         programs.push(label)
+        if (focus && label.startsWith('Resolve B ')) {
+          assert.ok(code.includes('await W.getAccessibilityTree()') && code.includes('findControl(fresh,'))
+          assert.doesNotMatch(code, /W[.](?:setValue|invoke|click|activate)[(]/)
+          if (outcome === 'read-focus' && !calls.length) out.A({ ...a.at(-1), seq: 5, via: 'Deactivated' })
+          return { text: JSON.stringify(outcome === 'wrong-id' ? '42/9199' : '42/910' + (calls.length + 1)) }
+        }
+        if (focus && label.startsWith('Focus B ')) {
+          assert.doesNotMatch(code, /[.](?:activate|click|pressKey|typeText|show|paste)[(]/)
+          const i = calls.length
+          assert.equal(label, i === 0 ? 'Focus B setValue' : 'Focus B invoke')
+          assert.ok(i < 2 && !code.includes('getAccessibilityTree') && code.includes(`const el = "42/910${i + 1}"`))
+          assert.deepEqual(code.match(/W[.](?:setValue|invoke)[(]/g), [i ? 'W.invoke(' : 'W.setValue('])
+          calls.push(label)
+          if (!i && outcome === 'activated') out.B({ ...sample.streams.B[2], field: 'activation', via: 'Activated' })
+          else if (!i && outcome !== 'lost') out.B({ ...sample.streams.B[2], wall: outcome === 'early' ? 1 : Date.now() })
+          else if (i && outcome !== 'lost-click') out.B({ ...sample.streams.B[4], wall: Date.now() })
+          const wall = Date.now() + 20
+          if (outcome !== 'no-pulse') out.A({ ...a.at(-1), seq: 5 + i, tick: 750 + i * 400, wall })
+          out.B({ ...sample.streams.B[i ? 5 : 3], wall })
+          const foregroundChanged = !i && outcome === 'unknown-ack' ? null : Boolean(i && outcome === 'button-focus')
+          return { text: JSON.stringify({ dispatched: true, foregroundChanged }) }
+        }
         assert.doesNotMatch(code, /\.(?:invoke|click|setValue|activate|typeText)\(/)
         if (label.startsWith('Select')) return { text: JSON.stringify({ ...sample.request.windows[label.at(-1)], isOnScreen: true }) }
         if (label.startsWith('Retain')) return { text: '' }
         if (label.startsWith('Observe')) {
           if (outcome === 'foreground') out.A({ ...a.at(-1), seq: 5, foregroundHwnd: 9002, foregroundPid: 202 })
+          if (outcome === 'bad-read' && label === 'Observe B middle') return { text: JSON.stringify(sample.before.B) }
           return { text: JSON.stringify(sample[label.split(' ')[2]][label.split(' ')[1]]) }
         }
         if (label.startsWith('Screenshot')) return { content: [{ type: 'image', mimeType: 'image/png', data: 'image' }] }
@@ -92,31 +127,34 @@ for (const outcome of ['success', 'denied', 'lost', 'stopped', 'foreground', 'la
         return { text: 'observed' }
       },
     }
-    const run = () => runGuard05({ cua, receipt, id, trackFixtures: list => tracked.push(list), recheck: async pid => assert.ok([101, 202].includes(pid)) })
+    const run = () => (focus ? runFocus : runGuard05)({ cua, receipt, id, trackFixtures: list => tracked.push(list), recheck: async pid => assert.ok([101, 202].includes(pid)) })
     if (['not-ready', 'unknown', 'lost-A', 'wrong-pid'].includes(outcome)) {
       await assert.rejects(run, /A foreground not ready/)
-      assert.equal(receipt.guard05.setup.status, 'not-ready')
-      assert.deepEqual(receipt.guard05.launcher, { pid: process.pid, parentPid: process.ppid })
+      assert.equal(receipt[kind].setup.status, 'not-ready')
+      assert.deepEqual(receipt[kind].launcher, { pid: process.pid, parentPid: process.ppid })
       if (outcome === 'not-ready') {
         assert.deepEqual(receipt.guard05.streams.A[0].startup, a[0].startup)
         assert.deepEqual(JSON.parse(files.get('guard05-A.jsonl').split('\n')[0]).startup, a[0].startup)
       }
-      assert.deepEqual(receipt.guard05.streams.A.map(e => e.foregroundHwnd), a.map(e => e.foregroundHwnd))
+      assert.deepEqual(receipt[kind].streams.A.map(e => e.foregroundHwnd), a.map(e => e.foregroundHwnd))
       assert.deepEqual(started, ['A'])
       assert.deepEqual(closed, ['A'])
       assert.deepEqual(programs, [])
-      assert.ok(receipt.guard05.closed && !files.has('guard05-request.json'))
+      assert.ok(receipt[kind].closed && !files.has('guard05-request.json'))
       return
     }
     if (['success', 'late'].includes(outcome)) {
       await run()
-      assert.deepEqual(receipt.guard05.setup, { status: 'ready', baseline: sample.request.baseline })
-      assert.equal(receipt.guard05.streams.A.length, a.length)
-      assert.ok(receipt.pngA && receipt.pngB && receipt.guard05.after.B)
+      assert.deepEqual(receipt[kind].setup, { status: 'ready', baseline: sample.request.baseline })
+      assert.equal(receipt[kind].streams.A.length, a.length + (focus ? 2 : 0)) // one pulse after each action
+      assert.ok(receipt.pngA && receipt.pngB && receipt[kind].after.B)
     } else await assert.rejects(run)
     if (outcome === 'B-open') assert.deepEqual(programs, [])
     if (outcome === 'stopped') assert.equal(receipt.guard05.result.report.outcome, 'yielded')
-    assert.equal(calls.length, ['denied', 'foreground', 'B-open'].includes(outcome) ? 0 : 1)
+    const noAction = ['denied', 'foreground', 'B-open', 'read-focus', 'wrong-id'].includes(outcome)
+    const both = focus && ['success', 'button-focus', 'lost-click'].includes(outcome)
+    assert.equal(calls.length, noAction ? 0 : both ? 2 : 1)
+    if (focus) assert.equal(files.has('guard05-request.json'), false)
     assert.deepEqual(closed, ['B', 'A'])
     assert.deepEqual(tracked.map(list => list.length), [2, 0])
   })

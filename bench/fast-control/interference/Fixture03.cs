@@ -29,6 +29,9 @@ sealed class Fixture03 : Form, IMessageFilter
     readonly Label status = new Label { Left = 20, Top = 260, Width = 460, Text = "状态：就绪" };
     Panel textHost, lateSlot;
     TextBox textB;
+#if FOCUS_FIXTURE
+    Button submitB;
+#endif
     Form dialog, unrelated;
     IntPtr lastFg = IntPtr.Zero;
     Timer fgTimer;
@@ -149,6 +152,9 @@ sealed class Fixture03 : Form, IMessageFilter
 #if GUARD05_FIXTURE
             ",\"title\":" + Q(Text) + ForegroundIdentity(observedForeground ?? GetForegroundWindow(), field == "ready" || field == "foreground") +
             ",\"controlHwnd\":" + (textB == null || !textB.IsHandleCreated ? 0 : textB.Handle.ToInt64()) +
+#if FOCUS_FIXTURE
+            ",\"buttonHwnd\":" + (submitB == null || !submitB.IsHandleCreated ? 0 : submitB.Handle.ToInt64()) +
+#endif
 #endif
             (extra ?? "") + "}";
         lock (roots)
@@ -199,6 +205,9 @@ sealed class Fixture03 : Form, IMessageFilter
         mainForm.Controls.Add(textHost);
         textB = new TextBox();
         WireEdit(textB, "textB", textHost);
+#if FOCUS_FIXTURE
+        submitB =
+#endif
         MakeButton("submitB", "B确认提交", 20, 80, delegate { }, mainForm);
         MakeButton("openDialog", "打开归属弹窗", 150, 80, delegate {
             mainForm.BeginInvoke(new Action(OpenOwnedDialog));
@@ -313,6 +322,11 @@ sealed class Fixture03 : Form, IMessageFilter
         }
         mainForm.Controls.Add(status);
 
+#if FOCUS_FIXTURE
+        // An activation between two samples still invalidates the observation. Not a mouse event.
+        if (role == "B") Activated += delegate { Emit("activation", "Activated", role, Handle, Handle, null); };
+        else Deactivate += delegate { Emit("activation", "Deactivated", role, Handle, Handle, null); };
+#endif
         fgTimer = new Timer { Interval = 20 };
 #if GUARD05_FIXTURE
         ulong lastSample = 0;

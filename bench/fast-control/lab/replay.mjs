@@ -6,6 +6,7 @@ import { basename, join, resolve, win32 } from 'node:path'
 import { checkDoctor, checkNative, checkProvider, version } from '../../rc4/host/guard.mjs'
 import { plusExe, plusPatch } from '../../rc4/host/plus.mjs'
 import { checkGuard05Run } from './guard05-verdict.mjs'
+import { checkFocusRun } from './focus-verdict.mjs'
 import { scenario } from '../../rc4/host/scenarios.mjs'
 import { evaluateRound, summarizeScenario } from '../interference/judge.mjs'
 import { buildJudgeRound, checkT1Run } from '../interference/lab-unattended/t1-guard.mjs'
@@ -117,9 +118,9 @@ export function checkV030EvidenceFiles({ dirName, report, doctor, rawGuest, imag
     checkPng(images['native.png'], png)
     assert.deepEqual(report.image, { width: images['native.png'].readUInt32BE(16), height: images['native.png'].readUInt32BE(20), bytes: images['native.png'].length })
     extra = { scope: 'native-form-setValue-invoke-once', grants: g.grants.length }
-  } else if (mode.v030Guard05) {
-    const verdict = checkGuard05Run(g, mode)
-    assert.deepEqual(g.guard05.verdict, verdict)
+  } else if (mode.v030Guard05 || mode.v030Focus) {
+    const verdict = mode.v030Focus ? checkFocusRun(g, mode) : checkGuard05Run(g, mode)
+    assert.deepEqual(g[mode.labKind].verdict, verdict)
     assert.deepEqual(report.verdict, verdict)
     checkPng(images['a.png'], pngA)
     checkPng(images['b.png'], pngB)

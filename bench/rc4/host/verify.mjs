@@ -16,6 +16,7 @@ const mode = scenario(feature)
 const { keyboard, partition } = mode
 const plus = mode.plus ? await import('./plus.mjs') : null
 const candidate = mode.v030Guard05 ? await import('../../fast-control/lab/guard05-verdict.mjs') : null
+const focus = mode.v030Focus ? await import('../../fast-control/lab/focus-verdict.mjs') : null
 const dpi = Boolean(mode.dpi || feature === 'plus-dpi')
 const uwp = Boolean(mode.uwp)
 const adapter = mode.probe ? await import('../dispatch/probe.mjs') : null
@@ -58,7 +59,7 @@ function pack() {
     git('merge-base', '--is-ancestor', report.integration, report.revision)
     report.branch = git('branch', '--show-current')
     checkV030GitFacts({ branch: report.branch, revision: report.revision, integrationHead: report.integration, isAncestor: true, clean: git('status', '--porcelain') === '' })
-    if (mode.v030Guard05) git('merge-base', '--is-ancestor', mode.backendRevision, report.revision)
+    if (mode.v030Guard05 || mode.v030Focus) git('merge-base', '--is-ancestor', mode.backendRevision, report.revision)
   } else if (mode.v022) {
     report.integration = git('rev-parse', 'refs/heads/integration/rc4-sync')
     git('merge-base', '--is-ancestor', report.integration, report.revision)
@@ -295,11 +296,12 @@ function runGuest() {
     assert.deepEqual(report.verdict, g.uwp.layers)
     return
   }
-  if (mode.v030T1 || mode.v030Guard05) {
+  if (mode.v030T1 || mode.v030Guard05 || mode.v030Focus) {
     assert.deepEqual(g.launch?.allowed, [join(g.scratch, 'bench/tmp/bin', 'dsh-cua-fixture03.exe')], 'T1 launch.allowed must only list fixture03')
     report.verdict = mode.v030Guard05 ? candidate.checkGuard05Run(g, mode)
+      : mode.v030Focus ? focus.checkFocusRun(g, mode)
       : checkT1Run(g, { expectedBackendRevision: mode.backendRevision, expectedExePath: join(g.scratch, 'bench/tmp/bin', 'dsh-cua-fixture03.exe') })
-    if (mode.v030Guard05) assert.deepEqual(report.verdict, g.guard05.verdict)
+    if (mode.v030Guard05 || mode.v030Focus) assert.deepEqual(report.verdict, g[mode.labKind].verdict)
     assert.equal(report.verdict.functionalOk, true)
     assert.equal(report.verdict.t1CompleteSafetyPass, false)
     for (const [b64, name] of [[pngA, 'a.png'], [pngB, 'b.png']]) {

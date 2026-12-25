@@ -21,7 +21,7 @@ export function checkObservations05(states, windows, expected) {
   return ids
 }
 
-function checkProvider05(g, mode, row) {
+export function checkPairProvider(g, mode, row) {
   const { build, provider, samples } = g
   const exe = win32.join(g.scratch, 'bench/tmp/bin/dsh-cua-fixture03.exe')
   assert.equal(row.exe, exe)
@@ -35,9 +35,6 @@ function checkProvider05(g, mode, row) {
   }
   const protocol = build.files['native/bin/win-x64/CuaProtocol.dll']
   assert.match(protocol, /^[a-f0-9]{64}$/)
-  assert.match(build.inputs['upstream/computer-use/cua-windows/native/protocol/BatchGuardAdmission.cs'], /^[a-f0-9]{64}$/)
-  for (const file of ['build-guard05', 'guard05-host', 'guard05-contract', 'guard05-vm'])
-    assert.match(build.inputs['bench/fast-control/lab/' + file + '.mjs'], /^[a-f0-9]{64}$/)
   const pair = Object.values(row.request.windows).map(w => ({ ProcessId: w.pid, ExecutablePath: exe })).sort((a, b) => a.ProcessId - b.ProcessId)
   assert.ok(pair.length === 2 && samples.length >= 3)
   assert.equal(provider.host.patchMatched, true)
@@ -57,7 +54,11 @@ export function checkGuard05Run(g, mode) {
   const { id, guard05: row } = g
   assert.match(id, /^rc4-[0-9a-f]{8}-[0-9a-f]{4}$/)
   assert.ok(mode.v030Guard05 && g.feature === 'v030-guard05' && !g.t1 && !g.native && row.closed === true)
-  checkProvider05(g, mode, row)
+  checkPairProvider(g, mode, row)
+  const { build } = g
+  assert.match(build.inputs['upstream/computer-use/cua-windows/native/protocol/BatchGuardAdmission.cs'], /^[a-f0-9]{64}$/)
+  for (const file of ['build-guard05', 'guard05-host', 'guard05-contract', 'guard05-vm'])
+    assert.match(build.inputs['bench/fast-control/lab/' + file + '.mjs'], /^[a-f0-9]{64}$/)
   const { request, result, streams, before, after } = row
   const { windows } = request, { A, B } = windows
   const { report: r, prefixes } = result

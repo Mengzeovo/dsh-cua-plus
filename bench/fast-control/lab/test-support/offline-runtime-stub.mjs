@@ -3,6 +3,7 @@ import { createHash } from 'node:crypto'
 import { appendFileSync, existsSync, readFileSync, writeFileSync } from 'node:fs'
 import { join, win32 } from 'node:path'
 import { guard05Sample } from './guard05-sample.mjs'
+import { focusSample } from './focus-sample.mjs'
 import { mapT1Event, tokenHash } from '../../interference/lab-unattended/t1-guard.mjs'
 
 const CONFIG_SHA = '0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff'
@@ -54,13 +55,14 @@ function buildGuest(id, archive, kind, feature, build) {
     id, ok: true, feature, machine: 'DSH-CUA-WIN11', scratch, archive, revision: DRIVER,
     dsh: '0.3.0-rc.4', runtime: runtime(), build, linkTools: {},
   }
-  if (kind === 'guard05') {
+  if (kind === 'guard05' || kind === 'focus') {
     const exe = win32.join(scratch, 'bench/tmp/bin/dsh-cua-fixture03.exe')
     const s = providerSample(scratch, patch, [])
     const pair = [101, 202].map(ProcessId => ({ ProcessId, ExecutablePath: exe }))
-    const guard05 = guard05Sample({ id, archive, exe, backendRevision: build.backendRevision })
-    if (process.env.OFFLINE_LOST_WRITE === '1') guard05.streams.B.splice(2, 1)
-    return { ...base, guard05, pngA: fakePng(11), pngB: fakePng(19), grants: ['accept'],
+    const sample = kind === 'focus' ? focusSample : guard05Sample
+    const row = sample({ id, archive, exe, backendRevision: build.backendRevision })
+    if (process.env.OFFLINE_LOST_WRITE === '1') row.streams.B.splice(2, 1)
+    return { ...base, [kind]: row, pngA: fakePng(11), pngB: fakePng(19), grants: ['accept'],
       launch: { dshExe, home, profile: 'cua-mcp', patch, allowed: [exe] },
       provider: { server: s.helpers[0], host: s.hosts[0] },
       samples: [s, providerSample(scratch, patch, pair), providerSample(scratch, patch, [])]

@@ -10,6 +10,7 @@ export const v030Backends = Object.freeze({
   v022: 'e417c971cffff76ce776121b6bb4977cb0375591',
   integration: '7cfea443047494e2ab0e01fdce6f4de2e0fa2782',
   guard05: '44ae0f37272e8a7587dbdfec33dfa276b3945d38',
+  focus: '814fd364e6ff3e836811869f30b893627b7c9563',
 })
 
 export function requireV030Branch(branch) {
@@ -66,7 +67,7 @@ export function t1SessionMatcher(exe, tracked, liveFixtures) {
 }
 
 export function launchAllowed(mode, nativeFixtureExe, t1FixtureExe) {
-  return mode?.v030T1 || mode?.v030Guard05 ? [t1FixtureExe] : [nativeFixtureExe]
+  return mode?.v030T1 || mode?.v030Guard05 || mode?.v030Focus ? [t1FixtureExe] : [nativeFixtureExe]
 }
 
 export function v030ExtraSources(mode) {
@@ -78,12 +79,14 @@ export function v030ExtraSources(mode) {
     'bench/fast-control/interference/lab-unattended/t1-scene.mjs',
   ]
   if (mode.labKind === 't1') return fixture03
-  if (mode.labKind === 'guard05') return [
+  if (mode.labKind === 'guard05' || mode.labKind === 'focus') return [
     ...fixture03,
     'fast-control/guard/policy.mjs',
     'bench/fast-control/lab/guard05-contract.mjs',
     'bench/fast-control/lab/guard05-verdict.mjs',
-    'bench/fast-control/lab/guard05-scene.mjs',
+    'bench/fast-control/lab/pair-scene.mjs',
+    ...(mode.v030Focus ? ['bench/fast-control/lab/focus-scene.mjs', 'bench/fast-control/lab/focus-verdict.mjs']
+      : ['bench/fast-control/lab/guard05-scene.mjs']),
   ]
   throw new Error('unregistered v030 labKind')
 }
@@ -93,6 +96,7 @@ export function scenario(feature) {
   if (feature === 'v030-form-integration') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, labKind: 'form', backendRevision: v030Backends.integration }
   if (feature === 'v030-t1-v022') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030T1: true, labKind: 't1', backendRevision: v030Backends.v022 }
   if (feature === 'v030-guard05') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Guard05: true, labKind: 'guard05', backendRevision: v030Backends.guard05 }
+  if (feature === 'v030-focus-xproc') return { partition: 'v030-lab', keyboard: false, plus: true, v030: true, v030Focus: true, labKind: 'focus', backendRevision: v030Backends.focus }
   if (feature === 'builtin-native') return { partition: '02', keyboard: false, plus: false, backendRevision: null }
   if (feature === 'plus-keyboard') return { partition: '03', keyboard: true, plus: true, backendRevision: revisions.B }
   if (feature === 'plus-dpi') return { partition: '10', keyboard: false, plus: true, backendRevision: revisions.B }

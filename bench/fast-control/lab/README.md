@@ -12,6 +12,7 @@
 | `v030-form-integration` | `7cfea443047494e2ab0e01fdce6f4de2e0fa2782` | 同项原生表单功能冒烟对照（只作功能对照，不作速度对照） |
 | `v030-t1-v022` | `e417c971cffff76ce776121b6bb4977cb0375591` | 无真人 T1 双窗：A 只读观察不点击；B 两次 `setValue`/`invoke` 定点设值并各确认一次 |
 | `v030-guard05` | `44ae0f37272e8a7587dbdfec33dfa276b3945d38` | 仅隔离候选：先确认 A 持续在前台，再启动 B，只请求一次受保护的双步 `setValue`，不点击确认 |
+| `v030-focus-xproc` | `814fd364e6ff3e836811869f30b893627b7c9563` | 普通生产后端：两个 WinForms 进程，A 保持前台，B 先填写并读回，再确认一次 |
 
 - 发起约束：必须在干净的 `integration/v030-fast-control` 或 `v030/<在审短名>` 分支检出内运行（`git status --porcelain` 为空），且 `refs/heads/integration/v030-fast-control` 为 `HEAD` 祖先；拒绝 `main`、detached HEAD、旧 `fix/v022-rc4-com` 分支名、标签和任意 ref。
 - 证据目录：只能写主树 `D:/0-CodeVault/dsh-cua-plus/.scratch/v0.3.0-fast-control/evidence/lab/<runId>/`（`<runId>` 为每次新生成的 `rc4-<hex>-<hex>`），不再写入 `.scratch/rc4-sync/evidence`。`transfer/` 临时中转目录在 `finally` 移除；`report.json`、`doctor.json`、`guest.json`、`build.log` 与 PNG 无论成功或失败均保留。
@@ -25,6 +26,15 @@
 - 如果最初是同一个已知非靶窗，只允许它自然转到 A。首次观测到 A 后失去前台即停，不得重置起点。A 必须在显示后至少有 3 个前台采样、跨度至少 400 毫秒，且有完整切换记录；采样中断达到 1.5 秒、归属未知或意外输入都拒绝。未建立基准时记录 `guard05.setup.status=not-ready`，不启动 B、不申请应用授权、不发批次。
 - 成功建立基准后才打开 B。B 的首条事件必须晚于稳定点；两端都以客户机 `GetTickCount64` 排序。选窗、观察、每次写前、最终核验与回放都从原始事件重算最早基准，对照请求中的 `firstSeq`、`stableSeq`、`tick`。不能跳过初始化异常或把旧回执补成通过。
 - `ready` 仅表示 A 的实验起点成立。采样不等同于连续监测，双步功能通过也不是用户接管保护验收。
+
+## 正式版双窗焦点检查（不是 05 批次）
+
+`v030-focus-xproc` 只在另获许可的独占专机运行一次。使用锁定提交的标准构建，不带批次守卫测试开关、专窗回调或探针。`AutoSetFocus` 只在该 UIA 客户端上关闭并回读，验证失败不使用默认客户端。只读观察不再移动文本端点；中间光标、重复选文或截断时，可能只给文字和 `selection=unavailable`。主动 `selectText` 不在试验中。
+
+- 和 05 一样，A 须在 5 秒内自然取得并保持系统前台，至少 3 次采样且跨度 ≥400 毫秒。桌面仍在前台、监测失效或身份不符就停，不强制激活，不提示人临时点击。稳定后才打开不请求激活的 B。
+- 仅用同一轮两个 WinForms 进程。检查窗口、进程、标题、控件句柄和新树，重新核对授权与双窗事件，向 `textB` 写入一次测试标记。只在独立 `TextChanged`、新树回读和两侧后续采样均符合时，对 `submitB` 调用一次 `invoke`；要求该按钮自己的 `Click` 恰好一次。两个动作都必须明确回报 `dispatched=true` 和 `foregroundChanged=false`。
+- 若 A 失活、B 激活、前台未知、意外输入、重复或缺失回执，停止后续动作，原样保存失败证据。不重放、不用鼠标或键盘补救。20 毫秒前台监视、200 毫秒采样与激活通知是观测，不代表持续、无间隙的保证。控件提供程序本身仍可能主动聚焦。
+- `focus-xproc-winforms` 仅是无模型功能结果。它不证明 05 用户接管、WPF、浏览器或速度；不与同进程专窗证据混算，也不把按钮加入批次白名单。
 
 ## 运行链路与安全门禁（沿用既有公开验证器）
 
@@ -44,14 +54,14 @@ node --test bench/rc4/host/*.test.mjs bench/fast-control/lab/*.test.mjs bench/fa
 `entry-offline.test.mjs` 与 `test-support/` 提供真实入口离线编排回归：
 
 - 直接在真实工作树启动 `node bench/rc4/host/verify.mjs invalid-offline-only` 等多参数反例，验证入口能加载并拒绝到场景校验，不报 `ERR_MODULE_NOT_FOUND` 或 TDZ，也不提前创建 Evidence 目录。
-- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下完整跑通 3 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
+- 在 `bench/fast-control/lab/.tmp-entry-tests/`（测试结束自动清除）建立**非 worktree** 临时 `stage`/`main`/`fake-dsh`，通过 `node --import test-support/entry-preloader.mjs` 拦截 `verify.mjs` 的 `./runtime.mjs`、`./plus.mjs` 与 `node:fs`（`.vmx` 读取），`node:child_process` 直接抛错。因此 `verify.mjs` 本体（`pack()` → `doctor()` → `runGuest()` → `finally` 清理与 `report.json` 写入）在零真实子进程、零 VM、零 PowerShell 下覆盖全部 5 个 v030 模式，产物交给真实 `replay.mjs` 复核（生产→复核闭环），并核对打包 `sources` 静态/动态场景依赖闭包完整。
 - 负例覆盖伪造 `dispatchAt`、错误 `launch.allowed`（含回放篡改 `allowed`）、非在审分支、脏工作树、非祖先集成提交、共享目录可写、Doctor `busy`。
-- 边界说明：stub 替代了 `runtime.mjs`（子进程与 `pwsh` 来宾执行）与 `plus.mjs`（离线 Plus 构建），所以来宾 `guest.mjs` 本身不在此测试中执行；`guest.mjs` 的 T1 动态 `import()` 路径解析与 `runT1`/`smoke` 导出由独立真实导入测试覆盖。生产 `verify.mjs` 的安全限制与 VM 检查逻辑完全未改。
+- 边界说明：stub 替代了 `runtime.mjs`（子进程与 `pwsh` 来宾执行）与 `plus.mjs`（离线 Plus 构建），所以来宾 `guest.mjs` 本身不在此测试中执行；`guest.mjs` 的 T1 动态 `import()` 路径解析与 `runT1`/`smoke` 导出由独立真实导入测试覆盖。双窗场景用进程内事件流另测；不能把这些结果当作虚拟机实测。
 
 ```powershell
 # 以下启动命令仅由获准的控制器在已开机、独占、已登录解锁的 DSH-CUA-WIN11 上串行执行：
 node bench/rc4/host/verify.mjs v030-form-v022
-# 或 v030-form-integration / v030-t1-v022
+# 或 v030-form-integration / v030-t1-v022 / v030-guard05 / v030-focus-xproc（每次必须另获许可）
 
 # 只读离线复核本轮 Evidence 目录（输出复核摘要或拒绝）：
 node bench/fast-control/lab/replay.mjs "<主树 .scratch/v0.3.0-fast-control/evidence/lab 下本轮 ID 目录>"

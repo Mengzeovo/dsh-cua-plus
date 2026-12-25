@@ -10,10 +10,11 @@ import test from 'node:test'
 import { exportPlusInputs, measurePlus, plusExe } from '../../rc4/host/plus.mjs'
 import { scenario } from '../../rc4/host/scenarios.mjs'
 
-test('guard05: compile the pinned plugin and net48 helper together without starting either', { timeout: 150000 }, t => {
+for (const kind of ['guard05', 'focus']) test(kind + ': compile pinned plugin and net48 helper without starting either', { timeout: 150000 }, t => {
+  const focus = kind === 'focus'
   const repo = resolve(import.meta.dirname, '../../..')
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
-  const head = git('rev-parse', 'HEAD'), revision = scenario('v030-guard05').backendRevision
+  const head = git('rev-parse', 'HEAD'), revision = scenario(focus ? 'v030-focus-xproc' : 'v030-guard05').backendRevision
   assert.notEqual(revision, scenario('v030-t1-v022').backendRevision)
   const temp = mkdtempSync(join(tmpdir(), 'isolated-guard05-'))
   t.after(() => rmSync(temp, { recursive: true, force: true }))
@@ -21,31 +22,38 @@ test('guard05: compile the pinned plugin and net48 helper together without start
   mkdirSync(dir)
   const { cwd, backendRevision } = exportPlusInputs(repo, dir, revision, head)
   assert.equal(backendRevision, revision)
-  for (const name of ['guard05-contract', 'guard05-vm']) {
+  if (!focus) for (const name of ['guard05-contract', 'guard05-vm']) {
     const file = 'bench/fast-control/lab/' + name + '.mjs'
     const source = base => readFileSync(join(base, file), 'utf8').replaceAll('\r\n', '\n')
     assert.ok(source(cwd) === source(repo), 'pinned candidate disagrees with driver: ' + name)
   }
   const main = dirname(git('rev-parse', '--path-format=absolute', '--git-common-dir'))
   const esbuild = createRequire(import.meta.url).resolve('esbuild', { paths: [repo, main] })
-  const entry = join(cwd, 'bench/fast-control/lab/build-guard05.mjs')
+  const entry = join(cwd, focus ? 'scripts/build.mjs' : 'bench/fast-control/lab/build-guard05.mjs')
   const script = [
     "import { registerHooks } from 'node:module'",
     `registerHooks({ resolve(s, ctx, next) { return next(s === 'esbuild' ? ${JSON.stringify(pathToFileURL(esbuild).href)} : s, ctx) } })`,
     `await import(${JSON.stringify(pathToFileURL(entry).href)})`,
   ].join('\n')
-  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, entry, revision], {
+  const r = spawnSync(process.execPath, ['--input-type=module', '-e', script, entry, ...(focus ? [] : [revision])], {
     cwd, windowsHide: true, encoding: 'utf8', timeout: 120000,
-    env: { ...process.env, RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'), DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
+    env: { ...process.env, RestoreLockedMode: 'true', NuGetAudit: 'false', RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'), DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
   })
   assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-1800))
   const measured = measurePlus(dir, head, {}, revision)
   assert.equal(measured.files[plusExe], measured.exe)
   const protocol = readFileSync(join(cwd, 'native/bin/win-x64/CuaProtocol.dll'))
-  for (const op of ['armBatchGuard', 'getBatchGuardStatus', 'cancelBatchGuard', 'disarmBatchGuard'])
-    assert.ok(protocol.includes(Buffer.from(op, 'utf16le')), 'missing candidate protocol admission: ' + op)
   const text = readFileSync(join(cwd, 'lib/windows.js'), 'utf8')
-  for (const token of [revision, 'cua-mcp/guard05', 'armBatchGuard', 'beforeCandidateWrite', 'DSH-CUA-WIN11', 'A baseline mismatch', 'foregroundPid']) assert.ok(text.includes(token), token)
+  for (const op of ['armBatchGuard', 'getBatchGuardStatus', 'cancelBatchGuard', 'disarmBatchGuard'])
+    assert.equal(protocol.includes(Buffer.from(op, 'utf16le')), !focus, 'unexpected protocol admission: ' + op)
+  if (focus) {
+    const exe = readFileSync(join(cwd, plusExe))
+    for (const symbol of ['QueryAutomation2', 'DisableAutoSetFocus', 'ReadAutoSetFocus', 'ReadSelectionOffset']) assert.ok(exe.includes(Buffer.from(symbol)), symbol)
+    assert.ok(!exe.includes(Buffer.from('BeforeValueWrite')))
+    assert.doesNotMatch(text, /armBatchGuard|cua-mcp\/guard05|beforeCandidateWrite/)
+  } else {
+    for (const token of [revision, 'cua-mcp/guard05', 'armBatchGuard', 'beforeCandidateWrite', 'DSH-CUA-WIN11', 'A baseline mismatch', 'foregroundPid']) assert.ok(text.includes(token), token)
+  }
   assert.equal(existsSync(join(cwd, 'bench/rc4/host/guest.mjs')), false)
   assert.equal(existsSync(join(cwd, 'fast-control/guard/receipt-check.mjs')), false)
 })
