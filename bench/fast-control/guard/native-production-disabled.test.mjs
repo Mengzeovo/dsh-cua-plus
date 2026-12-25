@@ -157,20 +157,36 @@ test('测试分支 DesktopExecutor.BatchGuard 接线：输入汇经同步包装�
   assert.throws(() => assertGuardSinkWiring(src.replace('guard.EnterProtectedPerform(', 'guard.BeforePerform(')), '自证：退回分离 BeforePerform 路径必须被抓')
 })
 
-test('生产分支源码基线：仅 invoke 成功回执补充前台采样，派发和输入监控保持不变', () => {
+test('生产分支源码基线：只允许两处单步 WinForms 分流和 invoke 回执，原 UIA 与监控不变', () => {
   for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs', 'InputFocus.cs', 'RecipientWatch.cs', 'Dispatchers.cs']) {
     const rel = nativeRel + '/entry/' + f
     const prodSrc = withoutHarnessBranches(fs.readFileSync(path.join(worktree, rel), 'utf8'))
     const baseSrc = execFileSync('git', ['show', 'c93a15f:' + rel], { cwd: worktree, maxBuffer: 16 * 1024 * 1024 }).toString('utf8').replace(/\r\n/g, '\n')
-    // The sole production exception is invoke's success receipt. Match the whole old sequence once;
-    // keep dispatch, the no-action branch, and every other byte pinned to the original baseline.
     let expected = baseSrc
+    if (f === 'Dispatchers.cs') {
+      const anchor = '    private WindowDispatch? dispatch;'
+      expected = baseSrc.replace(anchor, '    internal WinFormsBinding? BackgroundControl { get; set; }\n' + anchor)
+      const timer = '        using var timer = new Timer(_ =>'
+      expected = expected.replace(timer, '        var timeout = BackgroundControl?.AxTimeout(this) ?? Config.AxTimeoutMs;\n' + timer)
+        .replace('null, Config.AxTimeoutMs, Timeout.Infinite', 'null, timeout, Timeout.Infinite')
+    }
     if (f === 'DesktopExecutor.cs') {
       const dispatch = '                    await mta.Invoke(() => { act(); return true; }, cancellation);'
       const original = [dispatch, '                    record(target);', '                    return new { dispatched = true };'].join('\n')
       assert.equal(baseSrc.split(original).length, 2, 'expected exactly one legacy invoke success reply')
       expected = baseSrc.replace(original, dispatch + '\n                    return completed(target, foreground, true);')
+      const admit = '        return await ExecuteWithInputGapAsync(request, state, context, config.InputGap.For(request.Method, request.Params), cancellation);'
+      expected = expected.replace(admit, ['        try { return await ExecuteWithInputGapAsync(request, state, context, config.InputGap.For(request.Method, request.Params), cancellation); }', '        finally { context.BackgroundControl?.Watch.Dispose(); }'].join('\n'))
+      // Permit only these two single-action branches. All original UIA fallbacks stay pinned.
+      const button = '                if (await TryWinForms(app, target, element, pin, parameters, foreground, context, completed, null) is { } guarded) return guarded;'
+      const edit = '                if (await TryWinForms(app, target, element, pin, parameters, foreground, context, completed, act) is { } guarded) return guarded;'
+      const invoke = ['                return new(async () =>', '                {', dispatch].join('\n')
+      const setValue = ['                return new(async () => { await mta.Invoke(() => { act(); return true; }, cancellation); return completed(target, foreground, true); },', '                    ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);'].join('\n')
+      for (const [anchor, line] of [[invoke, button], [setValue, edit]]) {
+        assert.equal(expected.split(anchor).length, 2, 'expected one unambiguous UIA path')
+        expected = expected.replace(anchor, line + '\n' + anchor)
+      }
     }
-    assert.equal(prodSrc, expected, f + ' 除显式列出的 invoke 成功回执外必须与 c93a15f 一致')
+    assert.equal(prodSrc, expected, f + ' 除单步 WinForms 分流及 invoke 回执外必须与 c93a15f 一致')
   }
 })

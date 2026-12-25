@@ -146,7 +146,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 return new(() => activity.Observe(state.Connection, app.Handle, window.Id, window.ProcessId,
                     () => capture.Capture(app, window, context)));
             });
-        return await ExecuteWithInputGapAsync(request, state, context, config.InputGap.For(request.Method, request.Params), cancellation);
+        try { return await ExecuteWithInputGapAsync(request, state, context, config.InputGap.For(request.Method, request.Params), cancellation); }
+        finally { context.BackgroundControl?.Watch.Dispose(); }
     }
 
     // The input gap admits a request before it resolves, so a request that the gap refuses sends no prepare frame,
@@ -473,6 +474,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     pin.Dispose();
                     return Acting(() => new { dispatched = false });
                 }
+                if (await TryWinForms(app, target, element, pin, parameters, foreground, context, completed, null) is { } guarded) return guarded;
                 return new(async () =>
                 {
                     await mta.Invoke(() => { act(); return true; }, cancellation);
@@ -505,6 +507,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     return completed(target, foreground, true);
                 }, ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
 #else
+                if (await TryWinForms(app, target, element, pin, parameters, foreground, context, completed, act) is { } guarded) return guarded;
                 return new(async () => { await mta.Invoke(() => { act(); return true; }, cancellation); return completed(target, foreground, true); },
                     ElementSite(app, element, new PointerGesture.Move()), pin.Dispose);
 #endif

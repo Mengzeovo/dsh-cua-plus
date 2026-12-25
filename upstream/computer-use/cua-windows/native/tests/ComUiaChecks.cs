@@ -637,6 +637,7 @@ internal static class ComUiaChecks
 
         private readonly Dictionary<int, Func<ComVariant>> props = new();
         private readonly Dictionary<int, object> patterns = new();
+        public ReadNodeMockElement? Current { get; set; }
 
         public List<(int PropId, int IgnoreDefault)> QueriedProps { get; } = [];
         public int PatternCalls { get; private set; }
@@ -704,7 +705,8 @@ internal static class ComUiaChecks
         public void FindAllBuildCache(int scope, IUIAutomationCondition condition, IUIAutomationCacheRequest cacheRequest, out IUIAutomationElementArray? found) => throw new NotImplementedException();
         public int BuildUpdatedCache(IUIAutomationCacheRequest cacheRequest, out IUIAutomationElement? updatedElement) => throw new NotImplementedException();
         public int GetCurrentPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
-        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) => throw new NotImplementedException();
+        public int GetCurrentPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal) =>
+            (Current ?? throw new NotImplementedException()).GetCachedPropertyValueEx(propertyId, ignoreDefaultValue, out retVal);
         public int GetCachedPropertyValue(int propertyId, out ComVariant retVal) => throw new NotImplementedException();
         public int GetCachedPropertyValueEx(int propertyId, int ignoreDefaultValue, out ComVariant retVal)
         {
@@ -746,6 +748,33 @@ internal static class ComUiaChecks
         var ctx = new RequestContext();
         static ComUiaElement Wrap(ReadNodeMockElement mock) =>
             new(Marshal.GetComInterfaceForObject(mock, typeof(IUIAutomationElement)));
+
+        // Change live UIA properties without changing the retained snapshot.
+        foreach (var button in new[] { true, false })
+        {
+            var type = button ? UiaIds.ButtonControlType : UiaIds.EditControlType;
+            var pattern = button ? UiaIds.IsInvokePatternAvailable : UiaIds.IsValuePatternAvailable;
+            var snapshot = new ReadNodeMockElement().SetInt(UiaIds.ControlType, type).SetBool(pattern, true)
+                .SetString(UiaIds.Name, "Save").SetString(UiaIds.AutomationId, "task");
+            var live = snapshot.Current = new ReadNodeMockElement().SetInt(UiaIds.ControlType, type).SetBool(pattern, true)
+                .SetString(UiaIds.Name, "Save").SetString(UiaIds.AutomationId, "task").SetInt(30020, 21)
+                .SetBool(UiaIds.IsEnabled, true).SetBool(UiaIds.HasKeyboardFocus, false).SetBool(UiaIds.ValueIsReadOnly, false);
+            using var elem = Wrap(snapshot);
+            bool Same() => elem.MatchesBackgroundAction(21, button, ctx);
+            if (button)
+            {
+                check(!Same(), "No BM_CLICK if InvokePattern disappeared despite the advertised flag");
+                snapshot.SetPattern(UiaIds.InvokePattern, new MockInvoke());
+            }
+            check(elem.SupportsBackgroundAction(button) && !elem.SupportsBackgroundAction(!button) && Same(), "Match the original HWND, role and pattern");
+            live.SetInt(30020, 22); check(!Same(), "Reject a new native handle");
+            live.SetInt(30020, 21).SetString(UiaIds.AutomationId, "other"); check(!Same(), "Reject a replaced control");
+            live.SetString(UiaIds.AutomationId, "task").SetString(UiaIds.Name, "Delete"); check(!Same(), "Reject a renamed action");
+            live.SetString(UiaIds.Name, "Save").SetBool(UiaIds.IsEnabled, false); check(!Same(), "Reject a disabled control");
+            live.SetBool(UiaIds.IsEnabled, true).SetBool(UiaIds.HasKeyboardFocus, true); check(!Same(), "Reject keyboard focus");
+            live.SetBool(UiaIds.HasKeyboardFocus, false).SetBool(pattern, false); check(!Same(), "Reject a lost pattern");
+            live.SetBool(pattern, true).SetBool(UiaIds.ValueIsReadOnly, true); check(Same() == button, "Never write a read-only Edit");
+        }
 
         // Exercise the public native action resolvers with in-memory COM providers, not just the action table.
         {

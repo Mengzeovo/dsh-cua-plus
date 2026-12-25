@@ -4,6 +4,18 @@
 
 本项目并非独立重写的新框架：核心接口、授权机制、通信协议与界面体验全部沿用 DSH 原版，仅在原版 Windows 后端代码之上做可对照验证的增量修复与性能优化。目标是像普通插件一样安装即可替换自带 Windows 后端，卸载后自动恢复原版。
 
+## v0.3.0：后台填写与按钮确认（WinForms）
+
+沿用已经授权的窗口对象和现有接口，不需要新权限或实验开关。对于独立后台窗口中能核实身份的 WinForms 文本框，`setValue` 通过 UI Automation 的值接口填写；对支持 Invoke 的普通 WinForms 按钮，`invoke` 通过子控件自己的窗口句柄发送一次 `BM_CLICK`。插件不主动切换前台、移动系统指针或模拟键鼠。
+
+**建议用法：** 在目标窗口读一遍可访问性树，按当前标识填值。重新读树核对实际内容，再用新树中的按钮标识确认一次，最后查看应用给出的结果。`dispatched: true` 只说明动作已派发，不代表业务提交成功。
+
+- 客户端等待后重新解析目标时，核对最初的窗口、进程、控件、父窗口与前台归属；发现控件失效、禁用、已有键盘焦点或前台关系不明确时，停止受保护的操作。
+- 进入后台路径后，按钮限时发送一次。超时、指针或前台发生变化时，操作可能已生效；**先观察，不自动重发，也不补点或切换前台**。应用自身仍可能打开对话框或改变焦点。
+- 前台操作、其他框架和不适用的控件保留原有 UIA 行为。此功能不是批量自动提交，也不提供对用户接管、WPF、浏览器或所有控件不抢焦点的保证。
+
+隔离 Win11 上的实验后端已实测一次跨进程填值、读回和同步原生确认，系统桌面保持前台。正式通用路径另有离线身份、超时和防重试测试；该实验不代替正式包的桌面验收或性能对比。
+
 ## 相对原版的优化
 
 所有改动均基于 `upstream` 分支原样导入的上游代码，按「一次一处、先基准后复测」推进，完整测试方法与前后对照数据见 `bench/docs/findings.md`：
@@ -122,21 +134,22 @@ bench/                   测试：用例、测试工具和基线数据（原 dsh
 需要 Node.js 22+ 和 .NET SDK 10（`dotnet` 在 PATH 里，或装在 `%LOCALAPPDATA%\Microsoft\dotnet`）。
 
 ```powershell
-npm install
+npm ci --legacy-peer-deps
 npm run build
 ```
 
 ## 安装
 
-- **从 GitHub Release 预构建包安装（推荐，无需本机安装 .NET SDK）**：
-  在 DSH 的 **插件 > 添加插件** 中使用 Release 中的 `.tgz` 链接，或命令行执行：
+- **安装本地构建的 v0.3.0 包**：在源码目录执行上面的构建，再运行 `npm pack`。通过插件管理界面选择生成的包，或在目标 profile 下使用：
 
   ```powershell
-  dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.2.2/dsh-cua-plus-0.2.2.tgz
+  dsh plugin --profile <你的profile> add ./dsh-cua-plus-0.3.0.tgz
   ```
 
+- **从 [GitHub Releases](https://github.com/Mengzeovo/dsh-cua-plus/releases) 安装已发布的预构建包**：选择目标版本实际附带的 `.tgz`，不要将旧版下载链接当作 v0.3.0。
+
 - **从本地源码目录安装**：
-  先执行 `npm install && npm run build`，再在 DSH 的 **插件 > 添加插件** 里选择本目录（本地目录安装会链接到这里，重新构建后重新加载即可生效）。
+  先执行 `npm ci --legacy-peer-deps && npm run build`，再在 DSH 的 **插件 > 添加插件** 里选择本目录（本地目录安装会链接到这里，重新构建后重新加载即可生效）。
 
 ## 上游同步
 

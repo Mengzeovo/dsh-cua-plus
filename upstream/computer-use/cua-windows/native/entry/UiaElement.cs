@@ -270,6 +270,48 @@ internal sealed partial class ComUiaElement : IUiaElement, IDisposable
         };
     }
 
+    // Only an actual HWND-backed Edit/Value or Button/Invoke can enter the background route.
+    internal bool SupportsBackgroundAction(bool button)
+    {
+        var element = RequireRaw();
+        return GetCachedInt(element, UiaIds.ControlType) == (button ? UiaIds.ButtonControlType : UiaIds.EditControlType)
+            && GetCachedBoolFlag(element, button ? UiaIds.IsInvokePatternAvailable : UiaIds.IsValuePatternAvailable);
+    }
+
+    internal bool MatchesBackgroundAction(nint child, bool button, RequestContext context)
+    {
+        var element = RequireRaw();
+        bool Same(int property, Func<ComVariant, bool> test) => context.Ax(() =>
+        {
+            ComVariant value = default;
+            try
+            {
+                return ComRawUia.TryReadProperty(element, property, cached: false, out value) && test(value);
+            }
+            finally { value.Clear(); }
+        });
+        bool SameText(int property)
+        {
+            var observed = GetCachedString(element, property);
+            return string.IsNullOrEmpty(observed) || Same(property, v => v.TryGetString() == observed);
+        }
+        if (button)
+        {
+            // A cached Invoke flag alone cannot authorize a native click (e.g. Select/Toggle fallback).
+            using var invoke = TryGetCurrentPattern<IUIAutomationInvokePattern>(UiaIds.InvokePattern, typeof(IUIAutomationInvokePattern).GUID, context);
+            if (!invoke.HasValue) return false;
+        }
+        const int NativeWindowHandle = 30020; // Live only; do not expand every tree's cache request.
+        return Same(NativeWindowHandle, v => v.TryGetInt() == (int)child)
+            && Same(UiaIds.ControlType, v => v.TryGetInt() == (button ? UiaIds.ButtonControlType : UiaIds.EditControlType))
+            && SameText(UiaIds.AutomationId) && SameText(UiaIds.Name)
+            && GetCurrentBool(element, UiaIds.IsEnabled, context) == true
+            && GetCurrentBool(element, UiaIds.HasKeyboardFocus, context) == false
+            && (button ? GetCurrentBool(element, UiaIds.IsInvokePatternAvailable, context) == true
+                       : GetCurrentBool(element, UiaIds.IsValuePatternAvailable, context) == true
+                         && GetCurrentBool(element, UiaIds.ValueIsReadOnly, context) == false);
+    }
+
     public int[]? GetLiveRuntimeId(RequestContext context)
     {
         var element = RequireRaw();

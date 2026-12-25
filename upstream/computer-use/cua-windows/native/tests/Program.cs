@@ -136,6 +136,7 @@ AccessibilityTraversalChecks.Run(Check);
 AccessibilityTreeReadChecks.Run(Check);
 DiffFastPathChecks.Run(Check);
 TextSelectionVerifyChecks.Run(Check);
+WinFormsActionChecks.Run(Check, Refuses);
 ComUiaChecks.Run(Check, Refuses);
 await ComUiaChecks.RunAsync(Check);
 ApplicationIconChecks.Run(Check);
