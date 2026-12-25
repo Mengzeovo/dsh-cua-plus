@@ -10,7 +10,10 @@ static partial class Trial
 {
     static readonly CancellationTokenSource abort = new();
     static volatile bool sending;
-    static bool started, readBackVerified;
+    static bool started, confirmationVerified;
+    static Forms.Button confirm = null!;
+    static volatile bool confirmArmed;
+    static int confirmations;
     static void CancelCandidate() => abort.Cancel();
 
     static void Require(bool ok, string code)
@@ -28,7 +31,7 @@ static partial class Trial
     }
 
     // Bind both the actual window and the exact child HWND, as well as the UIA identity.
-    static ComUiaElement InspectB(RequestContext context, SnapshotResources owned, nint front, nint root, nint edit, bool after)
+    static ComUiaElement InspectB(RequestContext context, SnapshotResources owned, nint front, nint root, nint edit, nint buttonHandle, bool after)
     {
         DesktopSession.RequireInteractive();
         VerifyOwn(front, root, edit);
@@ -51,10 +54,18 @@ static partial class Trial
             e => nodes[e] = e.ReadNode(context),
             error => error is ElementNotAvailableException, () => VerifyOwn(front, root, edit));
         var matches = new List<ComUiaElement>();
+        var buttons = new List<ComUiaElement>();
         string Runtime(nint hwnd) => AccessibilityTreeRead.RequireRuntimeId([42, unchecked((int)hwnd)]);
         var result = AccessibilityTreeRead.Walk(adapter, 40, 25, false, true, _ => { }, (id, e, _) =>
         {
             var node = nodes[e];
+            if (node.AutomationId == "localConfirmB")
+            {
+                Require(id == Runtime(buttonHandle) && node.ControlType == "Button" && node.Enabled == true
+                    && node.Focused == false && node.Patterns.Contains("Invoke"), "button");
+                buttons.Add(e);
+                return;
+            }
             if (node.ControlType != "Edit" && node.AutomationId != "localPairB") return;
             Require(id == Runtime(edit) && node.ControlType == "Edit" && node.AutomationId == "localPairB"
                 && node.Name == "localPairB" && node.Enabled == true && node.Focused == false, "identity");
@@ -65,9 +76,9 @@ static partial class Trial
             matches.Add(e);
         });
         Require(result.RootRuntimeId == Runtime(root) && !result.Truncated && !result.HasUnreadableElements
-            && matches.Count == 1, "tree");
-        VerifyOwn(front, root, edit);
-        return matches[0];
+            && matches.Count == 1 && buttons.Count == 1, "tree");
+        VerifyOwn(front, root, edit); VerifyOwn(front, root, buttonHandle);
+        return after ? buttons[0] : matches[0];
     }
 
     static async void RunCandidate()
@@ -77,7 +88,7 @@ static partial class Trial
         string stage = "setup";
         try
         {
-            var front = a.Handle; var root = b.Handle; var edit = field.Handle;
+            var front = a.Handle; var root = b.Handle; var edit = field.Handle; var buttonHandle = confirm.Handle;
             using var file = File.OpenRead(Forms.Application.ExecutablePath);
             using var hash = SHA256.Create();
             string image = BitConverter.ToString(hash.ComputeHash(file)).Replace("-", "");
@@ -97,7 +108,7 @@ static partial class Trial
                 if (!mta.IsCurrentThread) Require(CheckA() && !signals.Touched && signals.Activations == 0, "foreground");
                 VerifyOwn(front, root, edit);
                 audit.WriteLine(JsonSerializer.Serialize(new { step, image, ms = Clock.ElapsedMilliseconds, samples, writes,
-                    phase, foregroundA = GetForegroundWindow() == front, activations = signals.Activations, mouse = signals.Touched,
+                    phase, confirmations, foregroundA = GetForegroundWindow() == front, activations = signals.Activations, mouse = signals.Touched,
                     autoFocusBefore, autoFocus }));
             }
             var config = new NativeConfig(1048576, 1048576, 4000, 0, 5000, 10000, 1000, 25, 5000, 50,
@@ -109,7 +120,7 @@ static partial class Trial
             using var payload = JsonDocument.Parse("\"PAIR-OK\"");
             stage = "tree-before";
             Mark("read-start");
-            var target = await mta.Invoke(() => InspectB(ctx, leases, front, root, edit, false), abort.Token);
+            var target = await mta.Invoke(() => InspectB(ctx, leases, front, root, edit, buttonHandle, false), abort.Token);
             Mark("empty-edit-verified");
             stage = "settle";
             int sinceRead = samples;
@@ -136,20 +147,42 @@ static partial class Trial
             }, abort.Token);
             Require(phase == "received" && writes == 1 && exact && field.ReadOnly, "not-received");
             Mark("returned");
+            await Task.Delay(400, abort.Token);
             stage = "tree-after";
-            await mta.Invoke(() =>
+            var button = await mta.Invoke(() =>
             {
                 autoFocus = ComUiaClient.RequirePairFocusOff();
-                return InspectB(ctx, leases, front, root, edit, true);
+                return InspectB(ctx, leases, front, root, edit, buttonHandle, true);
             }, abort.Token);
             Mark("read-back-verified");
-            readBackVerified = true;
+            Require(phase == "received" && writes == 1 && confirmations == 0 && field.Text == Expected && field.ReadOnly, "not-received");
+            stage = "invoke";
+            await mta.Invoke(() =>
+            {
+                DesktopSession.RequireInteractive();
+                VerifyOwn(front, root, buttonHandle);
+                var invoke = button.ResolveInvoke(ctx) ?? throw new InvalidOperationException("patterns");
+                autoFocus = ComUiaClient.RequirePairFocusOff();
+                Mark("invoke-enter");
+                VerifyOwn(front, root, edit);
+                VerifyOwn(front, root, buttonHandle);
+                confirmArmed = true;
+                invoke(); // Test window only. No click, keyboard, or second attempt.
+                VerifyOwn(front, root, buttonHandle);
+                return true;
+            }, abort.Token);
+            Mark("invoke-returned");
+            for (int i = 0; i < 40 && phase == "received"; i++) await Task.Delay(25, abort.Token);
+            confirmArmed = false;
+            Require(phase == "confirmed" && confirmations == 1 && writes == 1 && field.Text == Expected, "not-confirmed");
+            Mark("click-verified");
+            confirmationVerified = true;
         }
         catch (Exception ex)
         {
             if (closing || phase == "stopped") return;
             string reason = ex is InvalidOperationException && new[] { "identity", "patterns", "value", "empty-range",
-                "tree", "foreground", "ownership", "not-ready", "not-received" }.Contains(ex.Message)
+                "tree", "foreground", "ownership", "not-ready", "not-received", "button", "not-confirmed" }.Contains(ex.Message)
                 ? ex.Message : ex.GetType().Name;
             Stop("本轮未完成", stage + "-" + reason);
         }

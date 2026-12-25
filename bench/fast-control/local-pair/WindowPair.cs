@@ -91,9 +91,12 @@ static partial class Trial
             ",\"bActivationMs\":" + Time(signals.FirstActivationMs) +
             ",\"bForeground\":" + (signals.ForegroundAtActivation.HasValue ? Flag(signals.ForegroundAtActivation.Value) : "null") +
             ",\"bMouseMs\":" + Time(signals.FirstMouseDownMs) + ",\"firstBQueryMs\":" + Time(firstBQueryMs) +
+#if PAIR_CANDIDATE
+            ",\"confirmations\":" + confirmations +
+#endif
             ",\"writes\":" + writes + ",\"lost\":" + Flag(lost) + ",\"touched\":" + Flag(signals.Touched) + ",\"exact\":" + Flag(exact) + "}");
     }
-    static bool Measuring { get { return phase == "armed" || phase == "ready" || phase == "received"; } }
+    static bool Measuring { get { return phase == "armed" || phase == "ready" || phase == "received" || phase == "confirmed"; } }
     static void Stop(string reason, string cause)
     {
         if (closing || phase == "stopped" || phase == "observed") return;
@@ -148,9 +151,11 @@ static partial class Trial
 #endif
         }
 #if PAIR_CANDIDATE
-        if (!readBackVerified) return;
+        if (!confirmationVerified || phase != "confirmed") return;
+#else
+        if (phase != "received") return;
 #endif
-        if (phase == "received" && now - at >= 1300)
+        if (now - at >= 1300)
         {
             Record("observed"); status.Text = "观察结束。两窗将在 8 秒后关闭。";
             receipt.Text = "OBSERVED  /  1";
@@ -183,10 +188,24 @@ static partial class Trial
             var start = new Button { Name = "startA", Text = "开始一次后台填写", Left = 18, Top = 71, Width = width - 36, Height = 48, FlatStyle = FlatStyle.Flat, BackColor = Color.FromArgb(17, 92, 145), ForeColor = Color.White };
             field = new Target { Name = "localPairB", AccessibleName = "localPairB", Left = 18, Top = 78, Width = width - 36, ReadOnly = true, ShortcutsEnabled = false, TabStop = false };
             a.Controls.Add(start); b.Controls.Add(field);
+#if PAIR_CANDIDATE
+            start.Text = "开始一次填写和确认";
+            field.Top = 60; receipt.Top = 157;
+            confirm = new Button { Name = "localConfirmB", AccessibleName = "localConfirmB", Text = "测试确认（勿点）",
+                Left = 18, Top = 100, Width = width - 36, Height = 37, TabStop = false };
+            confirm.Click += delegate {
+                confirmations++;
+                if (!confirmArmed || phase != "received" || !CheckA() || confirmations != 1 || field.Text != Expected || !field.ReadOnly)
+                { Stop("非预期确认", "unexpected-confirm"); return; }
+                confirmArmed = false;
+                Record("confirmed"); receipt.Text = "已收到一次填写和确认";
+            };
+            b.Controls.Add(confirm);
+#endif
             start.Click += delegate {
                 if (phase != "shown" || GetForegroundWindow() != a.Handle) return;
                 Record("armed"); lastSample = at; start.Text = "请保持此窗口在前台";
-                status.Text = "等待一次填写，不用回到聊天窗口。";
+                status.Text = "请勿再操作，验证完成后会自动关闭。";
             };
 #if PAIR_CANDIDATE
             field.CanReceive = delegate { return sending && phase == "ready" && writes == 0 && CheckA(); };

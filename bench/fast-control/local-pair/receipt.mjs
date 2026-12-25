@@ -8,10 +8,10 @@ export function stopCause(rows) {
   return stop ? stop.cause || 'unknown' : null
 }
 
-function cleanTrace(rows, length) {
+function cleanTrace(rows, length, expected = phases) {
   if (!Array.isArray(rows) || rows.length !== length) return false
   for (const [i, r] of rows.entries()) {
-    if (r?.event !== phases[i] || r.cause !== '' || !counter(r.ms) || !counter(r.samples)) return false
+    if (r?.event !== expected[i] || r.cause !== '' || !counter(r.ms) || !counter(r.samples)) return false
     if (r.lost !== false || r.touched !== false || r.exact !== (i >= 3) || r.writes !== Number(i >= 3)) return false
     if (r.bActivations !== 0 || r.bActivationMs !== null || r.bForeground !== null || r.bMouseMs !== null) return false
     // WM_GETOBJECT can come from the OS. It gives timing, not the identity of a reader.
@@ -56,4 +56,25 @@ export function assessCandidate(rows, audit, image) {
   if (audit[2].ms - audit[1].ms < 350 || audit[2].samples - audit[1].samples < 3 ||
       rows[4].ms - rows[3].ms < 1300 || rows[4].samples - rows[3].samples < 3) return 'unverified'
   return 'candidate-self-test-observed'
+}
+
+// One extra independent Click on the local receipt button, not a click on another application.
+export function assessLocalConfirmation(rows, audit, image) {
+  const path = ['shown', 'armed', 'ready', 'received', 'confirmed', 'observed', 'closed']
+  if (!cleanTrace(rows, path.length, path) || !Array.isArray(audit) || audit.length !== 9) return 'unverified'
+  if (assessCandidate(rows.filter((_, i) => i !== 4), audit.slice(0, 6), image) !== 'candidate-self-test-observed') return 'unverified'
+  const click = rows[4], end = rows[5]
+  if (end.ms - click.ms < 1300 || end.samples - click.samples < 3 ||
+      rows.some((r, i) => r.confirmations !== Number(i >= 4)) || audit.slice(0, 6).some(a => a.confirmations !== 0) ||
+      audit[6]?.ms > click.ms || audit[8]?.ms < click.ms) return 'unverified'
+  const steps = ['invoke-enter', 'invoke-returned', 'click-verified']
+  for (let i = 6; i < audit.length; i++) {
+    const a = audit[i], prev = audit[i - 1]
+    if (!a || a.step !== steps[i - 6] || a.image !== image || a.foregroundA !== true || a.autoFocus !== false ||
+        a.autoFocusBefore !== audit[0].autoFocusBefore || a.activations !== 0 || a.mouse !== false || a.writes !== 1 ||
+        !counter(a.ms) || !counter(a.samples) || a.ms < prev.ms || a.ms > end.ms || a.samples < prev.samples ||
+        a.samples > end.samples || ![0, 1].includes(a.confirmations) || a.phase !== (a.confirmations ? 'confirmed' : 'received') ||
+        (a.confirmations ? a.ms < click.ms : a.ms > click.ms)) return 'unverified'
+  }
+  return audit[6].confirmations === 0 && audit[8].confirmations === 1 ? 'local-confirmation-observed' : 'unverified'
 }
