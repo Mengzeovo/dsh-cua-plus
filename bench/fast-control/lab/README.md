@@ -82,6 +82,8 @@
 node --test bench/rc4/host/*.test.mjs bench/fast-control/lab/*.test.mjs bench/fast-control/interference/lab-unattended/*.test.mjs
 ```
 
+`guard05-build.test.mjs` 的 `production` 用例从当前提交的归档走普通编译，核对正式 WinForms 处理程序和 npm 包清单（包括本地化 DLL，不含调试或实验文件）。它不启动插件、靶子或虚拟机。`v030-button-shell` 仍绑定历史实验提交，其回执不作为正式版桌面验收。
+
 `entry-offline.test.mjs` 与 `test-support/` 提供真实入口离线编排回归：
 
 - 直接在真实工作树启动 `node bench/rc4/host/verify.mjs invalid-offline-only` 等多参数反例，验证入口能加载并拒绝到场景校验，不报 `ERR_MODULE_NOT_FOUND` 或 TDZ，也不提前创建 Evidence 目录。

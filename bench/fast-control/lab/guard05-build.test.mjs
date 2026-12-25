@@ -7,24 +7,33 @@ import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import test from 'node:test'
-import { exportPlusInputs, measurePlus, plusExe } from '../../rc4/host/plus.mjs'
+import { exportPlusInputs, measurePlus, payload, plusExe, plusPatch } from '../../rc4/host/plus.mjs'
 import { scenario } from '../../rc4/host/scenarios.mjs'
 import { checkShellRoot } from './test-support/check-shell-root.mjs'
 
-for (const kind of ['guard05', 'focus', 'button', 'button-default', 'shell', 'shell-default']) test(kind + ': compile pinned plugin and net48 helper without starting either', { timeout: 150000 }, t => {
+const builds = {
+  guard05: 'v030-guard05', focus: 'v030-focus-xproc',
+  button: 'v030-button-prepared', 'button-default': 'v030-button-prepared',
+  shell: 'v030-button-shell', 'shell-default': 'v030-button-shell',
+  production: 'clean-head',
+}
+
+for (const [kind, feature] of Object.entries(builds)) test(kind + ': compile archived plugin and net48 helper without starting either', { timeout: 150000 }, t => {
+  const production = kind === 'production'
   const button = kind === 'button', focus = kind !== 'guard05'
   const candidate = button || kind === 'button-default'
   const shell = kind === 'shell', shellExport = shell || kind === 'shell-default'
   const repo = resolve(import.meta.dirname, '../../..')
   const git = (...args) => execFileSync('git', args, { cwd: repo, encoding: 'utf8', windowsHide: true }).trim()
-  const feature = shellExport ? 'v030-button-shell' : candidate ? 'v030-button-prepared' : focus ? 'v030-focus-xproc' : 'v030-guard05'
-  const head = git('rev-parse', 'HEAD'), revision = scenario(feature).backendRevision
+  const head = git('rev-parse', 'HEAD')
+  const source = production ? feature : scenario(feature).backendRevision
+  const revision = production ? head : source
   assert.notEqual(revision, scenario('v030-t1-v022').backendRevision)
   const temp = mkdtempSync(join(tmpdir(), 'isolated-guard05-'))
   t.after(() => rmSync(temp, { recursive: true, force: true }))
   const dir = join(temp, 'rc4-00000000-0000')
   mkdirSync(dir)
-  const { cwd, backendRevision } = exportPlusInputs(repo, dir, revision, head)
+  const { cwd, backendRevision } = exportPlusInputs(repo, dir, source, head)
   assert.equal(backendRevision, revision)
   if (!focus) for (const name of ['guard05-contract', 'guard05-vm']) {
     const file = 'bench/fast-control/lab/' + name + '.mjs'
@@ -44,7 +53,7 @@ for (const kind of ['guard05', 'focus', 'button', 'button-default', 'shell', 'sh
     env: { ...process.env, CuaShellTrial: String(shell), CuaButtonTrial: String(button), RestoreLockedMode: 'true', NuGetAudit: 'false', RestoreSources: process.env.NUGET_PACKAGES || join(process.env.USERPROFILE, '.nuget/packages'), DOTNET_CLI_TELEMETRY_OPTOUT: '1' },
   })
   assert.equal(r.status, 0, (r.stdout + r.stderr).slice(-1800))
-  const measured = measurePlus(dir, head, {}, revision)
+  const measured = measurePlus(dir, head, {}, source)
   assert.equal(measured.files[plusExe], measured.exe)
   const protocol = readFileSync(join(cwd, 'native/bin/win-x64/CuaProtocol.dll'))
   const text = readFileSync(join(cwd, 'lib/windows.js'), 'utf8')
@@ -55,7 +64,10 @@ for (const kind of ['guard05', 'focus', 'button', 'button-default', 'shell', 'sh
     for (const symbol of ['QueryAutomation2', 'DisableAutoSetFocus', 'ReadAutoSetFocus', 'ReadSelectionOffset']) assert.ok(exe.includes(Buffer.from(symbol)), symbol)
     assert.equal(exe.includes(Buffer.from('FocusButton')), button)
     assert.equal(exe.includes(Buffer.from('ShellButton')), shell)
-    assert.equal(exe.includes(Buffer.from('SendMessageTimeoutW')), button || shell)
+    assert.equal(exe.includes(Buffer.from('SendMessageTimeoutW')), production || button || shell)
+    for (const symbol of ['WinFormsBinding', 'WinFormsAction', 'TryWinForms'])
+      assert.equal(exe.includes(Buffer.from(symbol)), production, symbol)
+    if (production) checkReleasePackage(cwd, dir, git, head)
     if (shell) checkShellRoot(join(cwd, plusExe))
     assert.equal(existsSync(join(cwd, 'bench/fast-control/lab/ShellButton.cs')), shellExport)
     assert.equal(existsSync(join(cwd, 'bench/fast-control/lab/FocusButton.cs')), candidate)
@@ -72,3 +84,19 @@ for (const kind of ['guard05', 'focus', 'button', 'button-default', 'shell', 'sh
   assert.equal(existsSync(join(cwd, 'bench/rc4/host/guest.mjs')), false)
   assert.equal(existsSync(join(cwd, 'fast-control/guard/receipt-check.mjs')), false)
 })
+
+// The lab export omits distribution docs. Restore only those from the same commit and let npm choose the files.
+function checkReleasePackage(cwd, dir, git, head) {
+  const docs = ['LICENSE', 'upstream/LICENSE', 'README.md']
+  const tar = join(dir, 'docs.tar')
+  git('archive', '--format=tar', '--output=' + tar, head, '--', ...docs)
+  const win = process.platform === 'win32'
+  const options = { cwd, windowsHide: true, timeout: 30000, encoding: 'utf8' }
+  execFileSync(win ? 'tar.exe' : 'tar', ['-xf', tar], options)
+  const args = ['pack', '--json', '--dry-run', '--offline', '--ignore-scripts', '--no-update-notifier']
+  const result = win ? execFileSync('cmd.exe', ['/d', '/c', 'npm', ...args], options) : execFileSync('npm', args, options)
+  const [pkg] = JSON.parse(result)
+  assert.equal(pkg.name, 'dsh-cua-plus')
+  assert.equal(pkg.version, JSON.parse(readFileSync(join(cwd, 'package-lock.json'), 'utf8')).version)
+  assert.deepEqual(pkg.files.map(f => f.path).sort(), [...payload.filter(p => p !== plusPatch), ...docs].sort())
+}
