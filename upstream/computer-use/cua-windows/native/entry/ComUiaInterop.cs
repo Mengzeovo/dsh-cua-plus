@@ -2,13 +2,15 @@
 using System.Runtime.InteropServices;
 using System.Security;
 using System.Windows.Automation;
+using DeepSeek.Cua.Protocol;
 
 namespace DeepSeek.Cua.Windows;
 
 internal static class UiaIds
 {
-    internal static readonly Guid ClsidCUIAutomation = new("ff48dba4-60ef-4201-aa87-54103eef594e");
+    internal static readonly Guid ClsidCUIAutomation8 = new("e22ad333-b25f-460c-83d0-0581107395c9");
     internal static readonly Guid IidIUIAutomation = new("30cbe57d-d9d0-452a-ab13-7ac5ac4825ee");
+    internal static readonly Guid IidIUIAutomation2 = new("34723aff-0c9d-49d0-9896-7ab52df8cd8a");
 
     // Core property IDs (16 total: RuntimeId + 15 Accessibility.Properties)
     internal const int RuntimeId = 30000;
@@ -861,6 +863,44 @@ internal static unsafe class ComRawUia
         _ = ((delegate* unmanaged[Stdcall]<nint, uint>)(*(nint**)ptr)[2])(ptr);
     }
 
+    // UIAutomationClient.h: IUIAutomation2 extends the 58-slot IUIAutomation vtable.
+    // Never use those extra slots on the base pointer, even for CUIAutomation8.
+    internal static ComPtrLease QueryAutomation2(nint automation)
+    {
+#if NETFRAMEWORK
+        var iid = UiaIds.IidIUIAutomation2;
+        int hr = Marshal.QueryInterface(automation, ref iid, out var ptr);
+#else
+        int hr = Marshal.QueryInterface(automation, in UiaIds.IidIUIAutomation2, out var ptr);
+#endif
+        if (hr != UiaIds.E_NOINTERFACE) UiaComErrors.ThrowIfFailed(hr);
+        if (hr != 0 || ptr == IntPtr.Zero) throw FocusUnavailable();
+        return new ComPtrLease(ptr);
+    }
+
+    private static NativeFailure FocusUnavailable() =>
+        new("UNSUPPORTED", "Cannot verify that UI Automation client auto-focus is disabled");
+
+    internal static bool ReadAutoSetFocus(nint automation2)
+    {
+        var get = (delegate* unmanaged[Stdcall]<nint, int*, int>)(*(nint**)automation2)[58];
+        int value = -1; // Win32 BOOL, not VARIANT_BOOL. Reject a missing or unexpected result.
+        int hr = get(automation2, &value);
+        UiaComErrors.ThrowIfFailed(hr);
+        if (hr != 0 || value is not (0 or 1)) throw FocusUnavailable();
+        return value != 0;
+    }
+
+    internal static bool DisableAutoSetFocus(nint automation2)
+    {
+        bool before = ReadAutoSetFocus(automation2);
+        var put = (delegate* unmanaged[Stdcall]<nint, int, int>)(*(nint**)automation2)[59];
+        int hr = put(automation2, 0);
+        UiaComErrors.ThrowIfFailed(hr);
+        if (hr != 0 || ReadAutoSetFocus(automation2)) throw FocusUnavailable();
+        return before;
+    }
+
     // IUIAutomation (IUnknown slots 0..2, interface method [k] at slot 3 + k)
     internal static int ElementFromHandle(nint uiaPtr, nint hwnd, out nint elementPtr)
     {
@@ -1101,7 +1141,7 @@ internal static class ComUiaCache
 }
 
 // MTA-owned singleton wrapping CUIAutomation, reusable cache requests, and ControlView walker.
-internal sealed class ComUiaClient
+internal sealed partial class ComUiaClient
 {
     private const uint ClsCtxInProcServer = 1;
     private static ComUiaClient? instance;
@@ -1121,6 +1161,7 @@ internal sealed class ComUiaClient
     private readonly nint actionAvailabilityCachePtr;
 
     internal static ComUiaClient Current => instance ??= Create();
+    internal bool InitialAutoSetFocus { get; private init; }
 
     private ComUiaClient(
         IUIAutomation automation,
@@ -1158,7 +1199,7 @@ internal sealed class ComUiaClient
         // via UiaRegisterProviderCallback so native COM CUIAutomation inherits standard Win32/WinForms
         // client-side proxies (e.g. TextPattern on WindowsForms10.EDIT and full WinForms ComboBox trees).
         _ = AutomationElement.RootElement;
-        var clsid = UiaIds.ClsidCUIAutomation;
+        var clsid = UiaIds.ClsidCUIAutomation8;
         var iid = UiaIds.IidIUIAutomation;
         var hr = OleAut32.CoCreateInstance(ref clsid, 0, ClsCtxInProcServer, ref iid, out var raw);
         UiaComErrors.ThrowIfFailed(hr);
@@ -1172,6 +1213,13 @@ internal sealed class ComUiaClient
         nint uiaPtr = 0, walkerPtr = 0, elemPtr = 0, elemChildrenPtr = 0, subtreePtr = 0, availabilityPtr = 0;
         try
         {
+            // Configure the single client before publishing any elements or patterns. This is
+            // client-local, not a guarantee against providers that explicitly set focus themselves.
+            uiaPtr = Marshal.GetComInterfaceForObject(uia, typeof(IUIAutomation));
+            bool initialFocus;
+            using (var v2 = ComRawUia.QueryAutomation2(uiaPtr))
+                initialFocus = ComRawUia.DisableAutoSetFocus(v2.Value);
+
             UiaComErrors.ThrowIfFailed(uia.get_ControlViewCondition(out condition));
             if (condition is null) throw new InvalidOperationException("ControlViewCondition was null");
             UiaComErrors.ThrowIfFailed(uia.get_ControlViewWalker(out walker));
@@ -1187,14 +1235,14 @@ internal sealed class ComUiaClient
                     UiaIds.IsWindowPatternAvailable, UiaIds.IsDockPatternAvailable, UiaIds.IsMultipleViewPatternAvailable,
                     UiaIds.IsVirtualizedItemPatternAvailable, UiaIds.IsSynchronizedInputPatternAvailable,
                 ]);
-            uiaPtr = Marshal.GetComInterfaceForObject(uia, typeof(IUIAutomation));
             walkerPtr = Marshal.GetComInterfaceForObject(walker, typeof(IUIAutomationTreeWalker));
             elemPtr = Marshal.GetComInterfaceForObject(elem, typeof(IUIAutomationCacheRequest));
             elemChildrenPtr = Marshal.GetComInterfaceForObject(elemChildren, typeof(IUIAutomationCacheRequest));
             subtreePtr = Marshal.GetComInterfaceForObject(subtree, typeof(IUIAutomationCacheRequest));
             availabilityPtr = Marshal.GetComInterfaceForObject(availability, typeof(IUIAutomationCacheRequest));
             return new ComUiaClient(uia, condition, walker, elem, elemChildren, subtree, availability,
-                uiaPtr, walkerPtr, elemPtr, elemChildrenPtr, subtreePtr, availabilityPtr);
+                uiaPtr, walkerPtr, elemPtr, elemChildrenPtr, subtreePtr, availabilityPtr)
+                { InitialAutoSetFocus = initialFocus };
         }
         catch
         {

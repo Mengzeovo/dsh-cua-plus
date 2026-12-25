@@ -476,8 +476,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 return new(async () =>
                 {
                     await mta.Invoke(() => { act(); return true; }, cancellation);
-                    record(target);
-                    return new { dispatched = true };
+                    return completed(target, foreground, true);
                 }, ElementSite(app, element, new PointerGesture.Click(1, 0)), pin.Dispose);
             }
             case "setValue":

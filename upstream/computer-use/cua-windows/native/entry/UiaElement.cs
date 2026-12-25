@@ -20,7 +20,7 @@ internal interface IUiaElement
         string selectionType, RequestContext context);
 }
 
-internal sealed class ComUiaElement : IUiaElement, IDisposable
+internal sealed partial class ComUiaElement : IUiaElement, IDisposable
 {
     private nint raw;
     private (double X, double Y, double Width, double Height)? cachedBounds;
@@ -197,27 +197,12 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
                     ranges.Value.GetElement(0, out var range);
                     return range ?? throw new ElementNotAvailableException();
                 })));
-                using var prefix = new ComLease<IUIAutomationTextRange>(context.Ax(() => UiaComErrors.Call(() =>
-                {
-                    document.Value.Clone(out var cloned);
-                    return cloned ?? throw new ElementNotAvailableException();
-                })));
-                context.Ax(() => UiaComErrors.Call(() =>
-                {
-                    prefix.Value.MoveEndpointByRange((int)TextPatternRangeEndpoint.End, selectedRange.Value, (int)TextPatternRangeEndpoint.Start);
-                    return true;
-                }));
-                var start = context.Ax(() => UiaComErrors.Call(() =>
-                {
-                    prefix.Value.GetText(maxLen, out var text);
-                    return (text ?? "").Length;
-                }));
                 selectedText = context.Ax(() => UiaComErrors.Call(() =>
                 {
                     selectedRange.Value.GetText(maxLen, out var text);
                     return text ?? "";
                 }));
-                selection = new(start, selectedText.Length);
+                selection = ReadSelectionOffset(context, document.Value, selectedRange.Value, value, selectedText, maxLen);
             }
         }
         var bounds = GetCachedBounds(element);
@@ -245,6 +230,43 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
             SelectionWritable = selectionWritable,
             Patterns = patternNames is null ? [] : patternNames.ToArray(),
             Bounds = bounds,
+        };
+    }
+
+    // Moving even a cloned endpoint can focus the HWND in WindowsEditBoxRange.
+    // Observation may compare ranges but must never move them to count a prefix.
+    private static TextMatch? ReadSelectionOffset(RequestContext context, IUIAutomationTextRange document,
+        IUIAutomationTextRange selected, string value, string selectedText, int limit)
+    {
+        // A truncated document can conceal another occurrence or its true end.
+        if (value.Length >= limit || selectedText.Length > value.Length) return null;
+        if (selectedText.Length != 0)
+        {
+            int start = value.IndexOf(selectedText, StringComparison.Ordinal);
+            if (start < 0 || value.IndexOf(selectedText, start + 1, StringComparison.Ordinal) >= 0) return null;
+            return new TextMatch(start, selectedText.Length);
+        }
+        if (value.Length == 0) return new TextMatch(0, 0);
+
+        // UIA guarantees ordering, not UTF-16 distance. Only equality proves a caret offset.
+        bool? At(TextPatternRangeEndpoint endpoint) => context.Ax(() => UiaComErrors.Call<bool?>(() =>
+        {
+            try
+            {
+                selected.CompareEndpoints((int)TextPatternRangeEndpoint.Start, document, (int)endpoint, out int order);
+                return order == 0;
+            }
+            catch (Exception e) when (e is NotImplementedException or NotSupportedException
+                or COMException { HResult: UiaIds.UIA_E_NOTSUPPORTED })
+            {
+                return null; // Optional offset unavailable. Never try a moving fallback.
+            }
+        }));
+        return At(TextPatternRangeEndpoint.Start) switch
+        {
+            true => new TextMatch(0, 0),
+            false when At(TextPatternRangeEndpoint.End) == true => new TextMatch(value.Length, 0),
+            _ => null,
         };
     }
 
@@ -331,6 +353,9 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
         return null;
     }
 
+    // Only the dedicated pair test implements this partial method. No production callback.
+    partial void BeforeValueWrite();
+
     public Action ResolveSetValue(JsonElement value, RequestContext context)
     {
         using (var valLease = TryGetCurrentPattern<IUIAutomationValuePattern>(UiaIds.ValuePattern, typeof(IUIAutomationValuePattern).GUID, context))
@@ -345,7 +370,12 @@ internal sealed class ComUiaElement : IUiaElement, IDisposable
                 return () =>
                 {
                     using var live = RequireCurrentPattern<IUIAutomationValuePattern>(UiaIds.ValuePattern, typeof(IUIAutomationValuePattern).GUID, context);
-                    context.Ax(() => UiaComErrors.Call(() => { live.Value.SetValue(text); return true; }));
+                    context.Ax(() => UiaComErrors.Call(() =>
+                    {
+                        BeforeValueWrite();
+                        live.Value.SetValue(text);
+                        return true;
+                    }));
                 };
             }
         }
