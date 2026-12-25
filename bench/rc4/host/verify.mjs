@@ -108,7 +108,7 @@ function pack() {
     : dpi ? ['Fixture.cs', 'scenario.mjs', 'guard.mjs', 'png.mjs'].map(n => 'bench/rc4/dpi/' + n)
     : ['bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs']
   const sources = [...scene, ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => `bench/harness/${x}.mjs`),
-    'bench/rc4/abba/plan.mjs', ...['guest', 'runtime', 'guard', 'scenarios'].map(x => `bench/rc4/host/${x}.mjs`)]
+    'bench/rc4/abba/plan.mjs', ...['guest', 'guest-probes', 'runtime', 'guard', 'scenarios'].map(x => `bench/rc4/host/${x}.mjs`)]
   if (mode.matrix) sources.push('bench/rc4/dispatch/matrix.mjs')
   else if (mode.partial) sources.push('bench/rc4/dispatch/partial.mjs')
   else if (mode.probe || mode.business) sources.push('bench/rc4/dispatch/scene.mjs')

@@ -20,7 +20,7 @@ function stageFilesFor(mode) {
     'bench/fixtures/win/Fixture.cs', 'bench/rc4/host/native.mjs',
     ...['desktop', 'paths', 'dsh-mcp', 'programs', 'native-fixture'].map(x => 'bench/harness/' + x + '.mjs'),
     'bench/rc4/abba/plan.mjs',
-    ...['guest', 'runtime', 'guard', 'scenarios'].map(x => 'bench/rc4/host/' + x + '.mjs'),
+    ...['guest', 'guest-probes', 'runtime', 'guard', 'scenarios'].map(x => 'bench/rc4/host/' + x + '.mjs'),
     'bench/rc4/host/plus.mjs',
     ...v030ExtraSources(mode),
   ]

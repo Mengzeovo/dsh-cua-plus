@@ -3,7 +3,8 @@ import assert from 'node:assert/strict'
 import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join, resolve } from 'node:path'
 import { setTimeout as delay } from 'node:timers/promises'
-import { checkDesktop, checkDoctor, checkProvider, helper, version } from './guard.mjs'
+import { checkDoctor, checkProvider, helper, version } from './guard.mjs'
+import { desktop, processes, ps, sampleProvider } from './guest-probes.mjs'
 import { emit, run, runtime, sha } from './runtime.mjs'
 import { launchAllowed, scenario, t1SessionMatcher } from './scenarios.mjs'
 
@@ -11,15 +12,6 @@ const [id, digest] = process.argv.slice(2)
 const env = process.env
 const root = resolve(import.meta.dirname, '../../..')
 const receipt = { id, machine: env.COMPUTERNAME, node: process.version, scratch: root, ok: false }
-const ps = code => JSON.parse(run('powershell.exe', ['-NoProfile', '-NonInteractive', '-Command',
-  `$ErrorActionPreference='Stop'; ${code.join('; ')} | ConvertTo-Json -Compress -Depth 5`], { timeout: 30000 }))
-let sample = 0
-async function desktop() {
-  // Bypass the benchmark's 10s memoisation for each pre-input observation.
-  const d = (await import(`../../harness/desktop.mjs?read=${++sample}`)).desktopState()
-  checkDesktop(d)
-  return d
-}
 
 function session() {
   return ps([
@@ -34,21 +26,6 @@ function environment(edge) {
     `Add-Type -Namespace Lab -Name Display -MemberDefinition '[DllImport("shcore.dll")] public static extern int GetScaleFactorForDevice(int device);'`,
     '$display=@(Get-CimInstance Win32_VideoController | Where-Object CurrentHorizontalResolution | Select-Object CurrentHorizontalResolution,CurrentVerticalResolution)',
     `@{os=(Get-CimInstance Win32_OperatingSystem).Version;display=$display;scalePercent=[Lab.Display]::GetScaleFactorForDevice(0);edge=(Get-Item -LiteralPath '${edge}').VersionInfo.ProductVersion}`,
-  ])
-}
-
-function processes() {
-  return ps([
-    `$all=@(Get-CimInstance Win32_Process -Filter "Name='dsh-cua-windows.exe' OR Name='DeepSeek Harness.exe' OR Name='dsh-cua-fixture.exe' OR Name='dsh-cua-fixture03.exe' OR Name='node.exe'")`,
-    '$helpers=@($all | Where-Object Name -eq dsh-cua-windows.exe | ForEach-Object { @{path=$_.ExecutablePath;pid=$_.ProcessId;start=[string]$_.CreationDate.Ticks;server=($_.CommandLine -like "*--shared-server*")} })',
-    ` $hosts=@($all | Where-Object Name -eq 'DeepSeek Harness.exe' | ForEach-Object {
-      $matchPatch = $env:DSH_CUA_PATCH -and $_.CommandLine -match ('\\s--patch\\s+"?' + [regex]::Escape($env:DSH_CUA_PATCH) + '"?$')
-      @{path=$_.ExecutablePath;pid=$_.ProcessId;parent=$_.ParentProcessId;start=[string]$_.CreationDate.Ticks;
-        profile=($_.CommandLine -like '*--profile cua-mcp*');patch=($_.CommandLine -like '*--patch*');patchMatched=$matchPatch}
-    })`,
-    '$fixtures=@($all | Where-Object { $_.Name -eq "dsh-cua-fixture.exe" -or $_.Name -eq "dsh-cua-fixture03.exe" } | Select-Object ProcessId,ExecutablePath)',
-    `$foreign=@($all | Where-Object { $_.Name -eq 'node.exe' -and $_.ProcessId -ne ${process.pid} } | Select-Object -ExpandProperty ProcessId)`,
-    '@{helpers=$helpers;hosts=$hosts;fixtures=$fixtures;foreign=$foreign}',
   ])
 }
 
@@ -151,8 +128,8 @@ async function verify() {
       trackedFixtures.splice(0, trackedFixtures.length, ...list)
     }
     async function recheck(pid) {
-      const live = processes()
-      const p = { ...caps, dsh, patch: receipt.launch.patch, ...live, desktop: await desktop() }
+      const { live, desktop } = await sampleProvider(mode)
+      const p = { ...caps, dsh, patch: receipt.launch.patch, ...live, desktop }
       receipt.samples.push(p)
       const server = checkProvider(p, expectedPath, expectedPatch)
       if (plus) {
