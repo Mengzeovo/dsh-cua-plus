@@ -219,7 +219,12 @@ export function createFormRunner({ bridge, bind, models }) {
     } finally {
       if (session) {
         try {
-          result.modelCalls = session.audit().reduce((sum, entry) => sum + entry.streamAttempts, 0)
+          const audit = session.audit()
+          result.modelCalls = audit.reduce((sum, entry) => sum + entry.dedicatedRequests, 0)
+          result.decisions = audit.map(entry => ({
+            requests: entry.dedicatedRequests, firstTextMs: entry.firstTextMs, durationMs: entry.durationMs,
+            inputTokens: entry.usage?.inputTokens ?? null, outputTokens: entry.usage?.outputTokens ?? null,
+          }))
           result.route = task.route
         } catch { result.modelCalls = null }
         try { session.close() } catch { result.outcome = 'handoff'; result.reason = 'MODEL_CLEANUP_FAILED' }

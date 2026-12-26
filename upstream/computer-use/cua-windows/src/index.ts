@@ -32,6 +32,8 @@ const CAPABILITIES: CuaStartupCapabilities = {
 
 /** Loader identity of the Windows provider. */
 export const name = 'cua-windows'
+// Optional isolated-host integration; never registers a provider on its own.
+export { createLockedSubscription } from '../../../../fast-control/model-route/subscription.mjs'
 /** Services required by shared CUA execution and managed native preparation. */
 export const inject = ['computerUse', 'tools', 'systemPrompt', 'subprocess', 'agents']
 

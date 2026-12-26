@@ -6,6 +6,26 @@ dsh-cua-plus 是 DeepSeek Harness（DSH）的 Windows 自动电脑操作后端�
 
 当前版本基于 DSH `dsh-v0.3.0-rc.4`（`22a53e17f6`）的 `packages/computer-use`，适配 `>=0.3.0-rc.4 <0.3.1`。预构建包无需安装 .NET SDK。
 
+## v0.3.1-rc.1 · 快速表单（候选，未发布）
+
+稳定版下载仍为 v0.3.0。候选版为 Windows 增加一个按任务显式启用的 `cua_fast_form` 工具。原有 `cua` 对象及单步方法不变。候选包只用于隔离评估，不表示模型选型、真人接管或性能验收已通过。
+
+先按原流程取得应用授权，确认独立、可见、非前台的 WinForms 窗口及其控件。仅适用已授权的非敏感任务，**不要**用于付款、登录、发送、删除、签署、外部提交或不可撤回事务。普通表单要求一个空白可写 Edit、一个已明确许可的低风险原生 Button 和一个操作后才出现的独立 Text 回执。示例（PTC 的 `app` 和 `win` 来自本次已获授权的选择，参数应按实际合成靶子替换）：
+
+```js
+const id = 'trial-' + Date.now()
+const report = await tools.cua_fast_form({
+  enabled: true, taskId: id, appHandle: app.appHandle, windowId: win.windowId,
+  field: 'textB', value: id, confirm: 'submitB', receipt: 'ok-' + id, timeoutMs: 15000,
+})
+inspect(report)
+```
+
+- 只允许 1–30 秒、最多 80 次完整观察，每次限 256 个元素、16 层。字段按可访问名称匹配；确认按钮名称仅支持 `确定`、`确认`、`校验`、`验证`、`OK`、`Confirm`、`Verify`、`submitB`、`button1`。不接受坐标、程序、路径、任意操作序列或权限参数。中止当前工具调用即可取消。
+- 只使用现有授权 CUA 通道，原生写入另绑定当前窗口、连接、租约与完整快照；不使用系统输入、剪贴板或前台回退。`writes` 是尝试次数，不是收件证明。`verified` 要求写入证据、值回读、新回执、守卫解除；`unknown` 表示副作用不确定，只核对现场；`handoff` 或 `cancelled` 也不自动续跑。不能换 ID 重试。防重记录限本次代理生命周期，不是跨会话的交易幂等保证。
+- 确定性命中不问模型。可选 `fieldChoices`、`confirmChoices` 各只接受两个不同的受限短标签，只有精确目标缺失才使用；语义字段词表见源码 `fast-control/forms/task.mjs`。未提供 `route` 时交回主模型，绝不代批。只支持 `huoshan/deepseek-v4.1-flash-1214` 或 `kimi-coding/k3.2-flash` 的 Low。两次判断共享一次任务上下文，不向模型提供值、窗口树、句柄或可执行工具。
+- 语义路径额外要求独立受信宿主挂载 `cuaSubscription`、宿主模型白名单、逐任务许可与真实 04 入围结论。没有这些条件就不发请求，单独安装候选包不会开启真实模型。订阅锁定与离线测试说明见源码 `bench/fast-control/model-route/README.md`。浏览器批量下载、跨应用流程及自动执行任意建议不在支持范围内。
+
 ## v0.3.0：WinForms 后台填写与单次确认
 
 当另一个窗口位于前台时，插件可以在已授权的独立后台窗口中填写文本、确认按钮，无需主动切换前台或移动系统指针。符合条件的控件默认使用新路径，不需要额外权限或实验开关。

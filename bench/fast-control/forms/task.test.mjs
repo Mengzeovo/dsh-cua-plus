@@ -134,7 +134,7 @@ function semanticFixture(propose) {
           const i = propose ? await propose(f, inputs.length) : inputs.length - 1
           return { outcome: 'proposal', proposal: { kind: 'choose', candidateIndex: i } }
         },
-        audit: () => inputs.map(() => ({ streamAttempts: 1 })),
+        audit: () => inputs.map(() => ({ streamAttempts: 1, dedicatedRequests: 1, durationMs: 21, firstTextMs: 11, usage: { inputTokens: 30, outputTokens: 9 } })),
         isAuthorized: () => authorized, close() { closed++ },
       }
     },
@@ -154,6 +154,7 @@ test('two semantic choices share one authorized session; nothing else leaves the
     { subgoal: '确认', candidates: [{ role: 'Button', label: '校验' }, { role: 'Button', label: '确定' }] },
   ])
   assert.equal(r.observations, 6)
+  assert.deepEqual(r.decisions.map(d => [d.firstTextMs, d.durationMs, d.inputTokens, d.outputTokens]), [[11, 21, 30, 9], [11, 21, 30, 9]])
 })
 
 test('stale, revoked, cancelled or invalid advice never turns into an input', async () => {
