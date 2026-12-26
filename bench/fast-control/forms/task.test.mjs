@@ -1,4 +1,5 @@
 import test from 'node:test'
+import { snapshot } from './receipt.mjs'
 import assert from 'node:assert/strict'
 import { createFormRunner } from '../../../fast-control/forms/task.mjs'
 
@@ -12,7 +13,7 @@ function fixture(models) {
   let value = '', receipt = 'ready', seq = 0
   const bridge = {
     async arm(data) { assert.equal(data.snapshotId, 'view-1'); events.push('arm'); return lease },
-    async status() { return lease },
+    async status() { return snapshot(lease, events.filter(e => ['setValue', 'invoke'].includes(e))) },
     async cancel() { events.push('cancel') },
     async disarm() { events.push('disarm'); return { ...lease, active: false } },
   }
@@ -199,4 +200,12 @@ test('an explicit policy denial before dispatch is not a lost reply; do not prob
   const r = await f.start()
   assert.deepEqual(f.events.slice(-2), ['denied', 'disarm'])
   assert.equal(r.outcome, 'handoff'); assert.equal(r.confirmation, 'not-dispatched')
+})
+
+test('an affirmative tool reply is insufficient without native pre-write and delivery evidence', async () => {
+  const f = fixture()
+  f.bridge.status = async () => ({ ...lease, events: [{ kind: 'arm', windowId: '123' }] })
+  const r = await f.start()
+  assert.equal(r.outcome, 'unknown'); assert.equal(r.reason, 'NATIVE_EVIDENCE_MISMATCH')
+  assert.equal(r.writes, 1); assert.ok(!f.events.includes('invoke'))
 })

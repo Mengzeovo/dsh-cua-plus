@@ -1,5 +1,6 @@
 // Only the endpoints are synthetic. Exercise the installed ToolsService, policy and LlmRuntime together.
 import assert from 'node:assert/strict'
+import { snapshot } from '../forms/receipt.mjs'
 import { installFastForm } from '../../../fast-control/forms/plugin.mjs'
 import { installTaskModelRoute } from '../../../fast-control/model-route/plugin.mjs'
 import { createLockedSubscription, endpointFor } from '../../../fast-control/model-route/subscription.mjs'
@@ -32,7 +33,7 @@ export async function checkLoop({ root, agent, registry, dedicated, load, resolv
   await root.plugin({ name: 'test-fast', apply: installTaskModelRoute })
   const target = { windowId: '202', appHandle: 'opaque' }
   const lease = { ...target, guardId: '1ed47a28-5702-4448-905e-0063aa590eef', active: true, stopped: false, baselineForegroundRoot: 99 }
-  const bridge = { arm: async () => lease, status: async () => lease, disarm: async () => ({ ...lease, active: false }) }
+  const bridge = { arm: async () => lease, status: async () => snapshot(lease, clicks ? ['setValue', 'invoke'] : value ? ['setValue'] : []), disarm: async () => ({ ...lease, active: false }) }
   let value = '', clicks = 0, views = 0
   const receiver = tool('cua', ({ method, params }) => {
     if (method === 'getState') {

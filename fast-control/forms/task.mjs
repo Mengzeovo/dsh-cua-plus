@@ -78,6 +78,15 @@ export function createFormRunner({ bridge, bind, models }) {
       signal.throwIfAborted()
       const s = await bridge.status({ guardId: lease.guardId, signal })
       requireSafe(bound(s) && s.active === true && s.stopped === false, 'GUARD_STOPPED')
+      const events = s.events
+      requireSafe(events?.length === 1 + 3 * result.writes && events[0].kind === 'arm' &&
+        events.every(e => e.windowId === windowId), 'NATIVE_EVIDENCE_MISMATCH')
+      for (let i = 0; i < result.writes; i++) {
+        const [bound, check, sent] = events.slice(1 + 3 * i)
+        requireSafe(bound.kind === 'request-bound' && check.kind === 'write-check' && sent.kind === 'self-dispatch' &&
+          check.detail === (i ? 'before-invoke' : 'before-setValue') && [bound, check, sent].every(e => e.actorKind === 'task-self'),
+          'NATIVE_EVIDENCE_MISMATCH')
+      }
       signal.throwIfAborted()
       if (session) requireSafe(session.isAuthorized(), 'MODEL_REVOKED')
     }
