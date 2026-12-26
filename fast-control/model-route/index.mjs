@@ -1,4 +1,4 @@
-import { endpointFor } from './subscription.mjs'
+import { endpointFor, pilotEndpointFor } from './subscription.mjs'
 
 const utf8 = (s) => new TextEncoder().encode(s).byteLength
 
@@ -250,6 +250,7 @@ export function createModelRouteManager(host, options = {}) {
         const current = { ...agent.model.current() }
         if (!current?.provider || !current.model || (current.provider === target.provider && current.model === target.model)) return refuse('NON_MAIN_ROUTE_REQUIRED')
         const approval = port.approvalFor(request)
+        const endpoint = approval?.endpoint
         if (!permitted(approval)) return refuse({ execute: 'BAKEOFF_NOT_ADMITTED',
           bakeoff: 'MODEL_ROUTE_NOT_VERIFIED', pilot: 'PILOT_NOT_APPROVED' }[purpose])
         const grant = Object.freeze({
@@ -265,7 +266,9 @@ export function createModelRouteManager(host, options = {}) {
             const a = port.approvalFor(request)
             return live?.provider === current.provider && live.model === current.model && live.reasoningEffort === current.reasoningEffort &&
               a?.approved === true && a.purpose === purpose && a.permissionId === grant.permissionId &&
-              a.endpoint === endpointFor(target) && endpointFor(a.route) === a.endpoint && a.reasoningEffort === 'low' &&
+              a.endpoint === endpoint && (endpoint === endpointFor(target) ||
+                (purpose === 'pilot' && endpoint === pilotEndpointFor(target))) &&
+              a.route?.provider === target.provider && a.route.model === target.model && a.reasoningEffort === 'low' &&
               permitted(a) &&
               a.expiresAtMs === grant.expiresAtMs && !checkGrant(grant) && !evaluatePolicy(defaultHostPolicyResolver(host)(), grant)
           } catch { return false }

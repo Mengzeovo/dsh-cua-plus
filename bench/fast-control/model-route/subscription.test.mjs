@@ -80,3 +80,25 @@ test('直接 Cordis 入口也默认绑定，不把普通 llm 当作订阅适配�
   assert.equal(service.startTask({ taskId: 'bound', mainRoute: agent.model.current() }).status().state, 'cancelled')
   service.close()
 })
+
+test('current DSH messages pilot pins the exact subscription endpoint until the last judgment', () => {
+  const { host } = fixture()
+  const approval = { approved: true, purpose: 'pilot', pilotApproved: true, route, permissionId: 'profile-test',
+    reasoningEffort: 'low', expiresAtMs: Date.now() + 30000, endpoint: 'https://ark.cn-beijing.volces.com/api/v3/messages' }
+  const subscription = { approvalFor: () => approval, prepareLockedCall() { throw new Error() } }
+  const manager = createModelRouteManager(host, { bindAgent: true, subscription, purpose: 'pilot' })
+  assert.equal(manager.authorizeTask(task).ok, false)
+  approval.endpoint = 'https://ark.cn-beijing.volces.com/api/plan/v1/messages?beta=true'
+  const execute = createModelRouteManager(host, { bindAgent: true, subscription })
+  Object.assign(approval, { purpose: 'execute', admitted04: true })
+  assert.equal(execute.authorizeTask(task).ok, false)
+  execute.close()
+  approval.purpose = 'pilot'
+  const accepted = manager.authorizeTask(task)
+  assert.equal(accepted.ok, true)
+  const session = manager.startTask({ ...task, grant: accepted.grant })
+  assert.equal(session.isAuthorized(), true)
+  approval.endpoint = 'https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions'
+  assert.equal(session.isAuthorized(), false)
+  manager.close()
+})

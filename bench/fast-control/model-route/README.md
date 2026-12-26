@@ -24,7 +24,17 @@ const release = root.provide('cuaSubscription', port)
 - 07：先 `const approval = service.authorizeTask({ taskId, agent, signal, route })`，仅在 `approval.ok` 时传原始 `approval.grant` 和相同的 `taskId, agent, signal` 给 `startTask`。单任务最多两判；只交出脱敏候选，收到 `choose` 后和每次实际写入前同步检查 `session.isAuthorized()`，仍必须独立复核桌面授权和现场。终态 `session.close()`。撤权、授权到期、关闭、无效、超时、交回和停止均不能继续。
 - `session.audit()` 逐判记录 `firstTextMs`（非空可见文字）、`durationMs`（至校验完或失败）、输入输出 token（未知为 null）、`dedicatedRequests`（进入专用传输的次数，不是流片数量，更非远端收费确认）。`session.status().dedicatedRequests` 为本任务已结算判断之和。
 
-真实隔离宿主回归使用进程内模拟 POST/SSE，不是远程模型验证。实测前必须另有明确许可与真实专用绑定。下方保留 v0.3.0 离线接缝的兼容性说明。
+### 当前 DSH 的受管认证试验（02，独立于安装包）
+
+`managed-pilot-worker.mjs` 是单次实验宿主，**不是**日用插件入口，也不向工具注册。仅复用于原始证据审查；本轮两个发送许可已经终止。不要删除计数标记、接续未用次数或直接在桌面进程执行。后续试验需重新审批并重新预登记。
+
+- 在本机 rc.4 的 Electron 纯 Node 子进程加载 Cordis、受管凭据服务、模型白名单、LlmRuntime 与 pi-ai；不加载计划模型、工具、重试服务或用户会话。关闭凭据监听，清空继承变量，仅传安装、配置及系统目录。禁止写入 DSH 配置目录；只有一次性派发标记允许落盘。
+- 仅接受 `describe` 指示来源为受管文件的具名凭据，由 DSH 完成认证；不读取认证值。外部确认的超额关闭状态不是从网络回执推断的。配置片段行号及协议按本次预检冻结，不是通用的配置加载器。
+- `check` 只核实配置；`dry` 拦截全部 SDK 发送并返回固定合成流，顶层 `requests` 为 0，内部模拟调用数不可当作实际请求。自动化测试 `node --test bench/fast-control/model-route/managed-pilot.test.mjs` 不需要个人配置，也不会触网。
+- 真实通道只允许预登记的两判＋一判。火山使用 Agent Plan 的 Messages 协议，当前 SDK 将 Low 与 256 的请求选项转换成含推理上限 1280 的总上限 2304；Kimi 使用 Coding 的 Chat Completions 协议，Low 与 256 原样传递。逐字段比对原始请求，禁止重定向，不重组认证头，不记录响应正文。HTTP 成功不等于模型核对成功。
+- 只对 `pilot` 额外允许火山的精确 Agent Plan 地址并整轮绑定；不改变 `execute` 或 `bakeoff` 的入围要求。真实试验不使用早期专用 Chat Completions 工厂，不能用模拟结果或本轮小样本宣称 04 或 07 通过。
+
+常规宿主回归仍使用进程内模拟 POST/SSE，不是远程模型验证。下方保留 v0.3.0 离线接缝的兼容性说明。
 
 ## 1. 文件与运行入口
 

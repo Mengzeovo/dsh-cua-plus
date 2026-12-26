@@ -3,6 +3,11 @@ const routes = [
   ['huoshan', 'deepseek-v4.1-flash-1214', 'https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions'],
   ['kimi-coding', 'k3.2-flash', 'https://api.kimi.com/coding/v1/chat/completions'],
 ]
+// Only the isolated pilot may use the current DSH Agent Plan Messages transport.
+export function pilotEndpointFor(route) {
+  if (!endpointFor(route)) return undefined
+  return route.provider === 'huoshan' ? 'https://ark.cn-beijing.volces.com/api/plan/v1/messages?beta=true' : endpointFor(route)
+}
 export function endpointFor(route) {
   return routes.find(([p, m]) => p === route?.provider && m === route?.model)?.[2]
 }
