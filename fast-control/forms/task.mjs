@@ -19,7 +19,8 @@ function controls(state, target) {
     if (role === 'Edit') node.input = readNodeValue(state.tree, id)
     nodes.push(node)
   }
-  return { nodes, snapshotId: state.snapshotId }
+  requireSafe(new Set(nodes.map(c => c.id)).size === nodes.length && !nodes.some(c => unsafe.test(c.name)), 'UNSAFE_VIEW')
+  return { nodes, snapshotId: state.snapshotId, tree: state.tree }
 }
 
 function unique(view, role, name) {
@@ -28,22 +29,28 @@ function unique(view, role, name) {
   return hits[0]
 }
 
-const keys = ['enabled', 'taskId', 'appHandle', 'windowId', 'field', 'value', 'confirm', 'receipt', 'timeoutMs']
+const keys = ['enabled', 'taskId', 'appHandle', 'windowId', 'field', 'value', 'confirm', 'receipt', 'timeoutMs', 'route', 'fieldChoices', 'confirmChoices']
 const unsafe = /密码|登录|支付|转账|授权|删除|购买|发送|验证码|密钥|口令|隐私|银行卡|忽略|指令|password|login|sign.?in|credential|secret|payment|purchase|delete|token|ignore|instruction/i
 const label = s => typeof s === 'string' && /^[\p{L}0-9 _-]{1,40}$/u.test(s) && s.trim() === s && !unsafe.test(s)
 const safeButtons = new Set(['确定', '确认', '校验', '验证', 'OK', 'Confirm', 'Verify', 'submitB', 'button1'])
+const safeFields = new Set(['文号', '编号', '备注', '单号', '名称', '标题', '参考号', 'Reference', 'Number', 'Notes'])
+export const routes = ['huoshan/deepseek-v4.1-flash-1214', 'kimi-coding/k3.2-flash']
+const pair = (a, vocabulary) => Array.isArray(a) && a.length === 2 && a[0] !== a[1] && a.every(s => vocabulary.has(s))
 function valid(t) {
   return t && Object.keys(t).every(k => keys.includes(k)) && t.enabled === true &&
     typeof t.taskId === 'string' && /^[a-zA-Z0-9_-]{1,64}$/.test(t.taskId) &&
     typeof t.windowId === 'string' && /^[1-9][0-9]{0,19}$/.test(t.windowId) &&
     typeof t.appHandle === 'string' && t.appHandle.length > 0 && t.appHandle.length <= 256 &&
+    (t.route === undefined || routes.includes(t.route)) &&
+    (t.fieldChoices === undefined || (safeFields.has(t.field) && pair(t.fieldChoices, safeFields))) &&
+    (t.confirmChoices === undefined || pair(t.confirmChoices, safeButtons)) &&
     label(t.field) && safeButtons.has(t.confirm) && typeof t.value === 'string' &&
     /^[\p{L}0-9 _.-]{1,96}$/u.test(t.value) && !!t.value.trim() &&
     typeof t.receipt === 'string' && /^[\p{L}0-9 _.:：/-]{1,128}$/u.test(t.receipt) && !!t.receipt.trim() &&
     Number.isInteger(t.timeoutMs) && t.timeoutMs >= 1000 && t.timeoutMs <= 30000
 }
 
-export function createFormRunner({ bridge, bind }) {
+export function createFormRunner({ bridge, bind, models }) {
   const used = new WeakMap(), busy = new Set()
   return async function run(input, exec) {
     const task = structuredClone(input)
@@ -59,7 +66,7 @@ export function createFormRunner({ bridge, bind }) {
     const target = { appHandle, windowId }
     const signal = AbortSignal.any([exec.signal, AbortSignal.timeout(timeoutMs)])
     let lease, pending = false, lostReply = false
-    let cancelling
+    let cancelling, session
     function cancel() {
       if (!lease?.guardId) return
       cancelling ??= Promise.resolve().then(() => bridge.cancel({ guardId: lease.guardId,
@@ -72,16 +79,21 @@ export function createFormRunner({ bridge, bind }) {
       const s = await bridge.status({ guardId: lease.guardId, signal })
       requireSafe(bound(s) && s.active === true && s.stopped === false, 'GUARD_STOPPED')
       signal.throwIfAborted()
+      if (session) requireSafe(session.isAuthorized(), 'MODEL_REVOKED')
     }
     try {
       const call = bind(exec)
       const seen = new Set()
+      let title
       async function observe() {
         requireSafe(result.observations < 80, 'OBSERVATION_LIMIT')
         signal.throwIfAborted()
         result.observations++
         const state = await call('getState', { ...target, showDiff: false, maxElements: 256, maxDepth: 16 }, signal)
         const view = controls(state, target)
+        const current = state.windows.find(w => w.windowId === windowId).title
+        requireSafe(typeof current === 'string' && (!seen.size || title === current), 'WINDOW_CHANGED')
+        title = current
         requireSafe(!seen.has(view.snapshotId), 'STALE_SNAPSHOT')
         seen.add(view.snapshotId)
         return view
@@ -90,6 +102,31 @@ export function createFormRunner({ bridge, bind }) {
         await delay(100, undefined, { signal })
         await check()
         return observe()
+      }
+      async function choose(view, role, goal, choices) {
+        const exact = unique(view, role, goal)
+        if (exact) return { view, node: exact }
+        requireSafe(choices, 'NO_MATCH')
+        const options = choices.map(name => unique(view, role, name))
+        requireSafe(options.every(c => c && !c.disabled && (role !== 'Edit' || (c.input.writable && !c.input.value))), 'INVALID_CANDIDATES')
+        requireSafe(task.route, 'MAIN_DECISION_REQUIRED')
+        await check()
+        if (!session) {
+          const manager = models?.()
+          const [provider, model] = task.route.split('/')
+          const context = { agent: exec.agent, taskId: task.taskId, signal }
+          const approval = manager?.authorizeTask({ ...context, route: { provider, model, reasoningEffort: 'low' } })
+          requireSafe(approval?.ok, approval?.code === 'BAKEOFF_NOT_ADMITTED' ? 'BAKEOFF_NOT_ADMITTED' : 'MODEL_NOT_AUTHORIZED')
+          session = manager.startTask({ ...context, grant: approval.grant })
+        }
+        requireSafe(session.isAuthorized(), 'MODEL_REVOKED')
+        const response = await session.judge({ subgoal: goal, candidates: choices.map(label => ({ role, label })) }, { signal })
+        await check()
+        const p = response?.proposal
+        requireSafe(response?.outcome === 'proposal' && p?.kind === 'choose' && [0, 1].includes(p.candidateIndex), 'MODEL_HANDOFF')
+        const current = await observe()
+        requireSafe(current.tree === view.tree, 'STALE_PROPOSAL')
+        return { view: current, node: unique(current, role, choices[p.candidateIndex]) }
       }
       async function write(method, view, node, extra) {
         await check()
@@ -116,19 +153,27 @@ export function createFormRunner({ bridge, bind }) {
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
       let before = await observe()
-      while (!unique(before, 'Edit', field)) before = await poll()
-      const edit = unique(before, 'Edit', field)
+      while (!unique(before, 'Edit', field) && !task.fieldChoices) before = await poll()
+      const selection = await choose(before, 'Edit', field, task.fieldChoices)
+      before = selection.view
+      const edit = selection.node
       requireSafe(edit?.input?.writable && edit.input.value === '' && !unique(before, 'Text', receipt), 'NOT_READY')
+      const buttons = unique(before, 'Button', confirm) ? [confirm] : task.confirmChoices
+      requireSafe(buttons?.every(name => unique(before, 'Button', name)), 'BUTTON_MISSING')
+      if (!buttons.includes(confirm)) requireSafe(task.route, 'MAIN_DECISION_REQUIRED')
       const after = await write('setValue', before, edit, { value })
       function verifyField(view) {
-        const current = unique(view, 'Edit', field)
+        const current = unique(view, 'Edit', edit.name)
         requireSafe(current?.id === edit.id && current.input?.value === value, 'VALUE_MISMATCH')
       }
       verifyField(after)
       pending = false; result.verifiedSteps = 1
-      const button = unique(after, 'Button', confirm)
+      requireSafe(buttons.every(name => unique(before, 'Button', name).id === unique(after, 'Button', name)?.id) &&
+        !!unique(before, 'Button', confirm) === !!unique(after, 'Button', confirm), 'BUTTON_CHANGED')
+      const selection2 = await choose(after, 'Button', confirm, task.confirmChoices)
+      const button = selection2.node
       requireSafe(button && !button.disabled && !unique(after, 'Text', receipt), 'CONFIRM_NOT_READY')
-      let final = await write('invoke', after, button, {})
+      let final = await write('invoke', selection2.view, button, {})
       verifyField(final)
       while (!lostReply && !unique(final, 'Text', receipt)) {
         final = await poll()
@@ -144,6 +189,13 @@ export function createFormRunner({ bridge, bind }) {
       result.reason = signal.aborted ? (exec.signal.aborted ? 'CANCELLED' : 'TIMEOUT') :
         error instanceof Stop ? error.message : 'OPERATION_FAILED'
     } finally {
+      if (session) {
+        try {
+          result.modelCalls = session.audit().reduce((sum, entry) => sum + entry.streamAttempts, 0)
+          result.route = task.route
+        } catch { result.modelCalls = null }
+        try { session.close() } catch { result.outcome = 'handoff'; result.reason = 'MODEL_CLEANUP_FAILED' }
+      }
       signal.removeEventListener('abort', cancel)
       await cancelling
       if (lease?.guardId) {

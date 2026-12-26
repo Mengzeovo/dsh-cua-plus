@@ -7,7 +7,7 @@ const plan = { enabled: true, taskId: 'trial-1', ...target, field: 'textB', valu
 const lease = { ...target, guardId: '23e645ac-a01f-4132-ab04-05dc82258b69', baselineForegroundRoot: 456, active: true, stopped: false }
 
 // Model the public Windows observation and action contracts, not the executor's state.
-function fixture() {
+function fixture(models) {
   const events = [], signal = new AbortController(), agent = { id: 'actor' }
   let value = '', receipt = 'ready', seq = 0
   const bridge = {
@@ -34,7 +34,7 @@ function fixture() {
       return { dispatched: true, foregroundChanged: false }
     },
   }
-  const run = createFormRunner({ bridge, bind: () => ui.call })
+  const run = createFormRunner({ bridge, bind: () => ui.call, models: () => models })
   return { ui, bridge, signal, events, agent, start: (p = plan) => run(p, { agent, signal: signal.signal }) }
 }
 
@@ -115,5 +115,76 @@ test('abort or takeover before confirm stops the task and releases the guard', a
     assert.notEqual(r.outcome, 'verified'); assert.equal(r.guardDisarmed, true)
     assert.ok(!f.events.includes('invoke'))
     if (reason === 'cancel') assert.deepEqual(f.events.slice(-2), ['cancel', 'disarm'])
+  }
+})
+
+const semantic = { ...plan, field: '文号', fieldChoices: ['编号', '备注'], confirm: '确认', confirmChoices: ['校验', '确定'],
+  route: 'huoshan/deepseek-v4.1-flash-1214' }
+function semanticFixture(propose) {
+  const inputs = [], sessions = []
+  let closed = 0, authorized = true
+  const f = fixture({
+    authorizeTask: () => ({ ok: true, grant: { permissionId: 'assigned' } }),
+    startTask(params) {
+      sessions.push(params)
+      return {
+        async judge(input) {
+          inputs.push(input)
+          const i = propose ? await propose(f, inputs.length) : inputs.length - 1
+          return { outcome: 'proposal', proposal: { kind: 'choose', candidateIndex: i } }
+        },
+        audit: () => inputs.map(() => ({ streamAttempts: 1 })),
+        isAuthorized: () => authorized, close() { closed++ },
+      }
+    },
+  })
+  changeRead(f, v => ({ ...v, tree: v.tree.replaceAll('textB', '编号').replaceAll('submitB', '确定') +
+    '\n- [42/25] Edit valueWritable=true "备注" = ""\n- [42/26] Button "校验"' }))
+  return Object.assign(f, { sessions, inputs, closed: () => closed, revoke: () => { authorized = false } })
+}
+
+test('two semantic choices share one authorized session; nothing else leaves the executor', async () => {
+  const f = semanticFixture()
+  const r = await f.start(semantic)
+  assert.equal(r.outcome, 'verified', JSON.stringify(r))
+  assert.equal(r.modelCalls, 2); assert.equal(f.closed(), 1); assert.equal(f.sessions.length, 1)
+  assert.deepEqual(f.inputs, [
+    { subgoal: '文号', candidates: [{ role: 'Edit', label: '编号' }, { role: 'Edit', label: '备注' }] },
+    { subgoal: '确认', candidates: [{ role: 'Button', label: '校验' }, { role: 'Button', label: '确定' }] },
+  ])
+  assert.equal(r.observations, 6)
+})
+
+test('stale, revoked, cancelled or invalid advice never turns into an input', async () => {
+  for (const cause of ['change', 'revoke', 'cancel', 'unknown', 'takeover', 'wrong-id', 'ambiguous', 'unadmitted']) {
+    const f = semanticFixture(async (task, n) => {
+      if (cause === 'revoke') task.revoke()
+      if (cause === 'cancel') task.signal.abort()
+      if (cause === 'takeover') task.bridge.status = async () => ({ ...lease, stopped: true })
+      if (cause === 'unknown') return 99
+      return n - 1
+    })
+    changeRead(f, (v, n) => {
+      if (cause === 'ambiguous') v.tree += '\n- [42/666] Edit valueWritable=true "备注" = ""'
+      if (cause === 'change' && n === 3) v.tree = v.tree.replace('编号', '任意新标签')
+      if (cause === 'wrong-id' && n === 3) v.tree = v.tree.replace('42/11', '42/31')
+      return v
+    })
+    const r = await f.start(cause === 'unadmitted' ? { ...semantic, route: undefined } : semantic)
+    assert.equal(r.writes, 0, cause); assert.ok(!f.events.includes('setValue'))
+    assert.ok(r.guardDisarmed)
+  }
+})
+
+test('a different control in the same slot or a changed window cannot inherit the planned confirmation', async () => {
+  for (const change of ['button', 'window']) {
+    const f = fixture()
+    changeRead(f, (v, n) => {
+      if (n === 3 && change === 'button') v.tree = v.tree.replace('42/12', '42/20')
+      if (n === 3 && change === 'window') v.windows[0].title = 'replaced'
+      return v
+    })
+    assert.equal((await f.start()).writes, 1)
+    assert.ok(!f.events.includes('invoke'))
   }
 })
