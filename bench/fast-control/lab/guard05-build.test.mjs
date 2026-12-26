@@ -58,7 +58,7 @@ for (const [kind, feature] of Object.entries(builds)) test(kind + ': compile arc
   const protocol = readFileSync(join(cwd, 'native/bin/win-x64/CuaProtocol.dll'))
   const text = readFileSync(join(cwd, 'lib/windows.js'), 'utf8')
   for (const op of ['armBatchGuard', 'getBatchGuardStatus', 'cancelBatchGuard', 'disarmBatchGuard'])
-    assert.equal(protocol.includes(Buffer.from(op, 'utf16le')), !focus, 'unexpected protocol admission: ' + op)
+    assert.equal(protocol.includes(Buffer.from(op, 'utf16le')), production || !focus, 'unexpected protocol admission: ' + op)
   if (focus) {
     const exe = readFileSync(join(cwd, plusExe))
     for (const symbol of ['QueryAutomation2', 'DisableAutoSetFocus', 'ReadAutoSetFocus', 'ReadSelectionOffset']) assert.ok(exe.includes(Buffer.from(symbol)), symbol)
@@ -77,7 +77,9 @@ for (const [kind, feature] of Object.entries(builds)) test(kind + ': compile arc
       assert.equal(source(cwd), source(repo), 'button source must match the frozen experiment')
     }
     assert.ok(!exe.includes(Buffer.from('BeforeValueWrite')))
-    assert.doesNotMatch(text, /armBatchGuard|cua-mcp\/guard05|beforeCandidateWrite/)
+    assert.doesNotMatch(text, /cua-mcp\/guard05|beforeCandidateWrite|GUARD05_RESULT=|runTwoStep/)
+    assert.equal(exe.includes(Buffer.from('CheckFastWrite')), production)
+    for (const token of ['armBatchGuard', 'cua_fast_form']) assert.equal(text.includes(token), production)
   } else {
     for (const token of [revision, 'cua-mcp/guard05', 'armBatchGuard', 'beforeCandidateWrite', 'DSH-CUA-WIN11', 'A baseline mismatch', 'foregroundPid']) assert.ok(text.includes(token), token)
   }

@@ -2,6 +2,14 @@ import { setTimeout as delay } from 'node:timers/promises'
 import { readNodeValue } from '../guard/policy.mjs'
 
 class Stop extends Error {}
+function failureCode(error) {
+  if (error instanceof Stop) return error.message
+  if (error?.name === 'ZodError') return 'INVALID_NATIVE_RECEIPT'
+  if (error?.name === 'TypeError') return 'CONTRACT_MISMATCH'
+  if (error?.message === 'FAST_CUA_UNAVAILABLE') return 'CUA_BINDING_UNAVAILABLE'
+  if (typeof error?.code === 'string' && /^(?:GUARD_[A-Z_]+|NATIVE_[A-Z_]+|INVALID_ARGUMENT|UNKNOWN_METHOD|STALE_SNAPSHOT|APP_ACCESS_REQUIRED|SESSION_LOCKED|WINDOW_CHANGED|BATCH_GUARD_STOPPED|INPUT_MONITOR_UNAVAILABLE)$/.test(error.code)) return error.code
+  return 'OPERATION_FAILED'
+}
 function requireSafe(condition, reason) { if (!condition) throw new Stop(reason) }
 
 // Parse only the provider's line prefix. Never search help text or values for a label.
@@ -76,6 +84,7 @@ export function createFormRunner({ bridge, bind, models }) {
       s.baselineForegroundRoot === lease.baselineForegroundRoot
     async function check() {
       signal.throwIfAborted()
+      result.phase = 'check'
       const s = await bridge.status({ guardId: lease.guardId, signal })
       requireSafe(bound(s) && s.active === true && s.stopped === false, 'GUARD_STOPPED')
       const events = s.events
@@ -91,12 +100,14 @@ export function createFormRunner({ bridge, bind, models }) {
       if (session) requireSafe(session.isAuthorized(), 'MODEL_REVOKED')
     }
     try {
+      result.phase = 'bind'
       const call = bind(exec)
       const seen = new Set()
       let title
       async function observe() {
         requireSafe(result.observations < 80, 'OBSERVATION_LIMIT')
         signal.throwIfAborted()
+        result.phase = 'observe'
         result.observations++
         const state = await call('getState', { ...target, showDiff: false, maxElements: 256, maxDepth: 16 }, signal)
         const view = controls(state, target)
@@ -129,6 +140,7 @@ export function createFormRunner({ bridge, bind, models }) {
           session = manager.startTask({ ...context, grant: approval.grant })
         }
         requireSafe(session.isAuthorized(), 'MODEL_REVOKED')
+        result.phase = 'judge'
         const response = await session.judge({ subgoal: goal, candidates: choices.map(label => ({ role, label })) }, { signal })
         await check()
         const p = response?.proposal
@@ -139,6 +151,7 @@ export function createFormRunner({ bridge, bind, models }) {
       }
       async function write(method, view, node, extra) {
         await check()
+        result.phase = method
         pending = true
         result.writes++
         if (method === 'invoke') result.confirmation = 'unknown'
@@ -161,6 +174,7 @@ export function createFormRunner({ bridge, bind, models }) {
         return observe()
       }
       const initial = await observe()
+      result.phase = 'arm'
       lease = await bridge.arm({ ...target, snapshotId: initial.snapshotId, durationMs: timeoutMs, signal })
       requireSafe(lease?.guardId && bound(lease) && lease.active === true && lease.stopped === false &&
         lease.baselineForegroundRoot > 0 && String(lease.baselineForegroundRoot) !== windowId, 'NO_GUARD')
@@ -197,11 +211,11 @@ export function createFormRunner({ bridge, bind, models }) {
       await check()
       result.confirmation = lostReply ? 'receipt-only' : 'verified'
       pending = false; result.verifiedSteps = 2
-      result.outcome = 'verified'; result.reason = 'OK'
+      result.phase = 'finished'; result.outcome = 'verified'; result.reason = 'OK'
     } catch (error) {
       result.outcome = pending ? 'unknown' : exec.signal.aborted ? 'cancelled' : 'handoff'
       result.reason = signal.aborted ? (exec.signal.aborted ? 'CANCELLED' : 'TIMEOUT') :
-        error instanceof Stop ? error.message : 'OPERATION_FAILED'
+        failureCode(error)
     } finally {
       if (session) {
         try {

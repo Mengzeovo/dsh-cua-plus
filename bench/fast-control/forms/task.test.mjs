@@ -209,3 +209,11 @@ test('an affirmative tool reply is insufficient without native pre-write and del
   assert.equal(r.outcome, 'unknown'); assert.equal(r.reason, 'NATIVE_EVIDENCE_MISMATCH')
   assert.equal(r.writes, 1); assert.ok(!f.events.includes('invoke'))
 })
+
+test('guard setup reports a bounded native failure without leaking request details', async () => {
+  const f = fixture()
+  f.bridge.arm = async () => { throw Object.assign(new Error('PRIVATE'), { code: 'STALE_SNAPSHOT' }) }
+  const r = await f.start()
+  assert.equal(r.phase, 'arm'); assert.equal(r.reason, 'STALE_SNAPSHOT')
+  assert.equal(r.writes, 0); assert.ok(!JSON.stringify(r).includes('PRIVATE'))
+})
