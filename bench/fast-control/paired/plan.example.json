@@ -1,0 +1,12 @@
+{
+  "batchId": "example-not-authorized",
+  "candidateCommit": "1111111111111111111111111111111111111111",
+  "environmentSha256": "2222222222222222222222222222222222222222222222222222222222222222",
+  "scenarios": ["F", "D0", "D1"],
+  "pairsPerScenario": 30,
+  "cache": "cold",
+  "model": { "provider": "example", "model": "main", "reasoningEffort": "high" },
+  "light": { "provider": "kimi-coding", "model": "k3.2-flash", "reasoningEffort": "low" },
+  "timeouts": { "startupMs": 120000, "taskMs": 1200000, "modelStepMs": 180000 },
+  "costCap": { "currency": "CNY", "maxTotalTokens": 1000000, "approvedBudget": false }
+}
