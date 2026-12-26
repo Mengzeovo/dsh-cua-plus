@@ -30,7 +30,7 @@ internal static class WindowInputMonitor
         return root != 0 && Win32.GetWindowThreadProcessId(root, out var process) != 0 ? (root, process) : default;
     }
 
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
     internal static void Keyboard(WindowActivity activity, long time, Action<nint, uint, long>? guardSink = null)
     {
         if (!activity.HasInterests && guardSink is null) return;

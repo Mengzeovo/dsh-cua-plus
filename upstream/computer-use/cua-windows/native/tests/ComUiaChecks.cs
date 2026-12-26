@@ -776,6 +776,21 @@ internal static class ComUiaChecks
             live.SetBool(pattern, true).SetBool(UiaIds.ValueIsReadOnly, true); check(Same() == button, "Never write a read-only Edit");
         }
 
+#if CUA_FAST_FORM_GUARD
+        // A veto after resolving the live provider must still prevent the actual COM call.
+        {
+            var provider = new MockValue();
+            var mock = new ReadNodeMockElement().SetPattern(UiaIds.ValuePattern, provider);
+            using var elem = Wrap(mock);
+            var write = elem.ResolveSetValue(WireJson.Parse("\"NEVER-WRITE\""), ctx);
+            ctx.FastFormWrite = () => throw new NativeFailure("BATCH_GUARD_STOPPED", "user-takeover");
+            try { write(); throw new Exception("Missed takeover at live COM write"); }
+            catch (NativeFailure error) when (error.Code == "BATCH_GUARD_STOPPED") { }
+            finally { ctx.FastFormWrite = null; }
+            check(provider.Last is null && mock.PatternCalls == 2, "Last-moment veto leaves live COM provider untouched");
+        }
+#endif
+
         // Exercise the public native action resolvers with in-memory COM providers, not just the action table.
         {
             var first = new MockValue(); var live = new MockValue();

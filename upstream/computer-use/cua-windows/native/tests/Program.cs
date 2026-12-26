@@ -41,7 +41,12 @@ if (args is ["--guard05-admission"])
     Console.WriteLine($"Guard05 candidate admission: {checks} checks passed");
     return;
 }
+#if CUA_FAST_FORM_GUARD
+Guard05AdmissionChecks.Run(Check, Refuses, candidate: true);
+FastFormChecks.Run(Check, Refuses);
+#else
 Guard05AdmissionChecks.Run(Check, Refuses, candidate: false);
+#endif
 
 var editorId = "Fixture.Editor!App";
 var originalPath = Path.GetFullPath("Editor.exe");

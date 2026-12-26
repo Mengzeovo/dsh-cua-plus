@@ -19,7 +19,7 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
     private bool unreadable;
     private readonly bool registered;
     private readonly WindowActivity activity;
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
     internal volatile Action<nint, uint, long>? GuardInputSink;
 #endif
 
@@ -87,7 +87,7 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
         {
             var size = (uint)Marshal.SizeOf<Packet>();
             if (GetRawInputData(message.LParam, RidInput, out var packet, ref size, headerSize) == uint.MaxValue)
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
             {
                 Volatile.Write(ref unreadable, true);
                 GuardInputSink?.Invoke(0, 0, Expand(GetMessageTime()));
@@ -100,7 +100,7 @@ internal sealed class DesktopActivity : Forms.NativeWindow, IDisposable
             {
                 var time = Expand(GetMessageTime());
                 Interlocked.Exchange(ref lastInput, Math.Max(lastInput, time));
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
                 if (packet.Header.Type == 1)
                 {
                     Interlocked.Exchange(ref lastKeyboardInput, Math.Max(lastKeyboardInput, time));

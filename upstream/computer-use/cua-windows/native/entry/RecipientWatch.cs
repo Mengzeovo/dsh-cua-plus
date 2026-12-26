@@ -23,7 +23,7 @@ internal sealed class RecipientWatch : IDisposable
     private readonly RecipientLifetime lifetime;
     private readonly List<nint> hooks = [];
 
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
     internal RecipientWatch(StaDispatcher events, WindowState window, nint recipient, Action<uint, nint>? guardEvent = null)
 #else
     internal RecipientWatch(StaDispatcher events, WindowState window, nint recipient)
@@ -38,7 +38,7 @@ internal sealed class RecipientWatch : IDisposable
         {
             Subscribe(RecipientLifetime.Destroy);
             Subscribe(RecipientLifetime.ParentChanged);
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
             if (guardEvent != null)
             {
                 lifetime.GuardEvent = guardEvent;
@@ -52,9 +52,13 @@ internal sealed class RecipientWatch : IDisposable
 
         void Subscribe(uint kind)
         {
-#if CUA_BATCH_GUARD_HARNESS
-            // Foreground transitions span processes. Show, destroy and parent events stay PID scoped.
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
+            // An owned modal can belong to another process. Only the guard subscribes to these.
+#if CUA_FAST_FORM_GUARD
+            var pid = kind is RecipientLifetime.Foreground or RecipientLifetime.Show ? 0u : window.ProcessId;
+#else
             var pid = kind == RecipientLifetime.Foreground ? 0u : window.ProcessId;
+#endif
             var hook = SetWinEventHook(kind, kind, 0, Callback, pid, 0, 0);
 #else
             // A zero PID would mean all processes. Current() rejects unknown ownership above.

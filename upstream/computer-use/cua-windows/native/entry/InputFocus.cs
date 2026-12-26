@@ -8,7 +8,7 @@ internal sealed class RecipientLifetime(nint window, nint recipient, uint proces
 {
     internal const uint Destroy = 0x8001, ParentChanged = 0x800F;
     private volatile bool expired;
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
     internal const uint Show = 0x8002, Foreground = 0x0003;
     internal Action<uint, nint>? GuardEvent { get; set; }
 #endif
@@ -17,7 +17,7 @@ internal sealed class RecipientLifetime(nint window, nint recipient, uint proces
     {
         if ((kind == Destroy || kind == ParentChanged) && objectId == 0 && childId == 0
             && (handle == window || handle == recipient)) expired = true;
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
         if (objectId == 0 && childId == 0) GuardEvent?.Invoke(kind, handle);
 #endif
     }

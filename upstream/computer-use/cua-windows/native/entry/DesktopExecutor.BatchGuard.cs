@@ -1,5 +1,5 @@
-// Narrow batch-guard request and last-moment dispatch hooks. Test-harness build only; excluded from production helper.
-#if CUA_BATCH_GUARD_HARNESS
+// Shared observation and occupancy. Fast-form builds additionally require a controller and a one-shot WinForms write.
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
 using System.Collections.Concurrent;
 using System.Globalization;
 using System.Text.Json;
@@ -34,9 +34,18 @@ internal sealed partial class DesktopExecutor
         (connection, appHandle, hwnd) => clients.TryGetValue(connection, out var client)
             && client.Apps.TryGetValue(appHandle, out var app)
             && app.Windows.TryGetValue(hwnd, out var window) && window.IsCurrent ? window : null,
+#if CUA_FAST_FORM_GUARD
+        window =>
+        {
+            if (!WindowState.IsOnScreen(window)) return 0;
+            var popup = GetWindow(window, EnabledPopup);
+            return popup == window && !IsWindowEnabled(window) ? 0 : popup;
+        }, SyncGuardInputSink));
+#else
         window => GetWindow(window, EnabledPopup)));
+#endif
 
-    private object ArmBatchGuard(JsonElement parameters)
+    private object ArmBatchGuard(JsonElement parameters, Guid controller)
     {
         var arm = BatchGuard.ParseArmParams(parameters);
         var matches = new List<(ClientState State, WindowState Window)>();
@@ -49,12 +58,19 @@ internal sealed partial class DesktopExecutor
         var selected = BatchGuardTargets.SelectUniqueAuthorized(matches);
         if (!selected.State.App(arm.AppHandle).Snapshots.TryGetValue(arm.Window, out var observed)
             || observed.Id != arm.SnapshotId || !observed.Baseline.Complete
+#if CUA_FAST_FORM_GUARD
+            || observed.Scope != arm.Window || !observed.FullRead || controller == selected.State.Connection
+#endif
             || observed.Windows.Length != 1 || !ReferenceEquals(observed.Windows[0], selected.Window))
             throw new NativeFailure("STALE_SNAPSHOT", "Guard requires the current complete observation of the same window");
         selected.Window.RequireControl();
         _ = desktop.IdleTime(InputEvents.All); // Reject an unavailable Raw Input monitor even for UIA.
         var snapshot = Guards.Arm(new BatchGuardSpec(selected.State.Connection, arm.AppHandle, selected.Window.Id,
+#if CUA_FAST_FORM_GUARD
+            selected.Window.ProcessId, selected.Window, arm.DurationMs, 0, controller),
+#else
             selected.Window.ProcessId, selected.Window, arm.DurationMs, 0),
+#endif
             id => new RecipientWatch(inputThread, selected.Window, arm.Window, (kind, hwnd) =>
             {
                 // Child controls can be shown without a popup. An unreadable root is not safe.
@@ -67,6 +83,16 @@ internal sealed partial class DesktopExecutor
                 finally { SyncGuardInputSink(); }
             }));
         SyncGuardInputSink();
+#if CUA_FAST_FORM_GUARD
+        // A connection can vanish while its watch is being installed, before the lease
+        // exists to receive OnConnectionClosed. Do not return an orphaned active lease.
+        if (!clients.ContainsKey(selected.State.Connection) || !clients.ContainsKey(controller))
+        {
+            Guards.Disarm(snapshot.GuardId);
+            SyncGuardInputSink();
+            throw new NativeFailure("GUARD_TARGET_UNAUTHORIZED", "A required connection was lost during arm");
+        }
+#endif
         return snapshot;
     }
 
@@ -84,16 +110,22 @@ internal sealed partial class DesktopExecutor
         finally { SyncGuardInputSink(); }
     }
 
-    private object GetBatchGuardStatusParam(JsonElement parameters)
+    private object GetBatchGuardStatusParam(JsonElement parameters, Guid controller)
     {
         var (id, _) = ParseGuardControl(parameters, cancel: false);
+#if CUA_FAST_FORM_GUARD
+        Guards.RequireController(controller, id);
+#endif
         try { return Guards.Status(id.ToString("D")) ?? throw new NativeFailure("GUARD_NOT_FOUND", "Guard lease was not found"); }
         finally { SyncGuardInputSink(); }
     }
 
-    private object DisarmBatchGuardParam(JsonElement parameters)
+    private object DisarmBatchGuardParam(JsonElement parameters, Guid controller)
     {
         var (id, _) = ParseGuardControl(parameters, cancel: false);
+#if CUA_FAST_FORM_GUARD
+        Guards.RequireController(controller, id);
+#endif
         try
         {
             var result = (object?)Guards.Disarm(id.ToString("D")) ?? new { guardId = id.ToString("D"), removed = false };
@@ -102,9 +134,12 @@ internal sealed partial class DesktopExecutor
         finally { SyncGuardInputSink(); }
     }
 
-    private object CancelBatchGuardParam(JsonElement parameters)
+    private object CancelBatchGuardParam(JsonElement parameters, Guid controller)
     {
         var (id, p) = ParseGuardControl(parameters, cancel: true);
+#if CUA_FAST_FORM_GUARD
+        Guards.RequireController(controller, id);
+#endif
         try
         {
             Guards.Cancel(id, p.GetProperty("reason").GetString()!, p.GetProperty("category").GetString()!, "task-control");
@@ -135,11 +170,46 @@ internal sealed partial class DesktopExecutor
         return (id, value);
     }
 
+#if CUA_FAST_FORM_GUARD
+    private void CheckFastWrite(ClientState state, NativeRequest request, RequestContext context, nint window, string id)
+    {
+        context.Check();
+        var app = state.App(String(request.Params, "appHandle"));
+        var snapshotId = String(request.Params, "snapshotId");
+        if (!app.Windows.TryGetValue(window, out var target) || !app.Snapshots.TryGetValue(window, out var snapshot)
+            || snapshot.Id != snapshotId || snapshot.Scope != window || !snapshot.FullRead || !snapshot.Baseline.Complete
+            || snapshot.Windows.Length != 1 || !ReferenceEquals(snapshot.Windows[0], target))
+            throw new NativeFailure("STALE_SNAPSHOT", "Fast form requires a complete current window observation");
+        target.RequireControl();
+        _ = desktop.IdleTime(InputEvents.All);
+        var binding = context.BackgroundControl ?? throw WinFormsAction.Changed();
+        binding.Action.RequireRecipient(binding.Watch.Current(), ForegroundSite.Read());
+        context.Check();
+        Guards.CheckDispatch(state.Connection, app.Handle, window, id, request.Method, snapshotId);
+        context.Check();
+    }
+#endif
+
     private async Task<object> GuardPerformAsync(ClientState state, NativeRequest request, RequestContext context, ResolvedOperation operation)
     {
         if (guardsField is not { } guard) return await operation.Perform();
         var direction = OptionalString(request.Params, "direction");
         var business = BatchGuard.IsBusinessMethod(request.Method, direction);
+#if CUA_FAST_FORM_GUARD
+        if (context.GuardId is not { } id)
+        {
+            if (business)
+            {
+                try { guard.BeforeOrdinaryPerform(state.Connection, WindowId(request.Params)); }
+                finally { SyncGuardInputSink(); }
+            }
+            return await operation.Perform();
+        }
+        if (!business || !operation.BackgroundWinForms || context.BackgroundControl is null)
+            throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: safe-background-control-required");
+        var target = BatchGuardTargets.RequireWindowId(request.Params);
+        context.FastFormWrite = () => CheckFastWrite(state, request, context, target, id);
+#endif
         var targetWindow = BatchGuardTargets.OptionalWindowId(request.Params);
         BatchGuardPerformHandle handle;
         try
@@ -166,6 +236,13 @@ internal sealed partial class DesktopExecutor
             }
             return result;
         }
+#if CUA_FAST_FORM_GUARD
+        catch
+        {
+            guard.Cancel(Guid.Parse(id), "action-failed", "result-unknown", "system");
+            throw;
+        }
+#endif
         finally
         {
             guard.ExitPerform(handle);

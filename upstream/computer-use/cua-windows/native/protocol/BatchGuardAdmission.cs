@@ -1,4 +1,4 @@
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
 using System.Text.Json;
 using System.Text.Json.Nodes;
 

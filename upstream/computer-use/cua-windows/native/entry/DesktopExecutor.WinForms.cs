@@ -107,7 +107,16 @@ internal sealed partial class DesktopExecutor
                 {
                     await mta.Invoke(() =>
                     {
+#if CUA_FAST_FORM_GUARD
+                        bool Click(nint child, uint timeout)
+                        {
+                            context.FastFormWrite?.Invoke();
+                            return WinFormsAction.Click(child, timeout);
+                        }
+                        action.Perform(Validate, Check, CursorPosition, ForegroundSite.Read, write, Click,
+#else
                         action.Perform(Validate, Check, CursorPosition, ForegroundSite.Read, write, WinFormsAction.Click,
+#endif
                             context.Config.AxTimeoutMs, () => context.Config.TimeoutMs - (int)context.Elapsed.TotalMilliseconds);
                         return true;
                     }, context.Cancellation);
@@ -121,7 +130,11 @@ internal sealed partial class DesktopExecutor
                 }
                 return completed(target, foreground, true);
             }, ElementSite(app, element, button ? new PointerGesture.Click(1, 0) : new PointerGesture.Move()),
+#if CUA_FAST_FORM_GUARD
+                pin.Dispose) { BackgroundWinForms = true };
+#else
                 pin.Dispose);
+#endif
         }
         catch { pin.Dispose(); throw; }
     }

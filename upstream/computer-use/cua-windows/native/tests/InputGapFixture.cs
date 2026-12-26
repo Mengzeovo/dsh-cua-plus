@@ -20,6 +20,9 @@ internal sealed class RequestContext
     internal NativeConfig Config { get; init; } = new(
         8192, 8192, 5000, 0, 5000, 5000, 1000, 50, 5000, 50,
         new InputGapConfig(null, new InputGapPolicy(1000, 4000, InputEvents.Keyboard), new InputGapPolicy(500, 1000, InputEvents.All)));
+#if CUA_FAST_FORM_GUARD
+    internal Action? FastFormWrite { get; set; }
+#endif
     internal TimeSpan Elapsed => TimeSpan.Zero;
     internal CancellationToken Cancellation => CancellationToken.None;
     internal MtaDispatcher Mta { get; } = new();

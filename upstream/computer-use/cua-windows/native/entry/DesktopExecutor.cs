@@ -66,6 +66,9 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     {
         private Action? cleanup = cleanup;
         internal Func<Task<object>> Perform { get; } = perform;
+#if CUA_FAST_FORM_GUARD
+        internal bool BackgroundWinForms { get; init; }
+#endif
         internal PointerSite? Pointer { get; } = pointer;
         public void Dispose() => Interlocked.Exchange(ref cleanup, null)?.Invoke();
     }
@@ -79,7 +82,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     private static PointerSite? ElementSite(AppState app, ElementReference element, PointerGesture gesture) =>
         element.ObservedCenter is { } center ? new(app, element.Window, null, new(element.Window.Id, center.X, center.Y, gesture)) : null;
 
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
     internal void Connect(ClientState state, NativeConfig config)
     {
         activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
@@ -97,7 +100,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
         Action<NativeFailure> reportFailure)
     {
         cancellation.ThrowIfCancellationRequested();
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
         if (request.Method == "armBatchGuard")
         {
             // Read the same client/window/snapshot maps as getState, under its desktop slot.
@@ -107,14 +110,14 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 return await inputThread.Invoke(_ =>
                 {
                     cancellation.ThrowIfCancellationRequested();
-                    return ArmBatchGuard(request.Params);
+                    return ArmBatchGuard(request.Params, state.Connection);
                 }, CancellationToken.None);
             }
             finally { queue.Release(); }
         }
-        if (request.Method == "getBatchGuardStatus") return GetBatchGuardStatusParam(request.Params);
-        if (request.Method == "disarmBatchGuard") return DisarmBatchGuardParam(request.Params);
-        if (request.Method == "cancelBatchGuard") return CancelBatchGuardParam(request.Params);
+        if (request.Method == "getBatchGuardStatus") return GetBatchGuardStatusParam(request.Params, state.Connection);
+        if (request.Method == "disarmBatchGuard") return DisarmBatchGuardParam(request.Params, state.Connection);
+        if (request.Method == "cancelBatchGuard") return CancelBatchGuardParam(request.Params, state.Connection);
 #endif
         if (request.Method == "takeWindowActivity")
         {
@@ -123,7 +126,13 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 .Select(row => new { appHandle = row.AppHandle, windowId = row.WindowId, source = row.Source }).ToArray();
         }
         var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs, inputThread);
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_FAST_FORM_GUARD
+        if (guardsField != null || OptionalString(request.Params, "snapshotId")?.StartsWith("fast:", StringComparison.Ordinal) == true)
+        {
+            request = Guards.BindFastRequest(state.Connection, request, out var guardId);
+            context.GuardId = guardId;
+        }
+#elif CUA_BATCH_GUARD_HARNESS
         if (guardsField is { } guard && BatchGuard.IsBusinessMethod(request.Method, OptionalString(request.Params, "direction")))
             context.GuardId = guard.CaptureRequestGuard(state.Connection, BatchGuardTargets.OptionalWindowId(request.Params));
 #endif
@@ -181,7 +190,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var current = site.Window.Geometry(site.App, context);
                 OperationPrepare.RequireUnchanged(prepared.Pixels, prepared.Dpi, current.Pixels, current.Dpi);
             },
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
             operation => guardsField is null ? operation.Perform() : GuardPerformAsync(state, request, context, operation));
 #else
             operation => operation.Perform());
@@ -536,7 +545,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
 
     internal async Task ReleaseConnection(ClientState state, int graceMs)
     {
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
         clients.TryRemove(state.Connection, out _);
         guardsField?.OnConnectionClosed(state.Connection);
         SyncGuardInputSink();

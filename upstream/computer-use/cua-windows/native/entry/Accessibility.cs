@@ -9,7 +9,12 @@ namespace DeepSeek.Cua.Windows;
 /// <summary>A retained element of a snapshot. <c>ObservedCenter</c> is the center of its bounding rectangle in the
 /// physical pixels of its window when the snapshot was read, or null when it had no bounds.</summary>
 internal sealed record ElementReference(IUiaElement Element, WindowState Window, (double X, double Y)? ObservedCenter);
-internal sealed record Snapshot(string Id, nint Scope, WindowState[] Windows, IReadOnlyDictionary<string, ElementReference> Elements, SnapshotBaseline Baseline, SnapshotResources Resources);
+internal sealed record Snapshot(string Id, nint Scope, WindowState[] Windows, IReadOnlyDictionary<string, ElementReference> Elements, SnapshotBaseline Baseline, SnapshotResources Resources)
+{
+#if CUA_FAST_FORM_GUARD
+    internal bool FullRead { get; init; }
+#endif
+}
 
 internal static class Accessibility
 {
@@ -182,7 +187,12 @@ internal static class Accessibility
             if (!descriptions.Windows.Any(window => window.Id == selected))
                 throw new NativeFailure("WINDOW_CHANGED", "The selected window disappeared during observation; read fresh application state");
             var baseline = new SnapshotBaseline(complete, selected, target.Id, targets.Length, afterMetrics, rootRuntimeId, scrollGeneration, actionGeneration);
-            var snapshot = new Snapshot(Guid.NewGuid().ToString("N"), selected, targets, elements, baseline, snapshotResources!);
+            var snapshot = new Snapshot(Guid.NewGuid().ToString("N"), selected, targets, elements, baseline, snapshotResources!)
+            {
+#if CUA_FAST_FORM_GUARD
+                FullRead = !showDiff && complete,
+#endif
+            };
             var tree = usedFastPath
                 ? NotificationBatch.EmptyMessage
                 : DiffFastPath.FormatWalkedTree(

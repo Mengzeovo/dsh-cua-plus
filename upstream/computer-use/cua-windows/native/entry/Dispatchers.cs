@@ -167,8 +167,11 @@ internal sealed class RequestContext(NativeConfig config, CancellationToken canc
     internal TimeSpan Elapsed => clock.Elapsed;
     internal NativeConfig Config { get; } = config;
     internal CancellationToken Cancellation { get; } = cancellation;
-#if CUA_BATCH_GUARD_HARNESS
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
     internal string? GuardId { get; set; }
+#endif
+#if CUA_FAST_FORM_GUARD
+    internal Action? FastFormWrite { get; set; }
 #endif
     internal MtaDispatcher Mta { get; } = mta;
     internal StaDispatcher Sta { get; } = sta;

@@ -415,6 +415,9 @@ internal sealed partial class ComUiaElement : IUiaElement, IDisposable
                     context.Ax(() => UiaComErrors.Call(() =>
                     {
                         BeforeValueWrite();
+#if CUA_FAST_FORM_GUARD
+                        context.FastFormWrite?.Invoke();
+#endif
                         live.Value.SetValue(text);
                         return true;
                     }));
@@ -439,6 +442,9 @@ internal sealed partial class ComUiaElement : IUiaElement, IDisposable
         }
         return () =>
         {
+#if CUA_FAST_FORM_GUARD
+            if (context.FastFormWrite != null) throw new NativeFailure("BATCH_GUARD_STOPPED", "RangeValue is not a fast-form edit");
+#endif
             using var live = RequireCurrentPattern<IUIAutomationRangeValuePattern>(UiaIds.RangeValuePattern, typeof(IUIAutomationRangeValuePattern).GUID, context);
             context.Ax(() => UiaComErrors.Call(() => { live.Value.SetValue(number); return true; }));
         };
