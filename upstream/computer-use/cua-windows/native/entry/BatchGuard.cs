@@ -174,9 +174,14 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         var baselineFg = spec.BaselineForegroundRoot != 0 ? spec.BaselineForegroundRoot : hooks.ForegroundRoot();
         if (baselineFg == 0)
             throw new NativeFailure("GUARD_FOREGROUND_UNKNOWN", "Baseline foreground window cannot be verified");
-        if (spec.ControlConnection != default && (!Independent(spec.Window, baselineFg)
-            || hooks.EnabledPopup?.Invoke(spec.Window) != spec.Window))
-            throw new NativeFailure("GUARD_FOREGROUND_UNSAFE", "An independent background target without an owned popup is required");
+        if (spec.ControlConnection != default)
+        {
+            if (!Independent(spec.Window, baselineFg))
+                throw new NativeFailure("GUARD_FOREGROUND_UNSAFE", "An independent background target is required");
+            var popup = hooks.EnabledPopup?.Invoke(spec.Window) ?? 0;
+            if (popup == 0) throw new NativeFailure("GUARD_POPUP_UNKNOWN", "Cannot verify the background target");
+            if (popup != spec.Window) throw new NativeFailure("GUARD_POPUP_PRESENT", "Target has a popup");
+        }
         lock (gate)
         {
             var now = hooks.NowMs();

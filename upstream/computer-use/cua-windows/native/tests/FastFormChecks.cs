@@ -21,6 +21,11 @@ internal static class FastFormChecks
         foreground = 203; // Owned modal is not an independent foreground.
         refuses(() => guard.Arm(spec), "GUARD_FOREGROUND_UNSAFE");
         foreground = 101;
+        popup = 203;
+        refuses(() => guard.Arm(spec), "GUARD_POPUP_PRESENT");
+        popup = 0;
+        refuses(() => guard.Arm(spec), "GUARD_POPUP_UNKNOWN");
+        popup = 202;
         var id = guard.Arm(spec).GuardId;
         guard.OnConnectionClosed(Guid.NewGuid());
         check(guard.Status(id) is { Active: true }, "An unrelated disconnect is harmless");
