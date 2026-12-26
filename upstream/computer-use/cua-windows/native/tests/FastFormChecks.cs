@@ -8,6 +8,17 @@ internal static class FastFormChecks
 {
     internal static void Run(Action<bool, string> check, Action<Action, string> refuses)
     {
+        // GW_ENABLEDPOPUP can be NULL even for an enabled, visible top-level WinForms target.
+        nint Probe(nint hint, bool enabled, bool complete, params (nint Window, nint Root)[] visible) =>
+            BatchGuard.VerifiedPopup(202, hint, enabled, complete, visible);
+        check(Probe(0, true, true, (101, 101), (202, 202)) == 202, "NULL popup hint requires a complete independent observation");
+        check(Probe(0, true, true, (202, 202), (203, 202)) == 203, "An owned dialog blocks even if the popup hint is NULL");
+        check(Probe(202, true, true, (202, 202), (203, 202)) == 203, "A self hint cannot hide a visible dialog");
+        check(Probe(0, false, true, (202, 202)) == 0, "A disabled owner blocks");
+        check(Probe(0, true, false, (202, 202)) == 0, "An incomplete enumeration blocks");
+        check(Probe(0, true, true, (101, 101)) == 0, "Target missing from the current desktop");
+        check(Probe(0, true, true, (202, 202), (101, 0)) == 0, "Unknown ownership blocks");
+        check(Probe(203, true, true, (202, 202)) == 203, "An unresolved native popup is never cleared by enumeration");
         var owner = Guid.NewGuid();
         var controller = Guid.NewGuid();
         object target = new();

@@ -37,9 +37,15 @@ internal sealed partial class DesktopExecutor
 #if CUA_FAST_FORM_GUARD
         window =>
         {
-            if (!WindowState.IsOnScreen(window)) return 0;
-            var popup = GetWindow(window, EnabledPopup);
-            return popup == window && !IsWindowEnabled(window) ? 0 : popup;
+            if (!WindowState.IsOnScreen(window) || !IsWindowEnabled(window)) return 0;
+            var hint = GetWindow(window, EnabledPopup);
+            var visible = new List<(nint Window, nint Root)>();
+            bool complete = Win32.EnumWindows((hwnd, _) =>
+            {
+                if (Win32.IsWindowVisible(hwnd)) visible.Add((hwnd, Win32.GetAncestor(hwnd, 3)));
+                return true;
+            }, 0);
+            return BatchGuard.VerifiedPopup(window, hint, IsWindowEnabled(window) && WindowState.IsOnScreen(window), complete, visible);
         }, SyncGuardInputSink));
 #else
         window => GetWindow(window, EnabledPopup)));

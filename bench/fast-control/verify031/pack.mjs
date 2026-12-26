@@ -23,17 +23,6 @@ export function formSource(source, feature) {
   assert.ok(features.includes(feature))
   const button = 'MakeButton("submitB", "B确认提交", 20, 80, delegate { }, mainForm);'
   assert.equal(source.split(button).length, 2)
-  const pulse = 'Emit("pulse", "Sample", role, Handle, Handle, null, fg);'
-  assert.equal(source.split(pulse).length, 2)
-  const probe = [
-    "IntPtr popup = GetWindow(Handle, 6);",
-    "var nameBuffer = new StringBuilder(128);",
-    "GetClassName(popup, nameBuffer, nameBuffer.Capacity);",
-    "string diagnostic = \",\\\"popupClass\\\":\" + Q(nameBuffer.ToString()) + \",\\\"popupSame\\\":\" + Flag(popup == Handle) + \",\\\"popupVisible\\\":\" + Flag(IsWindowVisible(popup)) + \",\\\"rootIsSelf\\\":\" + Flag(GetAncestor(Handle,3)==Handle) + \",\\\"rootIsForeground\\\":\" + Flag(GetAncestor(fg,3)==Handle);",
-    "Emit(\"pulse\", \"Sample\", role, Handle, Handle, diagnostic, fg);",
-  ].join('\n')
-  source = source.replace(pulse, probe).replace('const int GA_ROOT = 2;',
-    '[DllImport("user32.dll", CharSet=CharSet.Unicode)] static extern int GetClassName(IntPtr hwnd, StringBuilder s, int count); const int GA_ROOT = 2;')
   if (feature === 'missing-receipt') return source
   if (feature === 'delayed') {
     const event = 'Emit(name, "TextChanged",'

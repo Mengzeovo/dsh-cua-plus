@@ -547,6 +547,25 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         return lease;
     }
 
+#if CUA_FAST_FORM_GUARD
+    // A NULL GW_ENABLEDPOPUP alone proves nothing. Require an independent complete list,
+    // including the target itself, and reject any visible member of its ownership chain.
+    internal static nint VerifiedPopup(nint window, nint hint, bool enabled, bool complete,
+        IEnumerable<(nint Window, nint Root)> visible)
+    {
+        if (!enabled || !complete) return 0;
+        if (hint != 0 && hint != window) return hint;
+        bool found = false;
+        foreach (var item in visible)
+        {
+            if (item.Root == 0) return 0;
+            if (item.Window == window) found = item.Root == window;
+            else if (item.Root == window) return item.Window;
+        }
+        return found ? window : 0;
+    }
+#endif
+
     private bool Independent(nint window, nint foreground)
     {
         var root = hooks.RootOwnerOf(foreground);
