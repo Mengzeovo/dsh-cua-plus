@@ -22,7 +22,7 @@ root.provide('systemPrompt', { tools: () => () => {}, section: () => () => {}, g
 root.provide('sandbox', {})
 root.provide('sandboxPolicy', { defaultMode: undefined, resolve: () => ({ mode: 'danger-full-access', workspaceRoot: process.cwd() }) })
 root.provide('workingDirectory', { ensure: async () => process.cwd() })
-root.provide('agents', { list: () => [agent] })
+root.provide('agents', { list: () => [agent], get: id => id === agent.id ? agent : undefined })
 await root.plugin(Tools)
 await root.plugin((await load('dsh-fs-local')).default)
 await root.plugin((await load('dsh-subprocess-local')).default)
@@ -82,7 +82,7 @@ const hooks = registerHooks({ resolve(spec, context, next) {
 const { bindCua } = await import('../../../fast-control/forms/host-dispatch.mjs')
 hooks.deregister()
 let form
-root.tools.register(tool('cua_fast_form', async (_, exec) => {
+const disposeProbe = root.tools.register(tool('cua_fast_form', async (_, exec) => {
   form = exec
   const call = bindCua(root, exec)
   assert.deepEqual(await call('getState', observe, exec.signal), state)
@@ -129,6 +129,10 @@ if (dedicated) {
   assert.equal(results[0].parent.token, form.token)
   assert.equal(results[0].parent.host, form.host)
 }
+disposeProbe()
+disposition = 'allow'
+const { checkLoop } = await import('./loop.mjs')
+await checkLoop({ root, agent, registry, dedicated, load, resolve, tool, bindCua, events, ToolStep })
 if (dedicated) await root.ptcRuntime.release(agent)
 await scope.dispose()
 await runtime.dispose()
