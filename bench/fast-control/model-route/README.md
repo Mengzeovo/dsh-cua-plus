@@ -3,6 +3,29 @@
 本目录交付 v0.3.0 工单 `02-model-route` 的已授权实施部分：无桌面权限的受限模型判断入口，在隔离的真实 DSH `0.3.0-rc.4` Host 中实际加载插件与 `LlmRuntime` 验证。
 Windows 提供方按需接入宿主判断服务，不注册模型可见工具。启动不调用模型，不读取凭据，不改变主会话选模。
 
+## v0.3.1 宿主专用订阅入口（取代下方旧版 Windows 手工 grant 说明）
+
+当前 `installTaskModelRoute(ctx)` 只挂内部管理器；缺少宿主 `cuaSubscription` 时 `authorizeTask()` 返回 `SUBSCRIPTION_UNAVAILABLE`。目录可见、宿主白名单、工具自报 grant、主模型选路或平台订阅登录均不足以证明订阅专用。只有未绑定的离线契约测试才允许自建 grant。
+
+在独立、已授权且无桌面能力的 rc.4 宿主，先挂真实 `LlmRuntime`、注册 Agent 和 `subagentModelSelection` 策略。独立宿主负责配置如下端口，**不得在日用宿主上替换已有提供方**：
+
+```js
+import { createLockedSubscription } from '../../../fast-control/model-route/subscription.mjs'
+import { LlmAdapter, attributionHeaders } from '@deepseek-ai/dsh-llm'
+const port = createLockedSubscription({ llm: root.llm, LlmAdapter, attributionHeaders, route, transport, approvalFor })
+const release = root.provide('cuaSubscription', port)
+// ... 独立试验或经准入的任务；停止时 release(); port.close()。
+```
+
+- `route` 只能为 `huoshan/deepseek-v4.1-flash-1214` 或 `kimi-coding/k3.2-flash` 对应的 `{ provider, model }`，仅 `low`。每个端口绑定一个独占适配器；占用时注册失败，不能换默认路线。
+- `transport` 是隔离宿主提供的可信单次传输能力，非工具配置。必须给出 `endpoint`（见 `endpointFor(route)`）、`billing: "subscription-only"`、`credential: "isolated-temporary"`、`fallback: false`、`retries: 0` 和 `post(url, init) → Promise<Response>`。由宿主在该边界保证已获准的临时订阅凭据、拒绝一切环境和超额回退、原样传递 abort 和禁重定向、限制请求总数、执行单次 POST，并核对独立收件记录。插件不读取凭据，不提供默认 fetch，不修改全局网络环境。**标志是宿主承诺，不是外部服务的订阅凭证或计费证据**；不具备此能力时请勿注入。
+- `approvalFor({ agent, taskId, route, purpose })` 同步取该 Agent、该任务、该用途的人审许可；缺失返回 `undefined`。必须是作用域内稳定、可撤回的 `{ approved: true, permissionId, expiresAtMs, route, endpoint, reasoningEffort: "low", purpose }`，另加对应前置证据：`pilot` 需 `pilotApproved: true`，`bakeoff` 需 `verified02: true`，`execute` 需 `admitted04: true`。不得由 Agent 或工具设置审批结果。每个权限 ID 在同一服务实例只签发一次；跨实例、重启、配额和批准顺序由受信宿主统一管理。
+- `runIsolatedPilot({ host, agent, signal, route })`（本目录 `pilot.mjs`）只跑预登记单路线合成 S1 连续两判、S2 新任务一判。授权方必须确认两路线顺序、合计 ≤6、每路线 ≤3 与一次性额度，不得自动续跑或换线。工单 04 请见 [独立比选](../bakeoff/README.md)。
+- 07：先 `const approval = service.authorizeTask({ taskId, agent, signal, route })`，仅在 `approval.ok` 时传原始 `approval.grant` 和相同的 `taskId, agent, signal` 给 `startTask`。单任务最多两判；只交出脱敏候选，收到 `choose` 后和每次实际写入前同步检查 `session.isAuthorized()`，仍必须独立复核桌面授权和现场。终态 `session.close()`。撤权、授权到期、关闭、无效、超时、交回和停止均不能继续。
+- `session.audit()` 逐判记录 `firstTextMs`（非空可见文字）、`durationMs`（至校验完或失败）、输入输出 token（未知为 null）、`dedicatedRequests`（进入专用传输的次数，不是流片数量，更非远端收费确认）。`session.status().dedicatedRequests` 为本任务已结算判断之和。
+
+真实隔离宿主回归使用进程内模拟 POST/SSE，不是远程模型验证。实测前必须另有明确许可与真实专用绑定。下方保留 v0.3.0 离线接缝的兼容性说明。
+
 ## 1. 文件与运行入口
 
 | 路径 | 作用 |

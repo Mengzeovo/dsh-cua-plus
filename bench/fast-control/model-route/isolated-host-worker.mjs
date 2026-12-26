@@ -128,7 +128,13 @@ const main = async () => {
   }, { global: true })
 
   eq(pluginMod.inject, ['llm'], '插件仅声明 llm 依赖')
-  const pluginFiber = root.plugin(pluginMod, { dedicatedRequestCounter: () => offlineModel.promptRequests.length })
+  // Explicit unbound fixture; both public plugin entry points always bind the registered Agent.
+  const { createModelRouteManager } = await import(new URL('./index.mjs', pluginUrl).href)
+  const pluginFiber = root.plugin({ name: 'offline-contract', inject: ['llm'], apply(ctx) {
+    const manager = createModelRouteManager(ctx, { dedicatedRequestCounter: () => offlineModel.promptRequests.length })
+    ctx.provide('fastModelRoute', manager)
+    ctx.effect(() => () => manager.close(), 'offline.close')
+  } })
   await pluginFiber
   let service
   const consumerFiber = root.plugin({
@@ -302,32 +308,84 @@ const main = async () => {
   const scope = createScope(root, agent)
   agent.ctx = scope.ctx
   root.provide('agents', { get: id => id === agent.id ? agent : undefined })
+  const lockedRoute = { provider: 'huoshan', model: 'deepseek-v4.1-flash-1214' }
+  const lockedPolicy = [lockedRoute]
+  await policyFiber.update({ enabled: true, allowedModels: lockedPolicy })
+  const endpoint = 'https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions'
+  const posts = []
+  const transport = {
+    endpoint, billing: 'subscription-only', credential: 'isolated-temporary', fallback: false, retries: 0,
+    async post(url, init) {
+      for (const [key, value] of Object.entries(llmMod.attributionHeaders())) eq(init.headers[key], value, 'DSH 请求归属')
+      const body = JSON.parse(init.body)
+      eq([url, init.method, init.redirect], [endpoint, 'POST', 'error'])
+      eq([body.model, body.reasoning_effort, body.tools], [lockedRoute.model, 'low', undefined])
+      const data = JSON.parse(body.messages.at(-1).content)
+      posts.push(data)
+      if (offlineModel.behavior.state.mode === 'slow') await sleep(100)
+      const index = data.candidates.findIndex(candidate => candidate.label === '核对文号')
+      const content = JSON.stringify({ action: 'choose', candidateId: data.candidates[Math.max(0, index)].candidateId })
+      const returnedModel = offlineModel.behavior.state.mode === 'wrong-model' ? 'wrong' : body.model
+      const frame = { model: returnedModel, choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }], usage: { prompt_tokens: 33, completion_tokens: 10 } }
+      return new Response('data: ' + JSON.stringify(frame) + '\n\ndata: [DONE]\n\n', { headers: { 'content-type': 'text/event-stream' } })
+    },
+  }
+  const { createLockedSubscription } = await import(new URL('./subscription.mjs', pluginUrl).href)
+  const permission = { approved: true, purpose: 'execute', admitted04: true, permissionId: 'isolated-test',
+    expiresAtMs: Date.now() + 60000, route: lockedRoute, reasoningEffort: 'low', endpoint }
+  const port = createLockedSubscription({ llm: root.llm, LlmAdapter, attributionHeaders: llmMod.attributionHeaders, route: lockedRoute, transport,
+    approvalFor: ({ taskId }) => ({ ...permission, permissionId: taskId }) })
+  const releasePort = root.provide('cuaSubscription', port)
   const binding = root.plugin({ name: 'cua-route-binding', apply: pluginMod.installTaskModelRoute })
   await binding
   await waitFor(() => Boolean(root.get('fastModelRoute')))
   const live = root.get('fastModelRoute')
   const controller = new AbortController()
-  const request = { taskId: 'bound-02', agent, signal: controller.signal, grant: makeGrant('flash-lite-synth') }
+  const request = { taskId: 'bound-02', agent, signal: controller.signal, route: lockedRoute }
   const decision = { subgoal: '选择页面中的下载记录', candidates: [{ role: 'tab', label: '下载记录' }, { role: 'tab', label: '最近浏览' }] }
-  const n = promptCount()
-  const start = overrides => root.get('fastModelRoute').startTask({ ...request, ...overrides })
+  const n = posts.length
+  let taskSeq = 0
+  const start = overrides => {
+    const service = root.get('fastModelRoute')
+    const params = { ...request, taskId: `case-${++taskSeq}`, ...overrides }
+    const approval = service.authorizeTask(params)
+    return service.startTask({ ...params, grant: approval.grant, ...overrides })
+  }
   const absent = start({ grant: undefined })
   eq((await absent.judge(decision)).outcome, 'refused', '未授权不外发')
   const impostor = start({ agent: { ...agent }, mainRoute })
   eq((await impostor.judge(decision)).outcome, 'refused', '相同 id 不能冒充注册 Agent')
-  selected = request.grant.route
+  selected = lockedRoute
   const same = start({ mainRoute })
-  eq((await same.judge(decision)).code, 'NON_MAIN_ROUTE_REQUIRED', '宿主模型快照优先于传入的 mainRoute')
+  eq((await same.judge(decision)).outcome, 'refused', '宿主模型快照优先于传入的 mainRoute')
   same.close()
   selected = mainRoute
-  eq(promptCount(), n, '缺权限、假身份、伪造主模型均零请求')
-  const task = live.startTask(request)
+  eq(posts.length, n, '缺权限、假身份、伪造主模型均零请求')
+  const allowed = live.authorizeTask(request)
+  ok(allowed.ok, allowed.code)
+  const task = live.startTask({ ...request, grant: allowed.grant })
+  eq((await live.startTask({ ...request, grant: allowed.grant }).judge(decision)).outcome, 'refused', '已消费授权不可复用')
   const initialDecision = await task.judge(decision)
   eq(initialDecision.proposal?.candidateIndex, 0, '插件入口按宿主主路线识别非主模型')
   eq((await task.judge(decision)).proposal?.candidateIndex, 0, '相同任务的第二次判断')
-  eq(promptCount(), n + 2)
-  eq(offlineModel.promptRequests.at(-1).hasTools, false, '判断模型没有工具')
-  eq(offlineModel.promptRequests.at(-1).sessionId, null)
+  eq(posts.length, n + 2)
+  eq(posts[1].priorDecisions.length, 1)
+  eq(initialDecision.usage, { inputTokens: 33, outputTokens: 10 })
+  ok(task.audit()[0].firstTextMs >= 0 && task.audit()[0].firstTextMs <= task.audit()[0].durationMs)
+  eq(initialDecision.dedicatedRequests, 1)
+  eq(task.isAuthorized(), true, '用完两次判断仍可在派发前复核')
+  eq(task.status().dedicatedRequests, 2)
+  eq(task.audit().map(a => a.taskId), ['bound-02', 'bound-02'])
+  const denied = start({})
+  permission.admitted04 = false
+  eq(denied.isAuthorized(), false, '建议后撤回准入阻止写入')
+  permission.admitted04 = true
+  eq(denied.isAuthorized(), false, '已撤回的许可不能复活')
+  const expired = start({})
+  const expiry = permission.expiresAtMs
+  permission.expiresAtMs = Date.now() - 1
+  eq(expired.isAuthorized(), false, '许可过期不能再派发')
+  permission.expiresAtMs = expiry
   eq(selected, mainRoute, '不切换原会话模型')
   controller.abort()
   eq((await task.judge(decision)).outcome, 'cancelled', '任务已结束不得复用')
@@ -335,19 +393,20 @@ const main = async () => {
   offlineModel.behavior.state.mode = 'slow'
   const changed = open()
   const late = changed.judge(decision)
-  await waitFor(() => promptCount() === n + 3)
-  selected = request.grant.route
+  await waitFor(() => posts.length === n + 3)
+  selected = lockedRoute
   eq((await late).outcome, 'cancelled', '模型切换时丢弃旧任务在途结果')
   selected = mainRoute
   eq((await changed.judge(decision)).code, 'GRANT_REVOKED', '切回后仍须重新授权')
   const removed = open()
-  await policyFiber.update({ enabled: false, allowedModels: policyRoute })
+  await policyFiber.update({ enabled: false, allowedModels: lockedPolicy })
+  eq(removed.isAuthorized(), false, '宿主策略撤下后不能写入')
   eq((await removed.judge(decision)).code, 'SESSION_CLOSED', '策略重载撤下旧服务')
   const disabled = start({ signal: new AbortController().signal })
-  eq((await disabled.judge(decision)).outcome, 'cancelled', '新服务遵守关闭的策略')
-  await policyFiber.update({ enabled: true, allowedModels: policyRoute })
+  eq((await disabled.judge(decision)).outcome, 'refused', '新服务遵守关闭的策略')
+  await policyFiber.update({ enabled: true, allowedModels: lockedPolicy })
   eq((await removed.judge(decision)).code, 'SESSION_CLOSED', '重新启用白名单不复活旧许可')
-  eq(promptCount(), n + 3)
+  eq(posts.length, n + 3)
   offlineModel.behavior.state.mode = 'normal'
   const chooseOnce = async () => {
     const t = open()
@@ -356,26 +415,59 @@ const main = async () => {
     eq(result.outcome, 'proposal')
     return result.proposal.candidateId
   }
+  permission.purpose = 'pilot'
+  permission.pilotApproved = true
+  permission.admitted04 = false
+  const { runIsolatedPilot } = await import('./pilot.mjs')
+  const pilot = await runIsolatedPilot({ host: root, agent, route: lockedRoute, signal: new AbortController().signal })
+  eq(pilot.correct, 3, '两连判和新任务隔离')
+  eq(posts.slice(-3).map(p => p.priorDecisions.length), [0, 1, 0])
+  const replay = await runIsolatedPilot({ host: root, agent, route: lockedRoute, signal: new AbortController().signal })
+  eq(replay.requests, 0, '同一预登记许可不能重复测试')
+  permission.purpose = 'bakeoff'
+  permission.verified02 = true
+  const { runIsolatedBakeoff } = await import('../bakeoff/bakeoff.mjs')
+  const contrast = await runIsolatedBakeoff({ host: root, agent, route: lockedRoute, signal: new AbortController().signal, runId: 'synthetic', split: 'debug' })
+  eq(contrast.groups[0].requests, 2)
+  eq(contrast.groups[0].inputTokens, 66)
+  eq(contrast.admitted, [])
+  permission.purpose = 'execute'
+  permission.admitted04 = true
   const beforeReload = await chooseOnce()
-  await policyFiber.update({ enabled: false, allowedModels: policyRoute })
-  await policyFiber.update({ enabled: true, allowedModels: policyRoute })
+  await policyFiber.update({ enabled: false, allowedModels: lockedPolicy })
+  await policyFiber.update({ enabled: true, allowedModels: lockedPolicy })
   ok((await chooseOnce()) !== beforeReload, '两次重新挂载后的相同候选不得复用旧编号')
   offlineModel.behavior.state.mode = 'slow'
-  const sent = promptCount()
+  permission.timeoutMs = 15
+  const timedOut = open()
+  eq((await timedOut.judge(decision)).outcome, 'timeout')
+  eq(timedOut.isAuthorized(), false, '超时后不得继续派发')
+  delete permission.timeoutMs
+  offlineModel.behavior.state.mode = 'wrong-model'
+  const mismatch = open()
+  ok((await mismatch.judge(decision)).outcome !== 'proposal', '模型回显不符不能收取建议')
+  eq(mismatch.isAuthorized(), false)
+  transport.fallback = true
+  eq((await open().judge(decision)).outcome, 'refused', '禁止回退开关')
+  transport.fallback = false
+  offlineModel.behavior.state.mode = 'slow'
+  const sent = posts.length
   const abort = new AbortController()
   const interrupted = start({ signal: abort.signal }).judge(decision)
-  await waitFor(() => promptCount() === sent + 1)
+  await waitFor(() => posts.length === sent + 1)
   abort.abort()
   eq((await interrupted).outcome, 'cancelled', '任务取消阻止在途返回')
   const inFlight = open()
   const pending = inFlight.judge(decision)
-  await waitFor(() => promptCount() === sent + 2)
+  await waitFor(() => posts.length === sent + 2)
   await scope.dispose()
   eq((await pending).outcome, 'cancelled', 'Agent 的作用域销毁后立即取消判断')
   eq(inFlight.status().inFlight, 0)
   offlineModel.behavior.state.mode = 'normal'
   await binding.dispose()
   eq(root.get('fastModelRoute'), undefined, '插件退出释放判断入口')
+  releasePort()
+  port.close()
 
   eq(mainModel.prepareCount, 0, '主模型适配器 prepareCall 计数保持 0')
   eq(mainModel.promptRequests.length, 0, '结束前再次核实主模型适配器 prompt 计数为 0')

@@ -10,12 +10,12 @@ export const inject = ['llm']
  * 本插件不读取、不修改任何全局模型设置，不注册工具，不替换主会话模型。
  */
 export function apply(ctx, config = {}) {
-  const manager = createModelRouteManager(ctx, config)
+  const manager = createModelRouteManager(ctx, { bindAgent: true, subscription: config.subscription })
   ctx.provide('fastModelRoute', manager)
   ctx.effect(() => () => { manager.close() }, 'fastModelRoute.close')
 }
 
 /** Host only: the Windows provider never registers a model-facing tool or selects a default route. */
-export function installTaskModelRoute(ctx) {
-  ctx.inject(['agents', 'llm', 'subagentModelSelection'], host => apply(host, { bindAgent: true }))
+export function installTaskModelRoute(ctx, { subscription } = {}) {
+  ctx.inject(['agents', 'llm', 'subagentModelSelection'], host => apply(host, { subscription }))
 }

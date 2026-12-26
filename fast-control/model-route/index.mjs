@@ -1,4 +1,8 @@
+import { endpointFor } from './subscription.mjs'
+
 const utf8 = (s) => new TextEncoder().encode(s).byteLength
+
+const tokenCount = value => Number.isSafeInteger(value) && value >= 0 ? value : null
 
 const HARD_LIMITS = Object.freeze({ maxInputBytes: 16384, maxOutputTokens: 1024, timeoutMs: 60000, maxHistoryTurns: 4, maxCandidates: 32, maxCalls: 1000 })
 const DEFAULT_MAX_CALLS = 32
@@ -207,6 +211,8 @@ function requestCloseIterator(iterator) {
   }
 }
 
+// A policy reload must not mint another two calls from the same live permission.
+const issuedByPort = new WeakMap()
 export function createModelRouteManager(host, options = {}) {
   const sessions = new Set()
   const resolvePolicy = options.policyResolver ?? defaultHostPolicyResolver(host)
@@ -225,7 +231,56 @@ export function createModelRouteManager(host, options = {}) {
     return now !== null && since !== null && now >= since ? now - since : null
   }
   let managerClosed = false
+  const subscription = () => options.subscription ?? host.get?.('cuaSubscription')
+  const grants = new WeakMap()
   const manager = {
+    authorizeTask({ agent, taskId, signal, route } = {}) {
+      const refuse = code => ({ ok: false, code })
+      try {
+        const port = subscription()
+        if (managerClosed || options.bindAgent !== true || typeof port?.prepareLockedCall !== 'function' || typeof port.approvalFor !== 'function') return refuse('SUBSCRIPTION_UNAVAILABLE')
+        if (!safeLabel(taskId) || !(signal instanceof AbortSignal) || signal.aborted || !agent?.id || host.agents.get(agent.id) !== agent) return refuse('TASK_NOT_AUTHORIZED')
+        if (!endpointFor(route) || (route.reasoningEffort !== undefined && route.reasoningEffort !== 'low')) return refuse('ROUTE_NOT_ALLOWED')
+        const target = Object.freeze({ provider: route.provider, model: route.model })
+        const purpose = options.purpose ?? 'execute'
+        if (!['bakeoff', 'pilot', 'execute'].includes(purpose)) return refuse('INVALID_PURPOSE')
+        const permitted = a => purpose === 'pilot' ? a?.pilotApproved === true :
+          purpose === 'execute' ? a?.admitted04 === true : a?.verified02 === true
+        const request = Object.freeze({ agent, taskId, route: target, purpose })
+        const current = { ...agent.model.current() }
+        if (!current?.provider || !current.model || (current.provider === target.provider && current.model === target.model)) return refuse('NON_MAIN_ROUTE_REQUIRED')
+        const approval = port.approvalFor(request)
+        if (!permitted(approval)) return refuse({ execute: 'BAKEOFF_NOT_ADMITTED',
+          bakeoff: 'MODEL_ROUTE_NOT_VERIFIED', pilot: 'PILOT_NOT_APPROVED' }[purpose])
+        const grant = Object.freeze({
+          enabled: true, permissionId: approval.permissionId, permissionSource: 'user-explicit-task-optin',
+          route: target, dataDestination: target.provider, reasoningEffort: 'low', reasoningEfforts: Object.freeze(['low']),
+          maxInputBytes: 4096, maxOutputTokens: 256, maxCalls: purpose === 'bakeoff' ? 1 : 2,
+          maxHistoryTurns: 1, timeoutMs: approval.timeoutMs ?? 5000, expiresAtMs: approval.expiresAtMs,
+        })
+        const validate = () => {
+          try {
+            if (managerClosed || subscription() !== port || signal.aborted || host.agents.get(agent.id) !== agent) return false
+            const live = agent.model.current()
+            const a = port.approvalFor(request)
+            return live?.provider === current.provider && live.model === current.model && live.reasoningEffort === current.reasoningEffort &&
+              a?.approved === true && a.purpose === purpose && a.permissionId === grant.permissionId &&
+              a.endpoint === endpointFor(target) && endpointFor(a.route) === a.endpoint && a.reasoningEffort === 'low' &&
+              permitted(a) &&
+              a.expiresAtMs === grant.expiresAtMs && !checkGrant(grant) && !evaluatePolicy(defaultHostPolicyResolver(host)(), grant)
+          } catch { return false }
+        }
+        if (!safeLabel(grant.permissionId) || !Number.isFinite(grant.expiresAtMs) || !validate()) return refuse('TASK_NOT_AUTHORIZED')
+        const issued = issuedByPort.get(port) ?? new Map()
+        const now = Date.now()
+        for (const [id, until] of issued) if (until <= now) issued.delete(id)
+        if (issued.has(grant.permissionId)) return refuse('PERMISSION_ALREADY_USED')
+        issued.set(grant.permissionId, grant.expiresAtMs)
+        issuedByPort.set(port, issued)
+        grants.set(grant, { port, validate, agent, taskId, signal })
+        return { ok: true, grant }
+      } catch { return refuse('SUBSCRIPTION_UNAVAILABLE') }
+    },
     startTask({ taskId, mainRoute, grant: rawGrant, agent, signal: taskSignal } = {}) {
       // The Windows entry never accepts a caller-supplied identity or main route.
       const bound = options.bindAgent === true
@@ -242,6 +297,9 @@ export function createModelRouteManager(host, options = {}) {
       const sessionStartDedicated = readDedicatedCounter()
       // A policy reload creates a new manager; ordinal task numbers would restart at 1.
       const sessionToken = crypto.getRandomValues(new BigUint64Array(1))[0].toString(36)
+      const issued = bound ? grants.get(rawGrant) : undefined
+      const lease = issued && issued.agent === agent && issued.taskId === taskId && issued.signal === taskSignal ? issued : undefined
+      if (bound) grants.delete(rawGrant)
       const grant = snapshotGrant(rawGrant)
       const history = []
       const auditLog = []
@@ -273,10 +331,18 @@ export function createModelRouteManager(host, options = {}) {
         detach?.()
       }
       const session = {
+        // Last synchronous check for a suggestion already made. It grants no desktop permission.
+        isAuthorized() {
+          if (state !== 'active' || !lease) return false
+          if (lease.validate()) return true
+          session.revoke()
+          return false
+        },
         async judge(input, opts = {}) {
           const startedAt = Date.now()
           const startEpoch = epoch
           const judgeStartDedicated = readDedicatedCounter()
+          let receipt
           const entry = {
             seq: auditLog.length + 1, taskId: safeLabel(taskId),
             outcome: 'refused', code: 'UNKNOWN',
@@ -284,7 +350,7 @@ export function createModelRouteManager(host, options = {}) {
             requestedRoute: grant?.route ? { provider: safeRouteText(grant.route.provider), model: safeRouteText(grant.route.model), reasoningEffort: safeLabel(grant.reasoningEffort) } : null,
             resolvedRoute: null, dataDestination: safeRouteText(grant?.dataDestination),
             inputBytes: 0, candidateCount: Array.isArray(input?.candidates) ? input.candidates.length : 0,
-            durationMs: 0, usage: null, cost: null, timeoutMs: grant?.timeoutMs ?? null,
+            durationMs: 0, firstTextMs: null, usage: null, cost: null, timeoutMs: grant?.timeoutMs ?? null,
             dedicatedRequests: null, streamAttempts: 0,
             cleanup: 'not-started', inFlightAfter: 0, lateResultDiscarded: false,
           }
@@ -303,7 +369,8 @@ export function createModelRouteManager(host, options = {}) {
             entry.code = code
             entry.inFlightAfter = activeTokens.size
             entry.durationMs = Math.max(0, Date.now() - startedAt)
-            entry.dedicatedRequests = dedicatedDeltaSince(judgeStartDedicated)
+            entry.dedicatedRequests = bound ? (receipt?.requests() ?? 0) : dedicatedDeltaSince(judgeStartDedicated)
+            if (bound && (outcome !== 'proposal' || extra.proposal?.kind !== 'choose')) session.revoke()
             auditLog.push(Object.freeze({ ...entry }))
             return { outcome, code, auditSeq: entry.seq, dedicatedRequests: entry.dedicatedRequests, ...extra }
           }
@@ -324,6 +391,7 @@ export function createModelRouteManager(host, options = {}) {
           if (grantCode) return finish('refused', grantCode)
           if (!mainRouteSnapshot || !mainRouteSnapshot.provider || !mainRouteSnapshot.model) return finish('refused', 'MAIN_ROUTE_UNKNOWN')
           if (grant.route.provider === mainRouteSnapshot.provider && grant.route.model === mainRouteSnapshot.model) return finish('refused', 'NON_MAIN_ROUTE_REQUIRED')
+          if (bound && !lease) return finish('refused', 'SUBSCRIPTION_UNAVAILABLE')
           if (activeTokens.size > 0) return finish('refused', 'JUDGMENT_IN_FLIGHT')
 
           activeTokens.add(token)
@@ -355,18 +423,25 @@ export function createModelRouteManager(host, options = {}) {
               const a = abortOutcome(); return finish(a.outcome, a.code)
             }
             let call
+            const validate = () => state === 'active' && !signal.aborted && lease.validate()
             try {
-              const prepared = await withSignal(Promise.resolve(host.llm.prepareCall({
+              if (bound && !validate()) return finish('refused', 'GRANT_REVOKED')
+              const config = {
                 provider: grant.route.provider,
                 model: grant.route.model,
                 reasoningEffort: grant.reasoningEffort,
                 maxTokens: grant.maxOutputTokens,
-              }, signal)), signal)
+              }
+              const prepared = await withSignal(Promise.resolve(bound
+                ? lease.port.prepareLockedCall(config, signal, { validate, payload: payloadText, system: proposalPrompt() })
+                : host.llm.prepareCall(config, signal)), signal)
               if (prepared.aborted) {
                 entry.lateResultDiscarded = true
                 const a = abortOutcome(); return finish(a.outcome, a.code)
               }
-              call = prepared.value
+              if (bound) receipt = prepared.value
+              call = bound ? receipt?.call : prepared.value
+              if (!call?.config || (bound && (typeof receipt.requests !== 'function' || typeof receipt.confirmed !== 'function'))) return finish('refused', 'SUBSCRIPTION_UNAVAILABLE')
             } catch (err) {
               if (signal.aborted) { const a = abortOutcome(); return finish(a.outcome, a.code) }
               if (err?.code === 'NO_ADAPTER') return finish('refused', 'ROUTE_UNAVAILABLE')
@@ -393,12 +468,13 @@ export function createModelRouteManager(host, options = {}) {
             if (typeof call.config.reasoningEffort !== 'string' || call.config.reasoningEffort !== grant.reasoningEffort || !grant.reasoningEfforts.includes(call.config.reasoningEffort)) {
               return finish('refused', 'EFFORT_NOT_ALLOWED')
             }
-            if (typeof call.config.maxTokens !== 'number' || call.config.maxTokens > grant.maxOutputTokens) {
+            if (!Number.isInteger(call.config.maxTokens) || call.config.maxTokens <= 0 || call.config.maxTokens > grant.maxOutputTokens) {
               return finish('refused', 'OUTPUT_QUOTA_EXCEEDED')
             }
             if (callsDispatched >= (grant.maxCalls ?? DEFAULT_MAX_CALLS)) {
               return finish('refused', 'CALL_QUOTA_EXCEEDED')
             }
+            if (bound && !validate()) return finish('refused', 'GRANT_REVOKED')
             callsDispatched += 1
             entry.streamAttempts += 1
             const texts = new Map()
@@ -424,10 +500,14 @@ export function createModelRouteManager(host, options = {}) {
                 }
                 if (step.done) { iteratorCompleted = true; break }
                 const chunk = step.value
+                if (entry.firstTextMs === null && ((chunk.type === 'text-delta' && chunk.text) ||
+                    (chunk.type === 'block-end' && chunk.block?.type === 'text' && chunk.block.text))) {
+                  entry.firstTextMs = Math.max(0, Date.now() - startedAt)
+                }
                 if (chunk.type === 'text-delta') texts.set(chunk.index ?? 0, (texts.get(chunk.index ?? 0) ?? '') + chunk.text)
                 else if (chunk.type === 'block-end' && chunk.block?.type === 'text' && !texts.has(chunk.index ?? 0)) texts.set(chunk.index ?? 0, chunk.block.text)
                 else if (chunk.type === 'tool-call-delta' || (chunk.type === 'block-start' && chunk.blockType === 'tool-call') || (chunk.type === 'block-end' && chunk.block?.type === 'tool-call')) toolSeen = true
-                else if (chunk.type === 'usage') entry.usage = { inputTokens: chunk.usage?.inputTokens ?? null, outputTokens: chunk.usage?.outputTokens ?? null }
+                else if (chunk.type === 'usage') entry.usage = { inputTokens: tokenCount(chunk.usage?.inputTokens), outputTokens: tokenCount(chunk.usage?.outputTokens) }
                 else if (chunk.type === 'finish') finishReason = chunk.reason
               }
             } catch (err) {
@@ -461,6 +541,10 @@ export function createModelRouteManager(host, options = {}) {
               return finish('cancelled', state === 'revoked' ? 'GRANT_REVOKED' : 'MODEL_CALL_ABORTED')
             }
             if (finishReason.kind !== 'stop') return finish('invalid-output', 'INVALID_FINISH_REASON')
+            if (bound && (!validate() || !receipt.confirmed() || receipt.requests() !== 1)) {
+              entry.lateResultDiscarded = true
+              return finish('refused', 'SUBSCRIPTION_UNCONFIRMED')
+            }
             const parsed = parseProposal([...texts.values()].join(''), candidateMap)
             if (parsed.error) return finish('invalid-output', parsed.error)
             const proposal = parsed.proposal
@@ -473,7 +557,7 @@ export function createModelRouteManager(host, options = {}) {
           }
         },
         audit: () => auditLog.map((e) => ({ ...e, requestedRoute: e.requestedRoute && { ...e.requestedRoute }, resolvedRoute: e.resolvedRoute && { ...e.resolvedRoute }, usage: e.usage && { ...e.usage } })),
-        status: () => ({ taskId: safeLabel(taskId), state, inFlight: activeTokens.size, dedicatedRequests: dedicatedDeltaSince(sessionStartDedicated), dedicatedRequestsObserved: dedicatedRequestCounter !== null }),
+        status: () => ({ taskId: safeLabel(taskId), state, inFlight: activeTokens.size, dedicatedRequests: bound ? auditLog.reduce((n, e) => n + e.dedicatedRequests, 0) : dedicatedDeltaSince(sessionStartDedicated), dedicatedRequestsObserved: bound || dedicatedRequestCounter !== null }),
         cancel: () => abortSession('cancelled'),
         revoke: () => abortSession('revoked'),
         close: () => abortSession('closed'),
