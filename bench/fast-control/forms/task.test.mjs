@@ -188,3 +188,15 @@ test('a different control in the same slot or a changed window cannot inherit th
     assert.ok(!f.events.includes('invoke'))
   }
 })
+
+test('an explicit policy denial before dispatch is not a lost reply; do not probe after denial', async () => {
+  const f = fixture(), call = f.ui.call
+  f.ui.call = async (...args) => {
+    if (args[0] !== 'invoke') return call(...args)
+    f.events.push('denied')
+    throw Object.assign(new Error('blocked'), { dispatched: false })
+  }
+  const r = await f.start()
+  assert.deepEqual(f.events.slice(-2), ['denied', 'disarm'])
+  assert.equal(r.outcome, 'handoff'); assert.equal(r.confirmation, 'not-dispatched')
+})

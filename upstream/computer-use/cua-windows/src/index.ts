@@ -12,6 +12,9 @@ import { InputGapConfig } from './input-gap.ts'
 import { watchWindowActivity } from './recent-activity.ts'
 import { windowsHost, prepareWsl, retainWslHelper } from './windows-host.ts'
 import { installTaskModelRoute } from '../../../../fast-control/model-route/plugin.mjs'
+import { installBatchGuardBridge } from './batch-guard-bridge.ts'
+import { installFastForm } from '../../../../fast-control/forms/plugin.mjs'
+import { bindCua } from '../../../../fast-control/forms/host-dispatch.mjs'
 
 const CAPABILITIES: CuaStartupCapabilities = {
   platform: 'windows',
@@ -99,7 +102,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   const helperPath = await prepared
   controller.signal.throwIfAborted()
   const runtime = new WindowsNativeRuntime(ctx, config.pollIntervalMs, host === 'wsl' ? 'stdio' : 'pipe')
-  installCua(ctx, config, {
+  const native = installCua(ctx, config, {
     helperPath,
     ...config.recentActivityWindowMs === 'off'
       ? { createChannel: (_owner, native) => runtime.connect({ ...native, inputGap: config.inputGap,
@@ -111,4 +114,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     permissionParameters: (_method, permission) => ({ permission }),
   })
   installTaskModelRoute(ctx)
+  if (host !== 'wsl') {
+    const guard = installBatchGuardBridge(ctx, config, native, runtime)
+    installFastForm(ctx, guard, bindCua)
+  }
 }

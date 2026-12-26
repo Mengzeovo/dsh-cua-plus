@@ -41,7 +41,7 @@ function assertNoGuardSurface(binary) {
   assert.ok(containsToken(binary, 'pressKey') && containsToken(binary, 'getState'), '生产二进制缺少常规 CUA 方法名，对照检查失败')
 }
 
-test('原生生产硬关闭：csproj 与构建脚本不定义 CUA_BATCH_GUARD_HARNESS，且无请求/配置/环境变量运行时开关', () => {
+test('原生无快速能力对照构建：csproj 与构建脚本不定义 CUA_BATCH_GUARD_HARNESS，且无请求/配置/环境变量运行时开关', () => {
   const prodCsproj = readRel(nativeRel + '/entry/CuaWindows.csproj')
   assert.equal(/DefineConstants/i.test(prodCsproj), false, '生产 csproj 不得设置 DefineConstants')
   const buildScript = readRel('scripts/build.mjs')
@@ -63,7 +63,7 @@ test('原生生产硬关闭：csproj 与构建脚本不定义 CUA_BATCH_GUARD_HA
   assert.ok(de.includes('operation => operation.Perform()'), '生产 Perform 回调须保留原直达路径')
   assert.ok(de.includes('clients[state.Connection]'), 'harness 分支保留连接表供审阅')
   // clients 连接表读写只能出现在 #if CUA_BATCH_GUARD_HARNESS 块内
-  const noHarness = de.replace(/#if CUA_BATCH_GUARD_HARNESS[\s\S]*?#endif/g, '')
+  const noHarness = withoutHarnessBranches(de)
   assert.equal(noHarness.includes('clients['), false, '非 harness 编译路径不得读写 clients 连接表')
   assert.equal(noHarness.includes('clients.'), false, '非 harness 编译路径不得调用 clients 字典方法')
   assert.equal(noHarness.includes('SyncGuardInputSink'), false, '非 harness 编译路径不得引用守卫汇')
@@ -96,7 +96,7 @@ test('隔离归档实际构建 net48 守卫助手，包含窗口授权与写前�
   }
 })
 
-test('原生生产二进制：离线构建 CuaWindows.csproj 后产物不含守卫端点/类型元数据字符串且检测器自证有效', { timeout: 120_000 }, () => {
+test('原生无快速能力对照二进制：离线构建 CuaWindows.csproj 后产物不含守卫端点/类型元数据字符串且检测器自证有效', { timeout: 120_000 }, () => {
   buildNative(worktree)
 
   const binRoot = path.join(worktree, nativeRel, '.build/CuaWindows/bin')
@@ -121,23 +121,25 @@ test('原生生产二进制：离线构建 CuaWindows.csproj 后产物不含守�
 })
 
 function withoutHarnessBranches(src) {
-  // 仅支持本仓库使用的单层 #if CUA_BATCH_GUARD_HARNESS / #else / #endif；取生产（未定义常量）分支
-  const out = []
-  let inIf = false
-  let inElse = false
-  for (const rawLine of src.replace(/\r\n/g, '\n').split('\n')) {
-    const t = rawLine.trim()
-    if (t === '#if CUA_BATCH_GUARD_HARNESS') { inIf = true; inElse = false; continue }
-    if (t === '#else' && inIf && !inElse) { inElse = true; continue }
-    if (t === '#endif' && inIf) { inIf = false; inElse = false; continue }
-    if (!inIf || inElse) out.push(rawLine)
+  // Compare the opt-out build, preserving unrelated directives verbatim.
+  const out = [], stack = []
+  for (const line of src.replace(/\r\n/g, '\n').split('\n')) {
+    const t = line.trim()
+    if (/^#if CUA_/.test(t)) {
+      assert.match(t, /^#if CUA_(?:BATCH_GUARD_HARNESS|FAST_FORM_GUARD)(?: \|\| CUA_FAST_FORM_GUARD)?$/)
+      stack.push(false)
+    } else if (stack.length && t === '#elif CUA_BATCH_GUARD_HARNESS') stack[stack.length - 1] = false
+    else if (stack.length && t === '#else') stack[stack.length - 1] = true
+    else if (stack.length && t.startsWith('#endif')) stack.pop()
+    else if (stack.every(Boolean)) out.push(line)
   }
+  assert.equal(stack.length, 0)
   return out.join('\n')
 }
 
-test('生产 TS 入口与真实打包零守卫：无 fastGuardEnabled 伪配置、无 cuaFastGuard 服务、静态与打包双证及自证反例', () => {
+test('生产 TS 入口包含快速表单且排除试验批次：无 fastGuardEnabled 伪配置、无 cuaFastGuard 服务、静态与打包双证及自证反例', () => {
   const src = readRel('upstream/computer-use/cua-windows/src/index.ts')
-  for (const token of ['fastGuardEnabled', 'cuaFastGuard', 'fast-control/guard', 'installFastControlGuard', 'installBatchGuardBridge', 'productionFastGuardInstallOptions', 'batch-guard-bridge']) {
+  for (const token of ['fastGuardEnabled', 'cuaFastGuard', 'fast-control/guard', 'installFastControlGuard', 'runTwoStep', 'productionFastGuardInstallOptions']) {
     assert.equal(src.includes(token), false, '生产 src/index.ts 不得引用守卫/伪配置/服务标记: ' + token)
   }
   const r = spawnSync(process.execPath, [path.join(worktree, 'bench/fast-control/guard/verify-ts-build.mjs')], { cwd: worktree, encoding: 'utf8', timeout: 60_000, windowsHide: true })
@@ -145,6 +147,7 @@ test('生产 TS 入口与真实打包零守卫：无 fastGuardEnabled 伪配置�
   const line = (r.stdout || '').trim().split(/\r?\n/).filter(Boolean).pop()
   const summary = JSON.parse(line)
   assert.equal(summary.guardBundled, false)
+  assert.equal(summary.formLinked, true)
   assert.equal(summary.productionGuardExcluded, true, JSON.stringify(summary))
   assert.equal(summary.detectorSelfTestOk, true)
   assert.equal(summary.harnessBuildOk, true); assert.equal(summary.harnessHasGuardEntry, true)
@@ -157,7 +160,7 @@ test('测试分支 DesktopExecutor.BatchGuard 接线：输入汇经同步包装�
   assert.throws(() => assertGuardSinkWiring(src.replace('guard.EnterProtectedPerform(', 'guard.BeforePerform(')), '自证：退回分离 BeforePerform 路径必须被抓')
 })
 
-test('生产分支源码基线：只允许两处单步 WinForms 分流和 invoke 回执，原 UIA 与监控不变', () => {
+test('无快速能力对照分支源码基线：只允许两处单步 WinForms 分流和 invoke 回执，原 UIA 与监控不变', () => {
   for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs', 'InputFocus.cs', 'RecipientWatch.cs', 'Dispatchers.cs']) {
     const rel = nativeRel + '/entry/' + f
     const prodSrc = withoutHarnessBranches(fs.readFileSync(path.join(worktree, rel), 'utf8'))

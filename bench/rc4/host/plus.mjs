@@ -99,11 +99,13 @@ export function exportPlusInputs(repo, dir, source, driverRevision) {
   const cwd = join(dir, 'plus')
   mkdirSync(cwd)
   // Frozen backends predate the optional task model import. Preserve their original inputs.
-  const inputs = source === v030Backends.guard05 ? [
+  const inputs = source === 'clean-head' ? [
+    ...sources, 'fast-control/model-route', 'fast-control/forms', 'fast-control/guard/policy.mjs',
+  ] : source === v030Backends.guard05 ? [
     ...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs',
     ...['policy', 'program', 'service'].map(n => 'fast-control/guard/' + n + '.mjs'),
     ...['build-guard05', 'guard05-contract', 'guard05-host', 'guard05-vm'].map(n => 'bench/fast-control/lab/' + n + '.mjs'),
-  ] : source === 'clean-head' || source === v030Backends.focus || source === v030Backends.button || source === v030Backends.shell
+  ] : source === v030Backends.focus || source === v030Backends.button || source === v030Backends.shell
     ? [...sources, 'fast-control/model-route/index.mjs', 'fast-control/model-route/plugin.mjs',
       ...(source === v030Backends.shell ? ['bench/fast-control/lab/ShellButton.cs'] : []),
       ...(source === v030Backends.button ? ['bench/fast-control/lab/FocusButton.cs'] : [])]

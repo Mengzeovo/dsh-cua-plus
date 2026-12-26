@@ -138,6 +138,11 @@ export function createFormRunner({ bridge, bind, models }) {
           reply = await call(method, { ...target, snapshotId: `fast:${lease.guardId}:${view.snapshotId}`,
             elementId: node.id, ...extra }, signal)
         } catch (error) {
+          if (error?.dispatched === false) {
+            pending = false
+            if (method === 'invoke') result.confirmation = 'not-dispatched'
+            throw new Stop('DISPATCH_DENIED')
+          }
           // A missing invoke reply allows a single read under the same lease, never another write.
           if (method !== 'invoke' || signal.aborted) throw error
           lostReply = true

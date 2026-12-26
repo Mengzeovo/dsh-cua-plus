@@ -1,4 +1,4 @@
-// 离线核验 TS 实际打包：生产 src/index.ts 完全不含守卫代码/伪配置/服务；离线 harness 入口单独打包可编译。
+// 离线核验 TS 实际打包：正式表单须包含守卫桥、不得含试验任务/伪配置/服务；离线 harness 入口单独打包可编译。
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,7 +18,7 @@ if (!esbuild) { console.error('找不到既有 esbuild；可设置 T05_ESBUILD_B
 
 const FORBIDDEN_PROD_TOKENS = [
   'GUARD05_RESULT=', 'GUARD05_PREFLIGHT=', 'cuaFastGuard', 'fastGuardEnabled',
-  'installFastControlGuard', 'installBatchGuardBridge', 'productionFastGuardInstallOptions', 'BatchGuard', 'armBatchGuard', 'cuaBatchGuard',
+  'installFastControlGuard', 'productionFastGuardInstallOptions', 'guard05Command', 'runTwoStep', 'beforeCandidateWrite',
 ]
 const findForbidden = text => FORBIDDEN_PROD_TOKENS.filter(tok => text.includes(tok))
 
@@ -73,13 +73,14 @@ try {
     productionGuardExcluded: foundInProd.length === 0,
     foundInProd,
     detectorSelfTestOk,
-    productionBridgeExcluded: !text.includes('installBatchGuardBridge'),
+    formLinked: ['installBatchGuardBridge', 'armBatchGuard', 'cua_fast_form', 'STALE_PROPOSAL', 'SUBSCRIPTION_UNAVAILABLE'].every(t =>
+      text.includes(t) && archived.outputFiles[0].text.includes(t)),
     harnessBuildOk: harnessCheck.status === 0 && harnessRes.warnings.length === 0,
     harnessHasGuardEntry: harnessText.includes('GUARD05_RESULT=') && harnessText.includes('installBatchGuardBridge'),
   }
   console.log(JSON.stringify(summary))
   const ok = summary.tsBuildOk && summary.productionGuardExcluded && summary.detectorSelfTestOk
-    && summary.productionBridgeExcluded && summary.harnessBuildOk && summary.harnessHasGuardEntry
+    && summary.formLinked && summary.harnessBuildOk && summary.harnessHasGuardEntry
   process.exitCode = ok ? 0 : 1
 } finally {
   fs.rmSync(dir, { recursive: true, force: true })

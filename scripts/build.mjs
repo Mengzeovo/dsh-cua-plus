@@ -41,7 +41,8 @@ function buildNative() {
   const r = spawnSync(dotnet(), [
     'publish', join(provider, 'native', 'entry', 'CuaWindows.csproj'),
     '--configuration', 'Release', '--runtime', 'win-x64', '--self-contained', 'true',
-    '--output', output, '-p:EnableWindowsTargeting=true',
+    '--output', output, '-p:EnableWindowsTargeting=true', '-p:CuaFastFormGuard=true',
+    '-p:RestoreLockedMode=true', '-p:NuGetAudit=false', '-p:DebugType=None', '-p:DebugSymbols=false',
   ], { stdio: 'inherit', env: { ...process.env, DOTNET_CLI_TELEMETRY_OPTOUT: '1', DOTNET_NOLOGO: '1' } })
   if (r.status !== 0) throw new Error(`dotnet publish 失败（退出码 ${r.status}）`)
 }
