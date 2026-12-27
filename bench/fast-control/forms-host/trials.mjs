@@ -60,8 +60,10 @@ async function run(host, cases, options, clock) {
       trace.push({ ...options.trace, taskId: entry.args.taskId, toolId: id, kind, at, ...data })
     } : undefined
     current = windowFixture(entry.control ? { args: {}, scenario: entry.control } : entry, record)
+    current.admitted04 = entry.admitted04
     current.record = record
     const { sample } = current
+    if (entry.captureReadback) Object.assign(sample, { taskId: entry.args.taskId, toolId: id })
     if (options.deliveryTiming) sample.deliveryOffsetsMs = []
     const json = JSON.stringify(entry.args)
     assert.ok(['candidate', 'steps'].includes(entry.variant ?? 'candidate'))

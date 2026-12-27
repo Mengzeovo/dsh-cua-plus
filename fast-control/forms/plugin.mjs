@@ -4,22 +4,23 @@ const text = { type: 'string' }
 const choices = { type: 'array', items: text, minItems: 2, maxItems: 2 }
 const extraFields = {
   type: 'array', minItems: 2, maxItems: 2,
-  description: 'Two more distinct, initially empty Edit fields to fill in order before the single confirmation.',
+  description: 'Two more distinct empty Edits, filled in order.',
   items: { type: 'object', additionalProperties: false, properties: { field: text, value: text }, required: ['field', 'value'] },
 }
 
-// A single logical task. Only a trusted host service can attest model admission.
+// Model selection belongs to the user; the host attests permission for this task.
 export function installFastForm(ctx, bridge, bindCua) {
   const lifetime = new AbortController()
   ctx.effect(() => () => lifetime.abort(), 'cua-fast-form.lifetime')
   const run = createFormRunner({ bridge, bind: exec => bindCua(ctx, exec), models: () => ctx.get('fastModelRoute') })
   ctx.tools.register({
     name: 'cua_fast_form',
-    description: 'Opt in once for a non-sensitive background WinForms form in an already authorized independent window. Exact Edit and Button names, initially empty field, expected new Text receipt. Never retry a handoff or unknown. Optional two-label choices require prior host admission for a Low route.',
+    description: 'Opt in once: non-sensitive, authorized independent WinForms window in background. Exact empty Edits, one Button, new Text receipt. Report verified directly (choices: zero-based); never replay handoff, cancellation or unknown.',
     parameters: { type: 'object', additionalProperties: false,
       properties: { enabled: { type: 'boolean' }, taskId: text, appHandle: text, windowId: text, field: text, value: text, extraFields,
         confirm: text, receipt: text, timeoutMs: { type: 'integer', minimum: 1000, maximum: 30000 },
-        fieldChoices: choices, confirmChoices: choices, route: { type: 'string', enum: routes } },
+        fieldChoices: choices, confirmChoices: choices,
+        route: { type: 'string', enum: routes, description: 'Only for pairs: user-selected, task-approved Low. Omit for local only.' } },
       required: ['enabled', 'taskId', 'appHandle', 'windowId', 'field', 'value', 'confirm', 'receipt', 'timeoutMs'],
     },
     output: { schema: {}, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },

@@ -36,58 +36,78 @@ async function nested(ctx, exec, raw, args, signal) {
 
 // A dedicated CUA registry exposes no raw tool. Ask its scoped root to run exactly one
 // binding. Program stdout is neither a receipt nor a channel for the accessibility tree.
-async function dedicated(ctx, exec, program, args, signal) {
+function dedicated(ctx, exec, program) {
   const { agent, toolStep } = exec
-  const id = randomUUID()
-  const code = `void (await tools.cua(${JSON.stringify(args)}))`
-  const input = { code, description: 'Execute one guarded form operation' }
-  const denial = { reason: 'FAST_CUA_BINDING_MISMATCH' }
-  let parent, child, receipt, invalid = false, refused = false
-  const dispose = []
+  let current, offResult, closed = false
+  const offLog = ctx.on('tools/ptc-dispatch-log', (dispatch, next) => {
+    if (!current || dispatch.exec.rootCallId !== current.id || dispatch.agent !== agent || dispatch.name !== 'cua') return next()
+    return Promise.resolve([{ type: 'text', text: `Guarded form: ${current.args.method}` }])
+  })
+  function dispose() {
+    if (closed) return
+    closed = true
+    try { offResult?.() } finally { offLog() }
+  }
   try {
-    dispose.push(ctx.on('tools/ptc-dispatch-log', (dispatch, next) => {
-      if (dispatch.exec.rootCallId !== id || dispatch.agent !== agent || dispatch.name !== 'cua') return next()
-      return Promise.resolve([{ type: 'text', text: `Guarded form: ${args.method}` }])
-    }))
-    dispose.push(ctx.tools.guard(call => {
-      if (call.rootCallId !== id) return
-      if (call.agent === agent && call.toolStep === toolStep && !signal.aborted) {
-        if (!parent && call.callId === id && call.definition === program && isDeepStrictEqual(call.arguments, input)) {
-          parent = call.token
-          return
-        }
-        if (parent && !child && call.parent?.token === parent && call.name === 'cua' && isDeepStrictEqual(call.arguments, args)) {
-          child = call.token
-          return
-        }
-      }
-      invalid = true
-      return denial
-    }))
-    dispose.push(ctx.on('tools/result', (call, result) => {
-      if (call.rootCallId !== id || call.name !== 'cua') return
-      if (receipt || call.agent !== agent || !parent || call.parent?.token !== parent || !isDeepStrictEqual(call.arguments, args)) {
-        invalid = true
+    offResult = ctx.on('tools/result', (call, result) => {
+      // Also cover registered callers other than the form runner that owns dispose().
+      if (call.token === exec.token) return dispose()
+      const op = current
+      if (!op || call.rootCallId !== op.id || call.name !== 'cua') return
+      if (op.receipt || call.agent !== agent || !op.parent || call.parent?.token !== op.parent || !isDeepStrictEqual(call.arguments, op.args)) {
+        op.invalid = true
         return
       }
       // Only an actual denial before our guard admits the child proves non-dispatch.
-      if (!child && result.isError) refused = true
-      else if (call.token !== child) invalid = true
-      receipt = result
-    }))
-    const batch = await ctx.tools.execute({ agent, toolStep, signal, calls: [
-      { id, name: 'cua_run_code', arguments: JSON.stringify(input) },
-    ] })
-    for (const context of batch.additionalContexts ?? []) exec.deferContext(context)
-    if (batch.concluded) exec.concludeTurn()
-    const outer = batch.results[0]
-    if (!invalid && !child && outer?.result?.isError && (refused || !parent)) notDispatched()
-    requireBound(!invalid && !batch.concluded && batch.results.length === 1 && outer.callId === id &&
-      outer.result?.isError === false && receipt?.isError === false)
-    return receipt.value
-  } finally {
-    for (const off of dispose.reverse()) off()
+      if (!op.child && result.isError) op.refused = true
+      else if (call.token !== op.child) op.invalid = true
+      op.receipt = result
+    })
+  } catch (error) {
+    dispose()
+    throw error
   }
+
+  async function execute(args, signal) {
+    requireBound(!closed && !current)
+    const id = randomUUID()
+    const code = `void (await tools.cua(${JSON.stringify(args)}))`
+    const input = { code, description: 'Execute one guarded form operation' }
+    const op = current = { id, args }
+    let offGuard
+    try {
+      // Stay behind any guards registered since the previous operation.
+      offGuard = ctx.tools.guard(call => {
+        if (call.rootCallId !== id) return
+        if (call.agent === agent && call.toolStep === toolStep && !signal.aborted) {
+          if (!op.parent && call.callId === id && call.definition === program && isDeepStrictEqual(call.arguments, input)) {
+            op.parent = call.token
+            return
+          }
+          if (op.parent && !op.child && call.parent?.token === op.parent && call.name === 'cua' && isDeepStrictEqual(call.arguments, args)) {
+            op.child = call.token
+            return
+          }
+        }
+        op.invalid = true
+        return { reason: 'FAST_CUA_BINDING_MISMATCH' }
+      })
+      const batch = await ctx.tools.execute({ agent, toolStep, signal, calls: [
+        { id, name: 'cua_run_code', arguments: JSON.stringify(input) },
+      ] })
+      for (const context of batch.additionalContexts ?? []) exec.deferContext(context)
+      if (batch.concluded) exec.concludeTurn()
+      const outer = batch.results[0]
+      if (!op.invalid && !op.child && outer?.result?.isError && (op.refused || !op.parent)) notDispatched()
+      requireBound(!op.invalid && !batch.concluded && batch.results.length === 1 && outer.callId === id &&
+        outer.result?.isError === false && op.receipt?.isError === false)
+      return op.receipt.value
+    } finally {
+      current = undefined
+      offGuard?.()
+    }
+  }
+  return { execute, dispose }
 }
 
 export function bindCua(ctx, exec) {
@@ -98,7 +118,8 @@ export function bindCua(ctx, exec) {
   if (raw) requireBound(exec.parent && ctx.tools.get('run_code', agent))
   else requireBound(program && !exec.parent && program === ctx.tools.registered('cua_run_code', agent))
   let target, snapshot
-  return async (method, params, signal) => {
+  const scope = raw ? undefined : dedicated(ctx, exec, program)
+  const call = async (method, params, signal) => {
     requireBound(['getState', 'setValue', 'invoke'].includes(method))
     const { appHandle, windowId } = params
     requireBound(typeof appHandle === 'string' && appHandle && typeof windowId === 'string' && windowId)
@@ -122,7 +143,7 @@ export function bindCua(ctx, exec) {
     const linked = AbortSignal.any([exec.signal, signal])
     linked.throwIfAborted()
     const value = raw ? await nested(ctx, exec, raw, { method, params }, linked) :
-      await dedicated(ctx, exec, program, { method, params }, linked)
+      await scope.execute({ method, params }, linked)
     linked.throwIfAborted()
     if (method === 'getState') {
       requireBound(value?.appHandle === appHandle && value.windowId === windowId &&
@@ -131,4 +152,6 @@ export function bindCua(ctx, exec) {
     }
     return value
   }
+  if (scope) call.dispose = scope.dispose
+  return call
 }

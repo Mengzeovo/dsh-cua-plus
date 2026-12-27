@@ -13,6 +13,16 @@ function failureCode(error) {
   return 'OPERATION_FAILED'
 }
 function requireSafe(condition, reason) { if (!condition) throw new Stop(reason) }
+function modelFailure(reply, fallback) {
+  if (reply?.code === 'SUBSCRIPTION_UNAVAILABLE') return 'SUBSCRIPTION_UNAVAILABLE'
+  if (reply?.code === 'GRANT_REVOKED') return 'MODEL_REVOKED'
+  if (reply?.outcome === 'timeout') return 'MODEL_ROUTE_TIMEOUT'
+  if (reply?.outcome === 'failed') return 'MODEL_REQUEST_FAILED'
+  if (reply?.outcome === 'invalid-output') return 'MODEL_INVALID_OUTPUT'
+  if (reply?.outcome === 'proposal' && reply.proposal?.kind === 'stop') return 'MODEL_STOP'
+  if (reply?.outcome === 'refused') return 'MODEL_NOT_AUTHORIZED'
+  return fallback
+}
 
 // Parse only the provider's line prefix. Never search help text or values for a label.
 function controls(state, target) {
@@ -78,7 +88,8 @@ export function createFormRunner({ bridge, bind, models }) {
     ids.add(task.taskId); used.set(exec.agent, ids); busy.add(windowId)
     const target = { appHandle, windowId }
     const signal = AbortSignal.any([exec.signal, AbortSignal.timeout(timeoutMs)])
-    let lease, pending = false, lostReply = false
+    const chosen = {}
+    let call, lease, pending = false, lostReply = false
     let cancelling, session
     function cancel() {
       if (!lease?.guardId) return
@@ -87,7 +98,7 @@ export function createFormRunner({ bridge, bind, models }) {
     }
     const bound = s => s?.guardId === lease.guardId && s.appHandle === appHandle && s.windowId === windowId &&
       s.baselineForegroundRoot === lease.baselineForegroundRoot
-    async function check() {
+    async function check(closedReason = 'MODEL_REVOKED') {
       signal.throwIfAborted()
       result.phase = 'check'
       const s = await bridge.status({ guardId: lease.guardId, signal })
@@ -102,11 +113,11 @@ export function createFormRunner({ bridge, bind, models }) {
           'NATIVE_EVIDENCE_MISMATCH')
       }
       signal.throwIfAborted()
-      if (session) requireSafe(session.isAuthorized(), 'MODEL_REVOKED')
+      if (session) requireSafe(session.isAuthorized(), closedReason)
     }
     try {
       result.phase = 'bind'
-      const call = bind(exec)
+      call = bind(exec)
       const seen = new Set()
       let title
       async function observe() {
@@ -124,19 +135,22 @@ export function createFormRunner({ bridge, bind, models }) {
         seen.add(view.snapshotId)
         return view
       }
+      const interval = 100
+      async function sampleAfter(ms) {
+        await delay(ms, undefined, { signal })
+        await check()
+        return observe()
+      }
       async function waitFor(view, ready) {
         if (ready(view)) return view
         // Take one early sample, then return to the original cadence. Count the
         // time spent reading that sample against the first full interval.
-        const interval = 100
         const firstTick = performance.now() + interval
         for (let i = 0; ; i++) {
           let ms = interval
           if (i === 0) ms /= 2
           else if (i === 1) ms = Math.max(0, firstTick - performance.now())
-          await delay(ms, undefined, { signal })
-          await check()
-          view = await observe()
+          view = await sampleAfter(ms)
           if (ready(view)) return view
         }
       }
@@ -150,20 +164,24 @@ export function createFormRunner({ bridge, bind, models }) {
         await check()
         if (!session) {
           const manager = models?.()
+          requireSafe(typeof manager?.authorizeTask === 'function', 'SUBSCRIPTION_UNAVAILABLE')
           const [provider, model] = task.route.split('/')
           const context = { agent: exec.agent, taskId: task.taskId, signal }
-          const approval = manager?.authorizeTask({ ...context, route: { provider, model, reasoningEffort: 'low' } })
-          requireSafe(approval?.ok, approval?.code === 'BAKEOFF_NOT_ADMITTED' ? 'BAKEOFF_NOT_ADMITTED' : 'MODEL_NOT_AUTHORIZED')
+          const approval = manager.authorizeTask({ ...context, route: { provider, model, reasoningEffort: 'low' } })
+          requireSafe(approval?.ok, modelFailure(approval, 'MODEL_NOT_AUTHORIZED'))
           session = manager.startTask({ ...context, grant: approval.grant })
         }
         requireSafe(session.isAuthorized(), 'MODEL_REVOKED')
         result.phase = 'judge'
         const response = await session.judge({ subgoal: goal, candidates: choices.map(label => ({ role, label })) }, { signal })
         const index = proposedIndex(response)
-        await check()
-        requireSafe(index !== null, 'MODEL_HANDOFF')
+        // A bound session closes itself on every non-choice, including transport failure.
+        const reason = index === null ? modelFailure(response, 'MODEL_HANDOFF') : undefined
+        await check(reason)
+        requireSafe(index !== null, reason)
         const current = await observe()
         requireSafe(current.tree === view.tree, 'STALE_PROPOSAL')
+        chosen[role === 'Edit' ? 'field' : 'confirm'] = index
         return { view: current, node: unique(current, role, choices[index]) }
       }
       async function write(method, view, node, extra) {
@@ -256,7 +274,11 @@ export function createFormRunner({ bridge, bind, models }) {
         }
       }
       for (const [i, step] of fields.entries()) {
+        const beforeTree = after.tree
         after = await write('setValue', after, edits[i], { value: step.value })
+        // A fresh UIA snapshot may still show the validated empty edit. Only an
+        // identical tree after proven delivery earns one more read, never a write.
+        if (after.tree === beforeTree) after = await sampleAfter(interval / 2)
         verifyFields(after, i + 1)
         pending = false; result.verifiedSteps++
         bindPendingEdits(after, i + 1)
@@ -282,14 +304,18 @@ export function createFormRunner({ bridge, bind, models }) {
       result.reason = signal.aborted ? (exec.signal.aborted ? 'CANCELLED' : 'TIMEOUT') :
         failureCode(error)
     } finally {
+      try { call?.dispose?.() } catch {
+        if (result.outcome === 'verified') { result.outcome = 'handoff'; result.reason = 'BINDING_CLEANUP_FAILED' }
+      }
       if (session) {
         try {
           const audit = session.audit()
-          result.modelCalls = audit.reduce((sum, entry) => sum + entry.dedicatedRequests, 0)
           result.decisions = audit.map(entry => ({
-            requests: entry.dedicatedRequests, firstTextMs: entry.firstTextMs, durationMs: entry.durationMs,
+            requests: entry.dedicatedRequests ?? null, firstTextMs: entry.firstTextMs, durationMs: entry.durationMs,
             inputTokens: entry.usage?.inputTokens ?? null, outputTokens: entry.usage?.outputTokens ?? null,
           }))
+          result.modelCalls = result.decisions.every(d => Number.isSafeInteger(d.requests) && d.requests >= 0)
+            ? result.decisions.reduce((sum, d) => sum + d.requests, 0) : null
           result.route = task.route
         } catch { result.modelCalls = null }
         try { session.close() } catch { result.outcome = 'handoff'; result.reason = 'MODEL_CLEANUP_FAILED' }
@@ -307,6 +333,12 @@ export function createFormRunner({ bridge, bind, models }) {
       }
     }
     busy.delete(windowId)
+    if (result.outcome === 'verified' && signal.aborted) {
+      // Keep the confirmed receipt: cancellation during cleanup must never suggest a replay.
+      result.outcome = exec.signal.aborted ? 'cancelled' : 'handoff'
+      result.reason = exec.signal.aborted ? 'CANCELLED' : 'TIMEOUT'
+    }
+    if (result.outcome === 'verified' && Object.keys(chosen).length) result.choices = chosen
     return result
   }
 }
