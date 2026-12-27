@@ -5,7 +5,7 @@ import { snapshot } from '../forms/receipt.mjs'
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
 
 // The receiving side records actual target IDs and values. Never infer them from the form result.
-export function windowFixture({ args, scenario = 'normal' }) {
+export function windowFixture({ args, scenario = 'normal' }, record) {
   const controller = new AbortController()
   const target = { appHandle: args.appHandle, windowId: args.windowId }
   const lease = { ...target, guardId: randomUUID(), active: true, stopped: false, baselineForegroundRoot: 99 }
@@ -37,6 +37,7 @@ export function windowFixture({ args, scenario = 'normal' }) {
     assert.equal(params.appHandle, target.appHandle)
     assert.equal(params.windowId, target.windowId)
     let value
+    const previous = received.receipt
     if (method === 'getState') {
       if (pendingReceipt) {
         if (calls.at(-2)?.method === 'getState') received.receipt = args.receipt
@@ -44,7 +45,8 @@ export function windowFixture({ args, scenario = 'normal' }) {
       const tree = ['- [42/202] Window "PRIVATE_TREE"',
         ...edits.map((label, i) => `  - [42/2${i}] Edit valueWritable=true "${label}" = ${JSON.stringify(fields[label])}`),
         ...captions.map((label, i) => `  - [42/4${i}] Text "${label}"`),
-        ...buttons.map((label, i) => `  - [42/3${i}] Button "${label}"`),
+        ...(scenario === 'missing-button' || (scenario === 'late-button' && views < 2) ? [] : buttons)
+          .map((label, i) => `  - [42/3${i}] Button "${label}"`),
         `  - [42/25] Text ${JSON.stringify(received.receipt ?? 'ready')}`].join('\n')
       value = { ...target, tree, snapshotId: 'view-' + ++views, truncated: false, hasUnreadableElements: false,
         windows: [{ windowId: target.windowId, title: 'PRIVATE_TREE', isOnScreen: true }] }
@@ -56,12 +58,14 @@ export function windowFixture({ args, scenario = 'normal' }) {
         assert.ok(field)
         fields[field] = params.value
         received.writes.push({ field, value: params.value })
+        record?.('write', { ...target, field, value: params.value })
       } else {
         assert.equal(method, 'invoke')
         const button = buttons.find((_, i) => `42/3${i}` === params.elementId)
         assert.ok(button)
         received.confirmations.push(button)
         received.atConfirmation.push({ ...fields })
+        record?.('confirm', { ...target, button })
         if (button !== 'Verify' && scenario !== 'missing-receipt') {
           if (scenario === 'delayed') pendingReceipt = true
           else received.receipt = args.receipt
@@ -70,6 +74,8 @@ export function windowFixture({ args, scenario = 'normal' }) {
       value = { dispatched: true, foregroundChanged: false }
     }
     call.outputBytes = bytes(value)
+    if (previous !== received.receipt) record?.('receipt', { ...target, value: received.receipt })
+    if (method === 'getState') record?.('observe', { ...target, fields: { ...fields }, receipt: received.receipt, outputBytes: call.outputBytes })
     return value
   }
   return { scenario, receive, bridge, controller, expiresAtMs: Date.now() + 30000,

@@ -12,7 +12,10 @@ async function run(host, cases, options) {
   const { root, agent, registry, dedicated, tool, bindCua, ToolStep, events } = host
   let current
   const subscription = await installOfflineRoute(host, () => current, options)
-  const receiver = tool('cua', args => current.receive(args))
+  const receiver = tool('cua', args => {
+    current.sample.deliveryOffsetsMs?.push(performance.now() - current.started)
+    return current.receive(args)
+  })
   if (dedicated) registry.register(receiver)
   else root.tools.register(receiver)
   const bridge = Object.fromEntries(['arm', 'status', 'cancel', 'disarm'].map(method =>
@@ -29,6 +32,7 @@ async function run(host, cases, options) {
     const { scenario, sample } = current
     sample.attempted.push(call.arguments)
     if (scenario === 'third-denied' && call.arguments.method === 'setValue' && sample.received.writes.length === 2) {
+      current.record?.('denied', { field: '标题' })
       return { reason: 'Synthetic denial before delivery' }
     }
   })
@@ -40,9 +44,16 @@ async function run(host, cases, options) {
   })
   const samples = []
   for (const entry of cases) {
-    current = windowFixture(entry)
-    const { sample } = current
     const id = randomUUID()
+    const trace = options.trace && []
+    if (trace) assert.ok(!entry.args.fieldChoices && !entry.args.confirmChoices && !entry.variant, 'execution trace is F+0 only')
+    const record = trace ? (kind, data, at = performance.now() - start) => {
+      trace.push({ ...options.trace, taskId: entry.args.taskId, toolId: id, kind, at, ...data })
+    } : undefined
+    current = windowFixture(entry, record)
+    current.record = record
+    const { sample } = current
+    if (options.deliveryTiming) sample.deliveryOffsetsMs = []
     const json = JSON.stringify(entry.args)
     assert.ok(['candidate', 'steps'].includes(entry.variant ?? 'candidate'))
     const name = entry.variant === 'steps' ? 'cua_perf_steps' : 'cua_fast_form'
@@ -50,13 +61,21 @@ async function run(host, cases, options) {
       arguments: JSON.stringify({ code: `inspect(await tools.${name}(${json}))`, description: 'Complete the form' }) }]
     const toolStep = ToolStep.capture(root.tools, agent)
     const signal = AbortSignal.any([current.controller.signal, AbortSignal.timeout(45000)])
+    const onAbort = () => record('cancel')
+    if (trace) signal.addEventListener('abort', onAbort, { once: true })
+    sample.inputBytes = Buffer.byteLength(calls[0].arguments)
+    record?.('tool.start', { inputBytes: sample.inputBytes }, 0)
     const start = performance.now()
+    current.started = start
     const batch = await root.tools.execute({ agent, toolStep, signal, calls })
     sample.wallMs = performance.now() - start
+    if (trace) signal.removeEventListener('abort', onAbort)
     sample.outerCalls = batch.results.length
     const outer = batch.results[0].result
-    sample.inputBytes = Buffer.byteLength(calls[0].arguments)
     sample.outputBytes = bytes(outer)
+    if (trace && !outer.isError && sample.result?.outcome === 'handoff') record('handoff', {}, sample.wallMs)
+    record?.('tool.end', { outputBytes: sample.outputBytes }, sample.wallMs)
+    if (trace) sample.events = trace
     sample.isError = outer.isError
     assert.doesNotMatch(JSON.stringify([events, outer]), /PRIVATE_TREE/)
     events.length = 0
