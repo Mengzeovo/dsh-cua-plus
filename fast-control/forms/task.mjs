@@ -232,7 +232,14 @@ export function createFormRunner({ bridge, bind, models }) {
         lease.baselineForegroundRoot > 0 && String(lease.baselineForegroundRoot) !== windowId, 'NO_GUARD')
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
-      const before = await waitFor(await observe(), bindInitialEdits)
+      const armed = await observe()
+      const before = await waitFor(armed, view => {
+        if (!bindInitialEdits(view)) return false
+        // On a deterministic three-field form the first Button may load one
+        // frame late. Only defer the armed frame, never a vanished button.
+        if (view !== armed || fields.length !== 3 || task.fieldChoices || task.confirmChoices) return true
+        return initial.nodes.some(n => n.role === 'Button') || view.nodes.some(n => n.role === 'Button')
+      })
       // Validate the whole remaining plan before even asking about a field.
       const buttons = unique(before, 'Button', confirm) ? [confirm] : task.confirmChoices
       const planned = buttons?.map(name => unique(before, 'Button', name))

@@ -448,6 +448,47 @@ test('F+: an initially empty form or late extra field waits until all three targ
   }
 })
 
+function withoutButtons(tree) {
+  return tree.split('\n').filter(row => !row.includes(' Button ')).join('\n')
+}
+
+test('F+0: all fields ready but the first button arrives one observation after arming', async () => {
+  const f = withFields()
+  changeRead(f, (view, n) => {
+    if (n <= 2) view.tree = withoutButtons(view.tree)
+    return view
+  })
+  const result = await f.start(multi)
+  assert.equal(result.outcome, 'verified', result.reason)
+  assert.equal(result.observations, 7)
+  assert.equal(result.modelCalls, 0)
+  assert.deepEqual(f.events.slice(0, 5), ['getState', 'arm', 'getState', 'getState', 'setValue'])
+  assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
+})
+
+test('F+0: only an unseen button gets one extra observation, never a replacement or a different target', async () => {
+  for (const [fault, reason, reads] of [
+    ['absent', 'BUTTON_MISSING', 3], ['vanished', 'BUTTON_MISSING', 2],
+    ['unrelated', 'BUTTON_MISSING', 2], ['disabled', 'NOT_READY', 2],
+    ['drift', 'FIELD_CHANGED', 3], ['duplicate', 'AMBIGUOUS_CONTROL', 3],
+  ]) {
+    const f = withFields()
+    changeRead(f, (view, n) => {
+      if (fault === 'unrelated') view.tree = view.tree.replace('Button "submitB"', 'Button "OK"')
+      else if (fault === 'disabled') view.tree = view.tree.replace('Button "submitB"', 'Button disabled "submitB"')
+      else if (fault === 'absent' || n === 2 || (fault !== 'vanished' && n === 1)) {
+        view.tree = withoutButtons(view.tree)
+      } else if (fault === 'drift') view.tree = view.tree.replace('[42/14]', '[42/71]')
+      else if (fault === 'duplicate') view.tree += '\n- [42/71] Button "submitB"'
+      return view
+    })
+    const result = await expectLocalHandoff(f, multi)
+    assert.equal(result.reason, reason, fault)
+    assert.equal(result.observations, reads, fault)
+    assert.deepEqual(f.submissions, [])
+  }
+})
+
 test('F+: choices must not short-circuit a delayed exact first field or an incomplete pair', async () => {
   for (const exact of [true, false]) {
     const f = withFields(semanticFixture())
