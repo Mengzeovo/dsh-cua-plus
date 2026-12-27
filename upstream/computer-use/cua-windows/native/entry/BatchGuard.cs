@@ -46,7 +46,7 @@ internal sealed record BatchGuardHooks(
     Func<nint, nint>? EnabledPopup = null,
     Action? Expired = null);
 
-internal sealed record BatchGuardArmParams(string AppHandle, nint Window, string SnapshotId, int DurationMs);
+internal sealed record BatchGuardArmParams(string AppHandle, nint Window, string SnapshotId, int DurationMs, int EditCount);
 
 internal sealed record BatchGuardSpec(
     Guid OwnerConnection,
@@ -56,7 +56,8 @@ internal sealed record BatchGuardSpec(
     object InstanceToken,
     int DurationMs,
     nint BaselineForegroundRoot,
-    Guid ControlConnection = default);
+    Guid ControlConnection = default,
+    int EditCount = 1);
 
 internal sealed record BatchGuardEvent(long Seq, long AtMs, string Kind, string WindowId, string Detail, string ActorKind);
 
@@ -91,11 +92,12 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
         internal required Guid ControlConnection { get; init; }
         internal bool FastForm => ControlConnection != default;
         internal FormStep Step;
-        internal string? EditSnapshot;
+        internal required int EditCount { get; init; }
+        internal readonly List<string> EditSnapshots = new(3);
         internal string? NextMethod => Step switch
         {
             FormStep.Ready => "setValue",
-            FormStep.Edited => "invoke",
+            FormStep.Edited => EditSnapshots.Count < EditCount ? "setValue" : "invoke",
             _ => null,
         };
         internal required string AppHandle { get; init; }
@@ -140,8 +142,18 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
     {
         if (value.ValueKind != JsonValueKind.Object) throw new NativeFailure("INVALID_ARGUMENT", "armBatchGuard params must be an object");
         var names = value.EnumerateObject().Select(p => p.Name).Order(StringComparer.Ordinal).ToArray();
+        int edits = 1;
+#if CUA_FAST_FORM_GUARD
+        if (names.SequenceEqual(new[] { "appHandle", "durationMs", "editCount", "snapshotId", "windowId" }))
+        {
+            var count = value.GetProperty("editCount");
+            if (count.ValueKind != JsonValueKind.Number || !count.TryGetInt32(out edits) || edits != 3)
+                throw new NativeFailure("INVALID_ARGUMENT", "Invalid fast form edit count");
+        }
+        else
+#endif
         if (!names.SequenceEqual(new[] { "appHandle", "durationMs", "snapshotId", "windowId" }))
-            throw new NativeFailure("INVALID_ARGUMENT", "armBatchGuard requires exactly appHandle, windowId, snapshotId and durationMs");
+            throw new NativeFailure("INVALID_ARGUMENT", "Invalid armBatchGuard fields");
         var handle = value.GetProperty("appHandle");
         var window = value.GetProperty("windowId");
         var snapshot = value.GetProperty("snapshotId");
@@ -153,7 +165,7 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
             || snapshot.ValueKind != JsonValueKind.String || snapshot.GetString() is not { Length: >= 1 and <= 128 } snapshotId
             || duration.ValueKind != JsonValueKind.Number || !duration.TryGetInt32(out var ms) || ms < 1000 || ms > 120_000)
             throw new NativeFailure("INVALID_ARGUMENT", "armBatchGuard fields are invalid");
-        return new BatchGuardArmParams(handle.GetString()!, hwnd, snapshotId, ms);
+        return new BatchGuardArmParams(handle.GetString()!, hwnd, snapshotId, ms, edits);
     }
 
     public static bool IsBusinessMethod(string method, string? direction)
@@ -167,7 +179,8 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
     public BatchGuardSnapshot Arm(BatchGuardSpec spec, Func<string, IDisposable>? observe = null)
     {
         if (string.IsNullOrWhiteSpace(spec.AppHandle) || spec.Window == 0 || spec.ProcessId == 0 || spec.InstanceToken is null
-            || spec.DurationMs < 1000 || spec.DurationMs > 120_000)
+            || spec.DurationMs < 1000 || spec.DurationMs > 120_000
+            || spec.EditCount != 1 && (spec.EditCount != 3 || spec.ControlConnection == default))
             throw new NativeFailure("INVALID_ARGUMENT", "Batch guard specification is invalid");
         if (hooks.SessionLocked() != false)
             throw new NativeFailure("SESSION_LOCKED", "Interactive desktop is locked or its state is unknown");
@@ -204,6 +217,7 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
                 GuardId = Guid.NewGuid().ToString("D"),
                 OwnerConnection = spec.OwnerConnection,
                 ControlConnection = spec.ControlConnection,
+                EditCount = spec.EditCount,
                 AppHandle = spec.AppHandle,
                 Window = spec.Window,
                 ProcessId = spec.ProcessId,
@@ -511,13 +525,13 @@ internal sealed class BatchGuard(BatchGuardHooks hooks)
                 throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: guard-binding-mismatch");
             if (lease.FastForm)
             {
-                if (method is null || method != lease.NextMethod || string.IsNullOrEmpty(snapshotId)
-                    || snapshotId == lease.EditSnapshot)
+                if (method is null || method != lease.NextMethod || snapshotId is not { Length: > 0 }
+                    || lease.EditSnapshots.Contains(snapshotId))
                     throw new NativeFailure("BATCH_GUARD_STOPPED", "BATCH_GUARD_STOPPED: write-out-of-sequence");
                 // Spend the intent BEFORE the call. Even if its receipt is lost it cannot be replayed.
                 if (method == "setValue")
                 {
-                    lease.EditSnapshot = snapshotId;
+                    lease.EditSnapshots.Add(snapshotId);
                     lease.Step = FormStep.EditSent;
                 }
                 else lease.Step = FormStep.ConfirmSent;

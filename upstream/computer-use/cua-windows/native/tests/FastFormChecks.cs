@@ -19,6 +19,16 @@ internal static class FastFormChecks
         check(Probe(0, true, true, (101, 101)) == 0, "Target missing from the current desktop");
         check(Probe(0, true, true, (202, 202), (101, 0)) == 0, "Unknown ownership blocks");
         check(Probe(203, true, true, (202, 202)) == 203, "An unresolved native popup is never cleared by enumeration");
+        // The private arm request must opt into exactly the F+ edit budget.
+        static NativeRequest Plan(int count) => NativeRequest.Parse(JsonSerializer.SerializeToElement(new
+        {
+            id = "plan", method = "armBatchGuard",
+            @params = new { appHandle = "app", windowId = "202", snapshotId = "s0", durationMs = 1000, editCount = count },
+        }));
+        foreach (var count in new[] { 0, 1, 2, 4 }) refuses(() => Plan(count), "INVALID_ARGUMENT");
+        var arm = BatchGuard.ParseArmParams(Plan(3).Params);
+        check(arm.Window == 202, "Three edits may be planned only on the bound window");
+
         var owner = Guid.NewGuid();
         var controller = Guid.NewGuid();
         object target = new();
@@ -68,6 +78,34 @@ internal static class FastFormChecks
         guard.ExitPerform(confirm); // Receipt lost, never replay.
         Deny(() => Enter("invoke"));
         check(guard.Disarm(id)!.Events.Count(e => e.Kind == "write-check") == 2, "One edit and one confirmation");
+
+        var three = spec with { EditCount = arm.EditCount };
+        id = guard.Arm(three).GuardId;
+        for (int i = 0; i < 3; i++)
+        {
+            Deny(() => Enter("invoke"));
+            edit = Enter("setValue");
+            if (i > 0) Deny(() => Write("setValue", "e0"));
+            Write("setValue", $"e{i}");
+            guard.AfterPerform(owner, 202, 33, now);
+            guard.ExitPerform(edit);
+        }
+        Deny(() => Enter("setValue"));
+        confirm = Enter("invoke");
+        Deny(() => Write("invoke", "e0"));
+        Write("invoke", "receipt");
+        guard.AfterPerform(owner, 202, 33, now);
+        guard.ExitPerform(confirm);
+        Deny(() => Enter("invoke"));
+        check(guard.Disarm(id)!.Events.Count(e => e.Kind == "write-check") == 4, "Three edits then exactly one confirmation");
+
+        id = guard.Arm(three).GuardId;
+        edit = Enter("setValue");
+        Write("setValue", "lost");
+        guard.ExitPerform(edit); // No AfterPerform: the edit is uncertain, never retry it.
+        Deny(() => Enter("setValue"));
+        Deny(() => Enter("invoke"));
+        guard.Disarm(id);
 
         id = guard.Arm(spec).GuardId;
         const string raw = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";

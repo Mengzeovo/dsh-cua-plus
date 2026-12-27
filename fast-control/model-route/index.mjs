@@ -1,3 +1,4 @@
+import { compactPayload } from '../context/index.mjs'
 import { endpointFor, pilotEndpointFor } from './subscription.mjs'
 
 const utf8 = (s) => new TextEncoder().encode(s).byteLength
@@ -214,6 +215,8 @@ function requestCloseIterator(iterator) {
 // A policy reload must not mint another two calls from the same live permission.
 const issuedByPort = new WeakMap()
 export function createModelRouteManager(host, options = {}) {
+  // Only a host configuring bound execution may opt in, not a task or a pilot/bakeoff grant.
+  const compactContext = options.compactContext === true && options.bindAgent === true && (options.purpose ?? 'execute') === 'execute'
   const sessions = new Set()
   const resolvePolicy = options.policyResolver ?? defaultHostPolicyResolver(host)
   const unredactablePatterns = Array.isArray(options.unredactablePatterns) ? options.unredactablePatterns : []
@@ -418,8 +421,13 @@ export function createModelRouteManager(host, options = {}) {
               return { candidateId: id, ...c }
             })
             const payload = { subgoal: clean.value.subgoal, priorDecisions: history.slice(-(grant.maxHistoryTurns ?? 2)), candidates: wireCandidates }
-            const payloadText = JSON.stringify(payload)
+            // Preserve admission against the original size; audit and lock the exact wire text.
+            let payloadText = JSON.stringify(payload)
             entry.inputBytes = utf8(payloadText)
+            if (compactContext && entry.inputBytes <= grant.maxInputBytes) {
+              payloadText = compactPayload(payload)
+              entry.inputBytes = utf8(payloadText)
+            }
             if (entry.inputBytes > grant.maxInputBytes) return finish('refused', 'INPUT_TOO_LARGE')
             if (signal.aborted || state !== 'active' || epoch !== startEpoch) {
               entry.lateResultDiscarded = true

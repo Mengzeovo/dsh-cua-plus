@@ -1,5 +1,6 @@
 import { setTimeout as delay } from 'node:timers/promises'
 import { readNodeValue } from '../guard/policy.mjs'
+import { planFields } from '../sequence/index.mjs'
 import { captionKey, proposedIndex, safeFormContext, unsafeCaption } from './safety.mjs'
 
 class Stop extends Error {}
@@ -43,8 +44,7 @@ function unique(view, role, name) {
   return hits[0]
 }
 
-const keys = ['enabled', 'taskId', 'appHandle', 'windowId', 'field', 'value', 'confirm', 'receipt', 'timeoutMs', 'route', 'fieldChoices', 'confirmChoices']
-const label = s => typeof s === 'string' && /^[\p{L}0-9 _-]{1,40}$/u.test(s) && s.trim() === s && !unsafeCaption(s)
+const keys = ['enabled', 'taskId', 'appHandle', 'windowId', 'field', 'value', 'extraFields', 'confirm', 'receipt', 'timeoutMs', 'route', 'fieldChoices', 'confirmChoices']
 const safeButtons = new Set(['确定', '确认', '校验', '验证', 'OK', 'Confirm', 'Verify', 'submitB', 'button1'])
 const safeFields = new Set(['文号', '编号', '备注', '单号', '名称', '标题', '参考号', 'Reference', 'Number', 'Notes'])
 export const routes = ['huoshan/deepseek-v4.1-flash-1214', 'kimi-coding/k3.2-flash']
@@ -57,10 +57,8 @@ function valid(t) {
     (t.route === undefined || routes.includes(t.route)) &&
     (t.fieldChoices === undefined || (safeFields.has(t.field) && pair(t.fieldChoices, safeFields))) &&
     (t.confirmChoices === undefined || pair(t.confirmChoices, safeButtons)) &&
-    label(t.field) && safeButtons.has(t.confirm) && typeof t.value === 'string' &&
-    /^[\p{L}0-9 _.-]{1,96}$/u.test(t.value) && !!t.value.trim() &&
-    typeof t.receipt === 'string' && /^[\p{L}0-9 _.:：/-]{1,128}$/u.test(t.receipt) && !!t.receipt.trim() &&
-    !unsafeCaption(t.value) && !unsafeCaption(t.receipt) &&
+    safeButtons.has(t.confirm) &&
+    typeof t.receipt === 'string' && /^[\p{L}0-9 _.:：/-]{1,128}$/u.test(t.receipt) && !!t.receipt.trim() && !unsafeCaption(t.receipt) &&
     Number.isInteger(t.timeoutMs) && t.timeoutMs >= 1000 && t.timeoutMs <= 30000
 }
 
@@ -70,8 +68,9 @@ export function createFormRunner({ bridge, bind, models }) {
     const task = structuredClone(input)
     const result = { outcome: 'handoff', reason: 'NOT_STARTED', writes: 0, observations: 0, modelCalls: 0,
       guardDisarmed: false, verifiedSteps: 0, confirmation: 'not-started' }
-    if (!valid(task) || !exec?.agent || !exec.signal) return { ...result, reason: 'INVALID_TASK' }
-    const { appHandle, windowId, field, value, confirm, receipt, timeoutMs } = task
+    const fields = valid(task) && planFields(task)
+    if (!fields || !exec?.agent || !exec.signal) return { ...result, reason: 'INVALID_TASK' }
+    const { appHandle, windowId, field, confirm, receipt, timeoutMs } = task
     const ids = used.get(exec.agent) ?? new Set()
     if (ids.has(task.taskId)) return { ...result, reason: 'TASK_REPLAY' }
     if (ids.size >= 4096) return { ...result, reason: 'SESSION_LIMIT' }
@@ -99,7 +98,7 @@ export function createFormRunner({ bridge, bind, models }) {
       for (let i = 0; i < result.writes; i++) {
         const [bound, check, sent] = events.slice(1 + 3 * i)
         requireSafe(bound.kind === 'request-bound' && check.kind === 'write-check' && sent.kind === 'self-dispatch' &&
-          check.detail === (i ? 'before-invoke' : 'before-setValue') && [bound, check, sent].every(e => e.actorKind === 'task-self'),
+          check.detail === (i < fields.length ? 'before-setValue' : 'before-invoke') && [bound, check, sent].every(e => e.actorKind === 'task-self'),
           'NATIVE_EVIDENCE_MISMATCH')
       }
       signal.throwIfAborted()
@@ -191,14 +190,38 @@ export function createFormRunner({ bridge, bind, models }) {
         await check()
         return observe()
       }
+      const edits = []
+      function readyEdit(node) {
+        requireSafe(node?.input?.writable && node.input.value === '', 'NOT_READY')
+        return node
+      }
+      // Initially absent edits may arrive later. Once seen, they must stay
+      // present, writable and empty until their turn.
+      function checkRemaining(view, from) {
+        let ready = true
+        for (let i = from; i < fields.length; i++) {
+          const node = unique(view, 'Edit', fields[i].field)
+          requireSafe(!edits[i] || edits[i].id === node?.id, 'FIELD_CHANGED')
+          if (node) edits[i] = readyEdit(node)
+          else if (i !== 0 || !task.fieldChoices) ready = false
+        }
+        return ready
+      }
+      function fieldsReady(view) {
+        if (fields.length === 1) return unique(view, 'Edit', field) || task.fieldChoices
+        requireSafe(!unique(view, 'Text', receipt), 'NOT_READY')
+        return checkRemaining(view, 0)
+      }
       const initial = await observe()
+      if (fields.length > 1) fieldsReady(initial)
       result.phase = 'arm'
-      lease = await bridge.arm({ ...target, snapshotId: initial.snapshotId, durationMs: timeoutMs, signal })
+      lease = await bridge.arm({ ...target, snapshotId: initial.snapshotId, durationMs: timeoutMs, signal,
+        ...(fields.length > 1 ? { editCount: fields.length } : {}) })
       requireSafe(lease?.guardId && bound(lease) && lease.active === true && lease.stopped === false &&
         lease.baselineForegroundRoot > 0 && String(lease.baselineForegroundRoot) !== windowId, 'NO_GUARD')
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
-      let before = await waitFor(await observe(), view => unique(view, 'Edit', field) || task.fieldChoices)
+      const before = await waitFor(await observe(), fieldsReady)
       // Validate the whole remaining plan before even asking about a field.
       const buttons = unique(before, 'Button', confirm) ? [confirm] : task.confirmChoices
       const planned = buttons?.map(name => unique(before, 'Button', name))
@@ -206,31 +229,35 @@ export function createFormRunner({ bridge, bind, models }) {
       requireSafe(!planned.some(c => c.disabled) && !unique(before, 'Text', receipt), 'NOT_READY')
       if (!buttons.includes(confirm)) requireSafe(task.route, 'MAIN_DECISION_REQUIRED')
       const selection = await choose(before, 'Edit', field, task.fieldChoices)
-      before = selection.view
-      const edit = selection.node
-      requireSafe(edit?.input?.writable && edit.input.value === '', 'NOT_READY')
-      const after = await write('setValue', before, edit, { value })
-      function verifyField(view) {
-        const current = unique(view, 'Edit', edit.name)
-        requireSafe(current?.id === edit.id && current.input?.value === value, 'VALUE_MISMATCH')
+      let after = selection.view
+      edits[0] = readyEdit(selection.node)
+      function verifyFields(view, count) {
+        for (let i = 0; i < count; i++) {
+          const current = unique(view, 'Edit', edits[i].name)
+          requireSafe(current?.id === edits[i].id && current.input?.value === fields[i].value, 'VALUE_MISMATCH')
+        }
       }
-      verifyField(after)
-      pending = false; result.verifiedSteps = 1
-      requireSafe(planned.every(c => c.id === unique(after, 'Button', c.name)?.id) &&
-        !!unique(before, 'Button', confirm) === !!unique(after, 'Button', confirm), 'BUTTON_CHANGED')
-      requireSafe(!unique(after, 'Text', receipt), 'CONFIRM_NOT_READY')
+      for (const [i, step] of fields.entries()) {
+        after = await write('setValue', after, edits[i], { value: step.value })
+        verifyFields(after, i + 1)
+        pending = false; result.verifiedSteps++
+        checkRemaining(after, i + 1)
+        requireSafe(planned.every(c => c.id === unique(after, 'Button', c.name)?.id) &&
+          buttons.includes(confirm) === !!unique(after, 'Button', confirm), 'BUTTON_CHANGED')
+        requireSafe(!unique(after, 'Text', receipt), 'CONFIRM_NOT_READY')
+      }
       const selection2 = await choose(after, 'Button', confirm, task.confirmChoices)
       const button = selection2.node
       requireSafe(button && !button.disabled, 'CONFIRM_NOT_READY')
       const reply = await write('invoke', selection2.view, button, {})
       const final = await waitFor(reply, view => {
-        verifyField(view)
+        verifyFields(view, fields.length)
         return lostReply || unique(view, 'Text', receipt)
       })
       requireSafe(unique(final, 'Text', receipt), 'RECEIPT_MISSING')
       await check()
       result.confirmation = lostReply ? 'receipt-only' : 'verified'
-      pending = false; result.verifiedSteps = 2
+      pending = false; result.verifiedSteps++
       result.phase = 'finished'; result.outcome = 'verified'; result.reason = 'OK'
     } catch (error) {
       result.outcome = pending ? 'unknown' : exec.signal.aborted ? 'cancelled' : 'handoff'

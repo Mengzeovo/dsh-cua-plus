@@ -73,7 +73,7 @@ internal sealed partial class DesktopExecutor
         _ = desktop.IdleTime(InputEvents.All); // Reject an unavailable Raw Input monitor even for UIA.
         var snapshot = Guards.Arm(new BatchGuardSpec(selected.State.Connection, arm.AppHandle, selected.Window.Id,
 #if CUA_FAST_FORM_GUARD
-            selected.Window.ProcessId, selected.Window, arm.DurationMs, 0, controller),
+            selected.Window.ProcessId, selected.Window, arm.DurationMs, 0, controller, arm.EditCount),
 #else
             selected.Window.ProcessId, selected.Window, arm.DurationMs, 0),
 #endif

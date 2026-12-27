@@ -11,8 +11,9 @@ const lease = { ...target, guardId: '23e645ac-a01f-4132-ab04-05dc82258b69', base
 function fixture(models) {
   const events = [], signal = new AbortController(), agent = { id: 'actor' }
   let value = '', receipt = 'ready', seq = 0
+  const extra = [], submissions = [], arms = []
   const bridge = {
-    async arm(data) { assert.equal(data.snapshotId, 'view-1'); events.push('arm'); return lease },
+    async arm(data) { assert.equal(data.snapshotId, 'view-1'); arms.push(data); events.push('arm'); return lease },
     async status() { return snapshot(lease, events.filter(e => ['setValue', 'invoke'].includes(e))) },
     async cancel() { events.push('cancel') },
     async disarm() { events.push('disarm'); return { ...lease, active: false } },
@@ -24,19 +25,26 @@ function fixture(models) {
       if (method === 'getState') {
         const tree = ['- [42/5] Window "sample"',
           `  - [42/11] Edit valueWritable=true selectionWritable=true "textB" = ${JSON.stringify(value)} automationId="textB" patterns=["Value", "Text"]`,
+          ...extra.map(c => `  - [${c.id}] Edit valueWritable=true "${c.name}" = ${JSON.stringify(c.value)} patterns=["Value"]`),
           '  - [42/12] Button "submitB" automationId="submitB" patterns=["Invoke"]',
           `  - [42/13] Text ${JSON.stringify(receipt)}`].join("\n")
         return { ...target, tree, snapshotId: 'view-' + ++seq, truncated: false, hasUnreadableElements: false,
           windows: [{ windowId: '123', title: 'sample', isOnScreen: true }] }
       }
       assert.equal(p.snapshotId, `fast:${lease.guardId}:view-${seq}`)
-      if (method === 'setValue') { assert.equal(p.elementId, '42/11'); value = p.value }
-      else { assert.equal(method, 'invoke'); assert.equal(p.elementId, '42/12'); receipt = 'ok-' + value }
+      if (method === 'setValue') {
+        if (p.elementId === '42/11') value = p.value
+        else extra.find(c => c.id === p.elementId).value = p.value
+      } else {
+        assert.equal(method, 'invoke'); assert.equal(p.elementId, '42/12')
+        submissions.push([value, ...extra.map(c => c.value)])
+        receipt = 'ok-' + value
+      }
       return { dispatched: true, foregroundChanged: false }
     },
   }
   const run = createFormRunner({ bridge, bind: () => ui.call, models: () => models })
-  return { ui, bridge, signal, events, agent, start: (p = plan) => run(p, { agent, signal: signal.signal }) }
+  return { ui, bridge, signal, events, agent, arms, extra, submissions, start: (p = plan) => run(p, { agent, signal: signal.signal }) }
 }
 
 test('F: authorized single task fills, verifies and confirms once without model traffic', async () => {
@@ -44,6 +52,7 @@ test('F: authorized single task fills, verifies and confirms once without model 
   const report = await f.start()
   assert.equal(report.outcome, 'verified', JSON.stringify(report))
   assert.equal(report.guardDisarmed, true)
+  assert.equal(Object.hasOwn(f.arms[0], 'editCount'), false)
   assert.equal(report.writes, 2); assert.equal(report.modelCalls, 0)
   assert.deepEqual(f.events, ['getState', 'arm', 'getState', 'setValue', 'getState', 'invoke', 'getState', 'disarm'])
   assert.ok(!JSON.stringify(report).includes(plan.value))
@@ -354,4 +363,206 @@ test('guard setup reports a bounded native failure without leaking request detai
   const r = await f.start()
   assert.equal(r.phase, 'arm'); assert.equal(r.reason, 'STALE_SNAPSHOT')
   assert.equal(r.writes, 0); assert.ok(!JSON.stringify(r).includes('PRIVATE'))
+})
+
+const extraFields = [{ field: '单号', value: 'R-02' }, { field: '标题', value: 'T-03' }]
+const multi = { ...plan, extraFields }
+function withFields(f = fixture()) {
+  f.extra.push({ id: '42/14', name: '单号', value: '' }, { id: '42/15', name: '标题', value: '' })
+  return f
+}
+
+test('F+: one three-edit lease, fresh per-step readbacks and one submission', async () => {
+  const f = withFields()
+  const r = await f.start(multi)
+  assert.equal(r.outcome, 'verified', JSON.stringify(r))
+  assert.deepEqual(f.arms.map(a => a.editCount), [3])
+  assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
+  assert.deepEqual([r.writes, r.verifiedSteps, r.observations, r.modelCalls], [4, 4, 6, 0])
+  assert.deepEqual(f.events, ['getState', 'arm', 'getState', 'setValue', 'getState', 'setValue', 'getState',
+    'setValue', 'getState', 'invoke', 'getState', 'disarm'])
+})
+
+test('F+: static Text labels for the extra fields are understood before confirmation', async () => {
+  const f = withFields()
+  changeRead(f, v => ({ ...v, tree: v.tree + '\n- [42/16] Text "单号"\n- [42/17] Text "标题"' }))
+  const r = await f.start(multi)
+  assert.equal(r.outcome, 'verified', r.reason)
+  assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
+})
+
+test('F+: every extra target must be unique, writable and empty before the first judgment', async () => {
+  for (const reason of ['duplicate', 'disabled', 'read-only', 'filled']) {
+    const f = withFields(semanticFixture())
+    changeRead(f, v => {
+      if (reason === 'duplicate') v.tree += '\n- [42/72] Edit valueWritable=true "标题" = ""'
+      if (reason === 'disabled') v.tree = v.tree.replace('[42/15] Edit', '[42/15] Edit disabled')
+      if (reason === 'read-only') v.tree = v.tree.replace('valueWritable=true "标题"', 'valueWritable=false "标题"')
+      if (reason === 'filled') v.tree = v.tree.replace('"标题" = ""', '"标题" = "other"')
+      return v
+    })
+    await expectLocalHandoff(f, { ...semantic, extraFields })
+  }
+})
+
+test('F+: replacement or disablement of a pending target stops the next edit immediately', async () => {
+  for (const at of [2, 3, 4]) {
+    for (const change of ['replace', 'disable']) {
+      const f = withFields()
+      changeRead(f, (v, n) => {
+        if (n === at) v.tree = v.tree.replace('[42/15] Edit', change === 'replace' ? '[42/19] Edit' : '[42/15] Edit disabled')
+        return v
+      })
+      const r = await f.start(multi)
+      assert.equal(r.outcome, 'handoff', `${change} at ${at}: ${JSON.stringify(r)}`)
+      assert.equal(r.verifiedSteps, at - 2)
+      assert.equal(r.writes, at - 2)
+      assert.ok(!f.events.includes('invoke'))
+    }
+  }
+})
+
+test('F+: an old receipt seen before arming cannot disappear and count as a fresh one', async () => {
+  const f = withFields()
+  changeRead(f, (v, n) => {
+    if (n > 1) v.tree = v.tree.replace('"ready"', '"就绪"').replace('"ok-case-31"', '"ready"')
+    return v
+  })
+  await expectLocalHandoff(f, { ...multi, receipt: 'ready' })
+  assert.deepEqual(f.submissions, [])
+})
+
+test('F+: an initially empty form or late extra field waits until all three targets are ready', async () => {
+  for (const late of ['all', 'last']) {
+    const f = withFields()
+    changeRead(f, (v, n) => {
+      if (n <= 2) v.tree = v.tree.split('\n').filter(line =>
+        late === 'all' ? !/ (Edit|Button) /.test(line) : !line.includes('[42/15]')).join('\n')
+      return v
+    })
+    const r = await f.start(multi)
+    assert.equal(r.outcome, 'verified', `${late}: ${JSON.stringify(r)}`)
+    assert.deepEqual(f.events.slice(0, 5), ['getState', 'arm', 'getState', 'getState', 'setValue'])
+    assert.equal(r.observations, 7)
+    assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
+  }
+})
+
+test('F+: an edit already seen while waiting cannot vanish or change its identity', async () => {
+  for (const id of ['42/11', '42/14']) {
+    for (const change of ['missing', 'changed']) {
+      const f = withFields()
+      changeRead(f, (v, n) => {
+        if (n < 3) v.tree = v.tree.replace('标题', 'pending')
+        if (n === 2) v.tree = change === 'missing' ? v.tree.split('\n').filter(s => !s.includes(id)).join('\n')
+          : v.tree.replace(id, '42/88')
+        return v
+      })
+      const r = await expectLocalHandoff(f, multi)
+      assert.equal(r.reason, 'FIELD_CHANGED')
+      assert.equal(r.observations, 2)
+    }
+  }
+})
+
+test('F+: third edit denial, missing reply or incorrect readback never causes a retry or confirmation', async () => {
+  for (const cause of ['denied', 'lost', 'mismatch']) {
+    const f = withFields(), call = f.ui.call
+    let attempts = 0
+    f.ui.call = async (method, p, signal) => {
+      if (method !== 'setValue' || p.elementId !== '42/15') return call(method, p, signal)
+      attempts++
+      if (cause === 'denied') throw Object.assign(new Error('denied'), { dispatched: false })
+      const result = await call(method, p, signal)
+      if (cause === 'lost') throw new Error('reply lost')
+      f.extra[1].value = 'other'
+      return result
+    }
+    const r = await f.start(multi)
+    assert.equal(r.outcome, cause === 'denied' ? 'handoff' : 'unknown')
+    assert.equal(r.reason, { denied: 'DISPATCH_DENIED', lost: 'OPERATION_FAILED', mismatch: 'VALUE_MISMATCH' }[cause])
+    assert.deepEqual([r.verifiedSteps, attempts, r.guardDisarmed], [2, 1, true])
+    assert.equal(r.confirmation, 'not-started')
+    assert.ok(!f.events.includes('invoke'))
+  }
+})
+
+test('F+: cancelling at the second readback retains both verified steps and prevents edit three', async () => {
+  const f = withFields()
+  changeRead(f, (v, n) => {
+    if (n === 4) f.signal.abort()
+    return v
+  })
+  const r = await f.start(multi)
+  assert.deepEqual([r.outcome, r.reason, r.verifiedSteps, r.writes], ['cancelled', 'CANCELLED', 2, 2])
+  assert.deepEqual(f.events.slice(-4), ['setValue', 'getState', 'cancel', 'disarm'])
+  assert.deepEqual(f.extra.map(c => c.value), ['R-02', ''])
+  assert.deepEqual(f.submissions, [])
+})
+
+test('F+: an earlier value or identity drifting at a later readback stops without replay', async () => {
+  for (const at of [4, 5, 6]) {
+    for (const change of ['value', 'id']) {
+      const f = withFields()
+      changeRead(f, (v, n) => {
+        if (n === at) v.tree = change === 'value' ? v.tree.replace('case-31', 'other') : v.tree.replace('42/11', '42/88')
+        return v
+      })
+      const r = await f.start(multi)
+      assert.deepEqual([r.outcome, r.reason], ['unknown', 'VALUE_MISMATCH'])
+      assert.equal(r.verifiedSteps, at - 3)
+      assert.equal(r.writes, at - 2)
+      assert.equal(f.submissions.length, at === 6 ? 1 : 0)
+    }
+  }
+})
+
+test('F+: guard evidence must show all three writes in order before invoke', async () => {
+  for (const at of [2, 3, 4]) {
+    const f = withFields(), status = f.bridge.status
+    f.bridge.status = async args => {
+      const state = await status(args)
+      if (state.events.length === 1 + 3 * at) {
+        state.events.at(-2).detail = at === 4 ? 'before-setValue' : 'before-invoke'
+      }
+      return state
+    }
+    const r = await f.start(multi)
+    assert.deepEqual([r.outcome, r.reason], ['unknown', 'NATIVE_EVIDENCE_MISMATCH'])
+    assert.equal(r.writes, at)
+    assert.equal(r.verifiedSteps, at - 1)
+    assert.equal(f.submissions.length, at === 4 ? 1 : 0)
+  }
+})
+
+test('F+: only the ambiguous first edit and optional final button use the same approved session', async () => {
+  for (const branches of [1, 2]) {
+    const f = withFields(semanticFixture())
+    const r = await f.start({ ...semantic, extraFields, route: 'kimi-coding/k3.2-flash',
+      confirm: branches === 1 ? '确定' : '确认' })
+    assert.equal(r.outcome, 'verified', JSON.stringify(r))
+    assert.deepEqual([r.modelCalls, f.sessions.length, f.closed(), r.observations], [branches, 1, 1, 6 + branches])
+    assert.deepEqual(f.inputs, [
+      { subgoal: '文号', candidates: [{ role: 'Edit', label: '编号' }, { role: 'Edit', label: '备注' }] },
+      { subgoal: '确认', candidates: [{ role: 'Button', label: '校验' }, { role: 'Button', label: '确定' }] },
+    ].slice(0, branches))
+    assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
+  }
+})
+
+test('F+: invalid extra plans are rejected before binding and do not consume the valid request', async () => {
+  const f = withFields(semanticFixture())
+  const [second, third] = extraFields
+  for (const invalid of [
+    null, [], [second], [second, third, third], [, third], [second, second],
+    [{ ...second, field: '文号' }, third], [{ ...second, field: '备注' }, third],
+    [{ field: 'Ｎ', value: 'one' }, { field: 'N', value: 'two' }],
+    [second, { ...third, value: ' ' }], [second, { ...third, value: '转账' }],
+    [second, { ...third, method: 'invoke' }],
+  ]) {
+    const r = await expectLocalHandoff(f, { ...semantic, extraFields: invalid })
+    assert.equal(r.reason, 'INVALID_TASK')
+    assert.deepEqual(f.events, [])
+  }
+  assert.equal((await f.start({ ...semantic, extraFields })).outcome, 'verified')
 })

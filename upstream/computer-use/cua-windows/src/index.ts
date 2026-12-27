@@ -49,12 +49,15 @@ export interface Config extends CuaConfig {
   pollIntervalMs: number
   /** Maximum distinct UIA notifications per diff read. The Windows helper defaults to 50. */
   maxDiffNotifications?: number
+  /** Opt into shorter context only for already admitted form decisions. Does not grant a route. */
+  compactFormContext?: boolean
 }
 
 /** Validate platform configuration before locating and launching the helper. */
 export const Config = Schema.object({
   ...CuaConfigFields,
   inputGap: InputGapConfig,
+  compactFormContext: Schema.boolean().default(false),
   timeoutMs: CuaConfigFields.timeoutMs.default(60_000),
   connectTimeoutMs: CuaConfigFields.connectTimeoutMs.default(600_000),
   screenshotTimeoutMs: CuaConfigFields.screenshotTimeoutMs.default(60_000),
@@ -115,7 +118,7 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
     disposeNative: () => runtime.dispose(), heldInputState: true,
     permissionParameters: (_method, permission) => ({ permission }),
   })
-  installTaskModelRoute(ctx)
+  installTaskModelRoute(ctx, { compactContext: config.compactFormContext === true })
   if (host !== 'wsl') {
     const guard = installBatchGuardBridge(ctx, config, native, runtime)
     installFastForm(ctx, guard, bindCua)

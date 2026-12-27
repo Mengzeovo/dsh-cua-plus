@@ -73,7 +73,8 @@ try {
     productionGuardExcluded: foundInProd.length === 0,
     foundInProd,
     detectorSelfTestOk,
-    formLinked: ['installBatchGuardBridge', 'armBatchGuard', 'cua_fast_form', 'STALE_PROPOSAL', 'SUBSCRIPTION_UNAVAILABLE'].every(t =>
+    formLinked: ['installBatchGuardBridge', 'armBatchGuard', 'cua_fast_form', 'STALE_PROPOSAL', 'SUBSCRIPTION_UNAVAILABLE',
+      'planFields', 'extraFields', 'editCount', 'compactPayload', 'config.compactFormContext'].every(t =>
       text.includes(t) && archived.outputFiles[0].text.includes(t)),
     harnessBuildOk: harnessCheck.status === 0 && harnessRes.warnings.length === 0,
     harnessHasGuardEntry: harnessText.includes('GUARD05_RESULT=') && harnessText.includes('installBatchGuardBridge'),

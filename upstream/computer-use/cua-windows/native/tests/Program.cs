@@ -44,6 +44,11 @@ if (args is ["--guard05-admission"])
 #if CUA_FAST_FORM_GUARD
 Guard05AdmissionChecks.Run(Check, Refuses, candidate: true);
 FastFormChecks.Run(Check, Refuses);
+if (args is ["--fast-form-only"])
+{
+    Console.WriteLine($"Fast form admission and dispatch: {checks} checks passed");
+    return;
+}
 #else
 Guard05AdmissionChecks.Run(Check, Refuses, candidate: false);
 #endif

@@ -15,6 +15,12 @@ internal static class BatchGuardAdmission
         void Add(string method, object fields)
         {
             var properties = JsonSerializer.SerializeToNode(fields)!.AsObject();
+            var required = properties.Select(field => field.Key).ToArray();
+#if CUA_FAST_FORM_GUARD
+            // The ordinary form omits this field. Only the explicit three-edit plan extends its budget.
+            if (method == "armBatchGuard")
+                properties["editCount"] = JsonSerializer.SerializeToNode(new { type = "integer", @const = 3 });
+#endif
             operations.Add(JsonSerializer.SerializeToNode(new
             {
                 type = "object",
@@ -27,7 +33,7 @@ internal static class BatchGuardAdmission
                     @params = new
                     {
                         type = "object",
-                        required = properties.Select(field => field.Key).ToArray(),
+                        required,
                         properties,
                         additionalProperties = false,
                     },

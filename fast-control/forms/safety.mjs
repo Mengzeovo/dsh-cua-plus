@@ -18,6 +18,7 @@ export function proposedIndex(response) {
 // Free-form prompts cannot grant a new goal (e.g. selecting a report version).
 function knownCaption(text, task) {
   return !text || text === task.field || task.fieldChoices?.includes(text) ||
+    task.extraFields?.some(entry => entry.field === text) ||
     /^(?:ready|(?:状态[:：]\s*)?就绪)$/i.test(text)
 }
 
