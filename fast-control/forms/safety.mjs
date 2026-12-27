@@ -16,10 +16,15 @@ export function proposedIndex(response) {
 
 // Before each write only the agreed field captions and a neutral ready status are understood.
 // Free-form prompts cannot grant a new goal (e.g. selecting a report version).
-function knownCaption(text, task) {
-  return !text || text === task.field || task.fieldChoices?.includes(text) ||
+function knownCaption({ role, name: text }, task) {
+  if (!text || text === task.field || task.fieldChoices?.includes(text) ||
     task.extraFields?.some(entry => entry.field === text) ||
-    /^(?:ready|(?:状态[:：]\s*)?就绪)$/i.test(text)
+    /^(?:ready|(?:状态[:：]\s*)?就绪)$/i.test(text)) return true
+  // Only a static label on an exact three-field plan. Never rewrite a control or a receipt.
+  if (role !== 'Text' || task.extraFields?.length !== 2 || task.fieldChoices || task.confirmChoices) return false
+  // A colon must not hide a version suffix such as 修订版.
+  const matches = field => (text === field + ':' || text === field + '：') && !version.test(captionKey(field))
+  return matches(task.field) || task.extraFields.some(entry => matches(entry.field))
 }
 
 // The form contract contains no list/option selection or document version identifier.
@@ -37,7 +42,7 @@ export function safeFormContext(nodes, windows, task, beforeConfirm) {
     if (unsafeCaption(n.name) || (n.input?.ok && unsafeCaption(n.input.value))) return false
     if (!beforeConfirm) continue
     if (n.hasPrompt || version.test(captionKey(n.name))) return false
-    if ((n.role === 'Text' || n.role === 'StatusBar') && !knownCaption(n.name, task)) return false
+    if ((n.role === 'Text' || n.role === 'StatusBar') && !knownCaption(n, task)) return false
   }
   return true
 }

@@ -391,6 +391,56 @@ test('F+: static Text labels for the extra fields are understood before confirma
   assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
 })
 
+test('F+0: punctuated static labels match only the planned three fields', async () => {
+  for (const label of ['标题：', '单号:', 'textB:']) {
+    const f = withFields()
+    changeRead(f, v => ({ ...v, tree: v.tree + `\n- [42/16] Text "${label}"` }))
+    const r = await f.start(multi)
+    assert.equal(r.outcome, 'verified', r.reason)
+    assert.deepEqual([r.writes, r.verifiedSteps, r.observations, r.modelCalls], [4, 4, 6, 0])
+    assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
+    assert.equal(r.guardDisarmed, true)
+  }
+})
+
+test('F+0: punctuated version hints are rejected even before their edit appears', async () => {
+  const f = withFields()
+  changeRead(f, (v, n) => ({ ...v, tree: n === 1
+    ? v.tree + '\n- [42/16] Text "修订版："' : v.tree.replace('标题', '修订版') }))
+  const task = { ...multi, extraFields: [extraFields[0], { field: '修订版', value: 'T-03' }] }
+  const r = await expectLocalHandoff(f, task)
+  assert.equal(r.reason, 'UNSAFE_VIEW')
+  assert.equal(r.observations, 1)
+})
+
+test('F+0: punctuated captions never authorize extra text, a status, a choice or a single-field task', async () => {
+  for (const [row, task = multi] of [
+    ['Text "标题：另选"'], ['Text "新标题："'], ['Text "标题：："'], ['Text "标题： "'],
+    ['Text "标\u200b题："'], ['Text "标题：" helpText="另选"'], ['StatusBar "标题："'],
+    ['Text "textB:"', plan], ['Text "标题："', { ...semantic, extraFields }],
+    ['Text "标题："', { ...multi, confirmChoices: semantic.confirmChoices }],
+  ]) {
+    const f = withFields()
+    changeRead(f, v => ({ ...v, tree: v.tree + '\n- [42/16] ' + row }))
+    const r = await expectLocalHandoff(f, task)
+    assert.equal(r.reason, 'UNSAFE_VIEW', row)
+    assert.equal(r.observations, 1)
+  }
+})
+
+test('F+0: punctuated labels never replace an edit or hide a stale receipt', async () => {
+  for (const stale of [true, false]) {
+    const f = withFields()
+    changeRead(f, (v, n) => {
+      if (!stale && n === 2) v.tree = v.tree.replace('"标题"', '"标题："')
+      return { ...v, tree: v.tree + '\n- [42/16] Text "标题："' }
+    })
+    const r = await expectLocalHandoff(f, stale ? { ...multi, receipt: '标题：' } : multi)
+    assert.equal(r.reason, stale ? 'NOT_READY' : 'FIELD_CHANGED')
+    assert.equal(r.observations, stale ? 1 : 2)
+  }
+})
+
 test('F+: every extra target must be unique, writable and empty before the first judgment', async () => {
   for (const reason of ['duplicate', 'disabled', 'read-only', 'filled']) {
     const f = withFields(semanticFixture())
