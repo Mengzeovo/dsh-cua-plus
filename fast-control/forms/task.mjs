@@ -28,7 +28,8 @@ function controls(state, target) {
     const node = { id, role, name: name ? JSON.parse(name) : '', disabled: flags.includes('disabled') }
     // Non-empty UIA prompts are untrusted context, never matching or model input.
     node.hasPrompt = / (?:placeholder|helpText)="(?!")/.test(line.slice(m[0].length))
-    if (role === 'Edit') node.input = readNodeValue(state.tree, id)
+    // Each ID is checked for uniqueness below. Never rescan the entire tree per field.
+    if (role === 'Edit') node.input = readNodeValue(line, id)
     nodes.push(node)
   }
   requireSafe(new Set(nodes.map(c => c.id)).size === nodes.length, 'UNSAFE_VIEW')
@@ -124,10 +125,21 @@ export function createFormRunner({ bridge, bind, models }) {
         seen.add(view.snapshotId)
         return view
       }
-      async function poll() {
-        await delay(100, undefined, { signal })
-        await check()
-        return observe()
+      async function waitFor(view, ready) {
+        if (ready(view)) return view
+        // Take one early sample, then return to the original cadence. Count the
+        // time spent reading that sample against the first full interval.
+        const interval = 100
+        const firstTick = performance.now() + interval
+        for (let i = 0; ; i++) {
+          let ms = interval
+          if (i === 0) ms /= 2
+          else if (i === 1) ms = Math.max(0, firstTick - performance.now())
+          await delay(ms, undefined, { signal })
+          await check()
+          view = await observe()
+          if (ready(view)) return view
+        }
       }
       async function choose(view, role, goal, choices) {
         const exact = unique(view, role, goal)
@@ -186,8 +198,7 @@ export function createFormRunner({ bridge, bind, models }) {
         lease.baselineForegroundRoot > 0 && String(lease.baselineForegroundRoot) !== windowId, 'NO_GUARD')
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
-      let before = await observe()
-      while (!unique(before, 'Edit', field) && !task.fieldChoices) before = await poll()
+      let before = await waitFor(await observe(), view => unique(view, 'Edit', field) || task.fieldChoices)
       // Validate the whole remaining plan before even asking about a field.
       const buttons = unique(before, 'Button', confirm) ? [confirm] : task.confirmChoices
       const planned = buttons?.map(name => unique(before, 'Button', name))
@@ -211,12 +222,11 @@ export function createFormRunner({ bridge, bind, models }) {
       const selection2 = await choose(after, 'Button', confirm, task.confirmChoices)
       const button = selection2.node
       requireSafe(button && !button.disabled, 'CONFIRM_NOT_READY')
-      let final = await write('invoke', selection2.view, button, {})
-      verifyField(final)
-      while (!lostReply && !unique(final, 'Text', receipt)) {
-        final = await poll()
-        verifyField(final)
-      }
+      const reply = await write('invoke', selection2.view, button, {})
+      const final = await waitFor(reply, view => {
+        verifyField(view)
+        return lostReply || unique(view, 'Text', receipt)
+      })
       requireSafe(unique(final, 'Text', receipt), 'RECEIPT_MISSING')
       await check()
       result.confirmation = lostReply ? 'receipt-only' : 'verified'
