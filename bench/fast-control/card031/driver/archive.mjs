@@ -1,0 +1,48 @@
+// Pure source transfer only. No checkout, dependency install, build, provider start or VM route.
+import assert from 'node:assert/strict'
+import { execFileSync } from 'node:child_process'
+import { createHash } from 'node:crypto'
+import { mkdtempSync, realpathSync, writeFileSync } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join, resolve } from 'node:path'
+import { pathToFileURL } from 'node:url'
+
+const base = 'fa9588ddfd28fa60375d7763a10910b061570a9d'
+const card = 'bench/fast-control/card031'
+
+export function archivePlan(revision, { repo, commonDir, branch, head, mergeBase }) {
+  assert.match(revision, /^[0-9a-f]{40}$/)
+  assert.equal(resolve(commonDir), join(repo, '.git'), 'expected the main checkout')
+  assert.equal(branch, 'main')
+  assert.equal(head, revision, 'specify the full reviewed HEAD commit')
+  assert.equal(mergeBase, base, 'not descended from BASE')
+  return ['archive', '--format=tar', revision, '--', 'package.json', 'package-lock.json', 'LICENSE',
+    'cordis.patch.yml', 'icon.svg', 'dev/cua-mcp.patch.yml', 'locale', 'scripts', 'fast-control',
+    'upstream/computer-use/cua-windows', card, 'bench/rc4/host/guard.mjs',
+    'bench/fast-control/forms-host/window.mjs', 'bench/fast-control/forms/receipt.mjs']
+}
+
+function exportMain(revision) {
+  const repo = realpathSync(resolve(import.meta.dirname, '../../../..'))
+  assert.equal(realpathSync(process.cwd()), repo)
+  const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, encoding: 'utf8' }).trim()
+  assert.equal(realpathSync(git('rev-parse', '--show-toplevel')), repo)
+  const head = git('rev-parse', 'HEAD')
+  const command = archivePlan(revision, { repo, head, branch: git('branch', '--show-current'),
+    commonDir: git('rev-parse', '--path-format=absolute', '--git-common-dir'), mergeBase: git('merge-base', base, head) })
+  for (const file of ['driver/archive.mjs', 'driver/driver.mjs', 'driver/program.mjs', 'target/Card031.cs', 'receipt.mjs']) {
+    git('cat-file', '-e', `${revision}:${card}/${file}`)
+  }
+  git('diff', '--quiet', revision, '--', card)
+  const data = execFileSync('git', command, { cwd: repo, windowsHide: true, maxBuffer: 128 * 1024 * 1024 })
+  const output = mkdtempSync(join(tmpdir(), 'card031-'))
+  const manifest = { revision, base, archive: createHash('sha256').update(data).digest('hex'), inputs: command.slice(4) }
+  writeFileSync(join(output, 'source.tar'), data, { flag: 'wx' })
+  writeFileSync(join(output, 'manifest.json'), JSON.stringify(manifest, null, 2) + '\n', { flag: 'wx' })
+  return { output, ...manifest }
+}
+
+if (process.argv[1] && pathToFileURL(process.argv[1]).href === import.meta.url) {
+  assert.equal(process.argv.length, 3, 'expected full reviewed HEAD commit')
+  console.log(JSON.stringify(exportMain(process.argv[2])))
+}
