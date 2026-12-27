@@ -10,7 +10,7 @@ async function run(name, options, expected) {
     const { manager, task, posts } = probe
     const auth = manager.authorizeTask(task)
     if (!expected.length) {
-      assert.deepEqual(auth, { ok: false, code: 'BAKEOFF_NOT_ADMITTED' })
+      assert.deepEqual(auth, { ok: false, code: 'TASK_NOT_AUTHORIZED' })
       assert.equal(posts.length, 0)
       assert.equal(probe.sessions(), 0)
       return { name, sessions: probe.sessions(), requests: posts.length, code: auth.code }
@@ -55,8 +55,8 @@ async function run(name, options, expected) {
 }
 
 const cases = [
-  await run('not-admitted', { admitted04: false }, []),
-  await run('one', {}, [0]),
+  await run('not-approved', { approved: false, admitted04: true }, []),
+  await run('one', { admitted04: false }, [0]),
   await run('two', {}, [0, 1]),
   await run('handoff', { respond: () => ({ action: 'handoff' }) }, ['handoff']),
   await run('stop', { respond: () => ({ action: 'stop' }) }, ['stop']),

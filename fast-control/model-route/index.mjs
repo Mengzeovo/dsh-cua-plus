@@ -162,17 +162,20 @@ function evaluatePolicy(policy, grant) {
   return undefined
 }
 
-function nextOrAbort(iterator, signal) {
-  if (signal.aborted) return Promise.resolve({ aborted: true })
-  return new Promise((resolve, reject) => {
-    let settled = false
-    const onAbort = () => { if (!settled) { settled = true; resolve({ aborted: true }) } }
-    signal.addEventListener('abort', onAbort, { once: true })
-    Promise.resolve().then(() => iterator.next()).then(
-      (res) => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); resolve(res) } },
-      (err) => { if (!settled) { settled = true; signal.removeEventListener('abort', onAbort); reject(err) } },
-    )
-  })
+function readUntilAbort(iterator, signal, isCurrent, onChunk) {
+  // One abort listener for the whole stream, including a next() that never settles.
+  // An uncooperative iterator may resume later; never consume its late chunks.
+  const active = () => !signal.aborted && isCurrent()
+  const drain = async () => {
+    while (active()) {
+      const step = await iterator.next()
+      if (!active() || step.aborted) return false
+      if (step.done) return true
+      onChunk(step.value)
+    }
+    return false
+  }
+  return withSignal(Promise.resolve().then(drain), signal)
 }
 
 function withSignal(promise, signal) {
@@ -247,15 +250,19 @@ export function createModelRouteManager(host, options = {}) {
         const target = Object.freeze({ provider: route.provider, model: route.model })
         const purpose = options.purpose ?? 'execute'
         if (!['bakeoff', 'pilot', 'execute'].includes(purpose)) return refuse('INVALID_PURPOSE')
-        const permitted = a => purpose === 'pilot' ? a?.pilotApproved === true :
-          purpose === 'execute' ? a?.admitted04 === true : a?.verified02 === true
+        // 实验专用许可只约束对应的实验；执行使用宿主的显式任务授权。
+        const approvalError = a => {
+          if (purpose === 'pilot' && a?.pilotApproved !== true) return 'PILOT_NOT_APPROVED'
+          if (purpose === 'bakeoff' && a?.verified02 !== true) return 'MODEL_ROUTE_NOT_VERIFIED'
+          if (a?.approved !== true || a.purpose !== purpose) return 'TASK_NOT_AUTHORIZED'
+        }
         const request = Object.freeze({ agent, taskId, route: target, purpose })
         const current = { ...agent.model.current() }
         if (!current?.provider || !current.model || (current.provider === target.provider && current.model === target.model)) return refuse('NON_MAIN_ROUTE_REQUIRED')
         const approval = port.approvalFor(request)
+        const error = approvalError(approval)
+        if (error) return refuse(error)
         const endpoint = approval?.endpoint
-        if (!permitted(approval)) return refuse({ execute: 'BAKEOFF_NOT_ADMITTED',
-          bakeoff: 'MODEL_ROUTE_NOT_VERIFIED', pilot: 'PILOT_NOT_APPROVED' }[purpose])
         const grant = Object.freeze({
           enabled: true, permissionId: approval.permissionId, permissionSource: 'user-explicit-task-optin',
           route: target, dataDestination: target.provider, reasoningEffort: 'low', reasoningEfforts: Object.freeze(['low']),
@@ -268,11 +275,10 @@ export function createModelRouteManager(host, options = {}) {
             const live = agent.model.current()
             const a = port.approvalFor(request)
             return live?.provider === current.provider && live.model === current.model && live.reasoningEffort === current.reasoningEffort &&
-              a?.approved === true && a.purpose === purpose && a.permissionId === grant.permissionId &&
+              !approvalError(a) && a.permissionId === grant.permissionId &&
               a.endpoint === endpoint && (endpoint === endpointFor(target) ||
                 (purpose === 'pilot' && endpoint === pilotEndpointFor(target))) &&
               a.route?.provider === target.provider && a.route.model === target.model && a.reasoningEffort === 'low' &&
-              permitted(a) &&
               a.expiresAtMs === grant.expiresAtMs && !checkGrant(grant) && !evaluatePolicy(defaultHostPolicyResolver(host)(), grant)
           } catch { return false }
         }
@@ -491,7 +497,6 @@ export function createModelRouteManager(host, options = {}) {
             const texts = new Map()
             let finishReason
             let toolSeen = false
-            let iteratorCompleted = false
             let iterator
             try {
               const stream = call.stream({
@@ -501,16 +506,8 @@ export function createModelRouteManager(host, options = {}) {
                 signal,
               })
               iterator = stream[Symbol.asyncIterator]()
-              while (true) {
-                const step = await nextOrAbort(iterator, signal)
-                if (step.aborted || signal.aborted || state !== 'active' || epoch !== startEpoch) {
-                  entry.lateResultDiscarded = true
-                  entry.cleanup = requestCloseIterator(iterator)
-                  const a = abortOutcome()
-                  return finish(a.outcome, a.code)
-                }
-                if (step.done) { iteratorCompleted = true; break }
-                const chunk = step.value
+              const isCurrent = () => state === 'active' && epoch === startEpoch
+              const read = await readUntilAbort(iterator, signal, isCurrent, chunk => {
                 if (entry.firstTextMs === null && ((chunk.type === 'text-delta' && chunk.text) ||
                     (chunk.type === 'block-end' && chunk.block?.type === 'text' && chunk.block.text))) {
                   entry.firstTextMs = Math.max(0, Date.now() - startedAt)
@@ -520,6 +517,12 @@ export function createModelRouteManager(host, options = {}) {
                 else if (chunk.type === 'tool-call-delta' || (chunk.type === 'block-start' && chunk.blockType === 'tool-call') || (chunk.type === 'block-end' && chunk.block?.type === 'tool-call')) toolSeen = true
                 else if (chunk.type === 'usage') entry.usage = { inputTokens: tokenCount(chunk.usage?.inputTokens), outputTokens: tokenCount(chunk.usage?.outputTokens) }
                 else if (chunk.type === 'finish') finishReason = chunk.reason
+              })
+              if (!read.value) {
+                entry.lateResultDiscarded = true
+                entry.cleanup = requestCloseIterator(iterator)
+                const a = abortOutcome()
+                return finish(a.outcome, a.code)
               }
             } catch (err) {
               entry.cleanup = requestCloseIterator(iterator)
@@ -544,7 +547,7 @@ export function createModelRouteManager(host, options = {}) {
             }
             if (afterStreamPolicy.code) { entry.lateResultDiscarded = true; return finish('refused', afterStreamPolicy.code) }
             if (toolSeen || finishReason?.kind === 'tool-calls') return finish('invalid-output', 'TOOL_USE_FORBIDDEN')
-            if (!finishReason || !iteratorCompleted) return finish('invalid-output', 'STREAM_INCOMPLETE')
+            if (!finishReason) return finish('invalid-output', 'STREAM_INCOMPLETE')
             if (finishReason.kind === 'max-tokens') return finish('invalid-output', 'OUTPUT_TRUNCATED')
             if (finishReason.kind === 'error') return finish('failed', safeErrorCode(finishReason.failure?.code, 'MODEL_PROVIDER_ERROR'))
             if (finishReason.kind === 'aborted') {

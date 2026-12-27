@@ -10,8 +10,8 @@ const endpoint = endpointFor(route)
 export const field = { subgoal: '编号', candidates: [{ role: 'Edit', label: '文号' }, { role: 'Edit', label: '名称' }] }
 export const confirm = { subgoal: '确认', candidates: [{ role: 'Button', label: 'Verify' }, { role: 'Button', label: 'Confirm' }] }
 
-// The simulated host supplies a single-use admission only inside this fixture.
-export function openReplay({ admitted04 = true, compactContext, respond } = {}) {
+// The simulated host supplies a single-use task approval only inside this fixture.
+export function openReplay({ approved = true, admitted04, compactContext, respond } = {}) {
   const taskId = randomUUID(), controller = new AbortController()
   let sessions = 0
   const agent = { id: 'offline-agent', model: { current: () => ({ provider: 'main', model: 'fixture' }) },
@@ -20,8 +20,9 @@ export function openReplay({ admitted04 = true, compactContext, respond } = {}) 
       return setup()
     } } }
   const task = { agent, taskId, signal: controller.signal, route: { ...route, reasoningEffort: 'low' } }
-  const approval = { approved: true, admitted04, purpose: 'execute', permissionId: taskId, endpoint, route,
+  const approval = { approved, purpose: 'execute', permissionId: taskId, endpoint, route,
     reasoningEffort: 'low', expiresAtMs: Date.now() + 30000 }
+  if (admitted04 !== undefined) approval.admitted04 = admitted04
   const posts = []
   let adapter, manager, fallback = 0
   const llm = {
@@ -45,6 +46,7 @@ export function openReplay({ admitted04 = true, compactContext, respond } = {}) 
         posts.push({ url, body, message, payload, signal })
         const selected = payload.candidates.find(c => ['文号', 'Confirm'].includes(c.label))
         const proposal = respond ? respond({ payload, controller, approval, posts }) : { action: 'choose', candidateId: selected?.candidateId }
+        if (proposal instanceof Response) return proposal
         const reply = choiceStream(route.model, proposal)
         posts.at(-1).responseBytes = reply.bytes
         return reply.response

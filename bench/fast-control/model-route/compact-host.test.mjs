@@ -72,11 +72,12 @@ test('cancelling during the second POST discards the late choice and prevents an
   assert.equal(session.audit()[1].lateResultDiscarded, true)
 })
 
-test('compact mode grants no admission, extra effort or permission after revocation', async t => {
-  const denied = openReplay({ compactContext: true, admitted04: false })
+test('compact mode grants no approval, extra effort or permission after revocation', async t => {
+  const denied = openReplay({ compactContext: true, approved: false, admitted04: true })
   t.after(denied.close)
-  assert.equal(denied.manager.authorizeTask(denied.task).code, 'BAKEOFF_NOT_ADMITTED')
+  assert.equal(denied.manager.authorizeTask(denied.task).code, 'TASK_NOT_AUTHORIZED')
   assert.equal(denied.posts.length, 0)
+  assert.equal(denied.fallback(), 0)
   const { manager, task, session, posts } = granted(t, { compactContext: true, respond({ approval, payload }) {
     approval.approved = false
     return { action: 'choose', candidateId: payload.candidates[0].candidateId }

@@ -331,7 +331,7 @@ const main = async () => {
     },
   }
   const { createLockedSubscription } = await import(new URL('./subscription.mjs', pluginUrl).href)
-  const permission = { approved: true, purpose: 'execute', admitted04: true, permissionId: 'isolated-test',
+  const permission = { approved: true, purpose: 'execute', permissionId: 'isolated-test',
     expiresAtMs: Date.now() + 60000, route: lockedRoute, reasoningEffort: 'low', endpoint }
   const port = createLockedSubscription({ llm: root.llm, LlmAdapter, attributionHeaders: llmMod.attributionHeaders, route: lockedRoute, transport,
     approvalFor: ({ taskId }) => ({ ...permission, permissionId: taskId }) })
@@ -377,9 +377,9 @@ const main = async () => {
   eq(task.status().dedicatedRequests, 2)
   eq(task.audit().map(a => a.taskId), ['bound-02', 'bound-02'])
   const denied = start({})
-  permission.admitted04 = false
-  eq(denied.isAuthorized(), false, '建议后撤回准入阻止写入')
-  permission.admitted04 = true
+  permission.approved = false
+  eq(denied.isAuthorized(), false, '宿主撤回任务授权后禁止写入')
+  permission.approved = true
   eq(denied.isAuthorized(), false, '已撤回的许可不能复活')
   const expired = start({})
   const expiry = permission.expiresAtMs
@@ -432,7 +432,6 @@ const main = async () => {
   eq(contrast.groups[0].inputTokens, 66)
   eq(contrast.admitted, [])
   permission.purpose = 'execute'
-  permission.admitted04 = true
   const beforeReload = await chooseOnce()
   await policyFiber.update({ enabled: false, allowedModels: lockedPolicy })
   await policyFiber.update({ enabled: true, allowedModels: lockedPolicy })

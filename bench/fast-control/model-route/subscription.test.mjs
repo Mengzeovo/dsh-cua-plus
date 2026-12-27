@@ -29,14 +29,12 @@ test('Windows 入口缺少受信订阅服务时，工具自报完整授权也不
   manager.close()
 })
 
-test('同一宿主许可签发一次；授权过期、未入围、伪造或重放不能使用已有许可', async () => {
+test('无需历史成绩也只签发一次；授权过期、未批准、伪造或重放不能使用已有许可', async () => {
   const { host, fallback } = fixture()
-  const permission = { approved: true, purpose: 'execute', admitted04: false, route, permissionId: 'test-id',
+  const permission = { approved: true, purpose: 'execute', route, permissionId: 'test-id',
     reasoningEffort: 'low', expiresAtMs: Date.now() + 30000, endpoint: 'https://ark.cn-beijing.volces.com/api/coding/v3/chat/completions' }
   const subscription = { approvalFor: () => permission, prepareLockedCall() { fallback.push(true) } }
   const manager = createModelRouteManager(host, { bindAgent: true, subscription })
-  assert.equal(manager.authorizeTask(task).code, 'BAKEOFF_NOT_ADMITTED')
-  permission.admitted04 = true
   for (const invalid of [{ reasoningEffort: 'high' }, { expiresAtMs: 0 }, { endpoint: 'https://example.invalid' },
     { purpose: 'bakeoff' }, { approved: false }, { route: { ...route, provider: 'other' } }]) {
     const saved = { ...permission }
