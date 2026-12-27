@@ -15,7 +15,7 @@ const { default: Tools, defineTool } = await load('dsh-tools')
 const { ToolStep } = await load('dsh-tools/pipeline')
 const { PtcToolRegistry } = await load('dsh-tool-registry-ptc')
 
-export async function openHost(dedicated) {
+export async function openHost(dedicated, retained = false) {
   const root = new Context()
   const events = []
   const agent = { id: 'offline', session: { id: 'form', firstLiveSeq: 0, header: { isSeeded: false },
@@ -29,7 +29,7 @@ export async function openHost(dedicated) {
   await root.plugin((await load('dsh-fs-local')).default)
   await root.plugin((await load('dsh-subprocess-local')).default)
   const runtime = root.plugin((await load('dsh-ptc-runtime-node')).default, {
-    executionMode: dedicated ? 'persistent-in-memory' : 'per-call', scriptPersistence: false,
+    executionMode: dedicated || retained ? 'persistent-in-memory' : 'per-call', scriptPersistence: false,
   })
   await runtime
   const scope = createScope(root, agent)
@@ -52,10 +52,17 @@ export async function openHost(dedicated) {
   const { bindCua } = await import('../../../fast-control/forms/host-dispatch.mjs')
   hooks.deregister()
   return { root, agent, registry, dedicated, load, resolve, tool, bindCua, events, ToolStep,
-    async close() {
-      if (dedicated) await root.ptcRuntime.release(agent)
+    async close(clock) {
+      let release
+      if (clock) {
+        const start = performance.now()
+        clock.start(start, 'release.start')
+        await root.ptcRuntime.release(agent)
+        release = clock.end(performance.now() - start, 'release.end')
+      } else if (dedicated || retained) await root.ptcRuntime.release(agent)
       await scope.dispose()
       await runtime.dispose()
+      return release
     },
   }
 }

@@ -14,6 +14,7 @@ export function windowFixture({ args, scenario = 'normal' }, record) {
   const buttons = args.confirmChoices ? ['Verify', 'Confirm'] : ['确认']
   if (scenario === 'duplicate-field') edits.push(edits[0])
   const captions = scenario === 'static-label' ? ['备注', '标题'] : scenario === 'unauthorized-label' ? ['额外说明'] : []
+  if (scenario === 'punctuated-label' && args.extraFields) captions.push('标题：')
   const initialReceipt = scenario === 'stale-receipt' ? args.receipt : null
   const fields = Object.fromEntries(edits.map(label => [label, '']))
   const received = { fields, writes: [], confirmations: [], atConfirmation: [], initialReceipt, receipt: initialReceipt }
