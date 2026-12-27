@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { choiceStream } from './offline-sse.mjs'
 import { installTaskModelRoute } from '../../../fast-control/model-route/plugin.mjs'
 import { createLockedSubscription, endpointFor } from '../../../fast-control/model-route/subscription.mjs'
 
@@ -33,12 +34,10 @@ export async function installOfflineRoute({ root, agent, load, resolve }, curren
         const payload = JSON.parse(init.body).messages.at(-1).content
         const prompt = JSON.parse(payload)
         const candidate = prompt.candidates.find(c => ['文号', 'Confirm'].includes(c.label))
-        const content = JSON.stringify({ action: 'choose', candidateId: candidate.candidateId })
-        const frame = { model: route.model, choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
-        const body = `data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`
-        sample.judgments.push({ inputBytes: Buffer.byteLength(init.body), outputBytes: Buffer.byteLength(body),
+        const reply = choiceStream(route.model, { action: 'choose', candidateId: candidate.candidateId })
+        sample.judgments.push({ inputBytes: Buffer.byteLength(init.body), outputBytes: reply.bytes,
           payloadBytes: Buffer.byteLength(payload), priorDecisions: prompt.priorDecisions?.length ?? 0 })
-        return new Response(body, { headers: { 'content-type': 'text/event-stream' } })
+        return reply.response
       },
     },
   })

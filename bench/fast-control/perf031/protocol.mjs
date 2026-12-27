@@ -1,8 +1,35 @@
 import { isDeepStrictEqual } from 'node:util'
 
 export const baseline = '9ba84d8a2dc0fe52e4547cd0c4d304797fde952c'
-const groups = ['F+0', 'F+1', 'F+2']
+// perf031/v1: changing slot counts, key format or comparison identities requires a new version.
+export const groups = Object.freeze(['F+0', 'F+1', 'F+2'])
 const phases = { warmup: 5, measured: 30 }
+export const comparisonV1 = Object.freeze({ base: 'one synthetic program using frozen public actions and BASE judgment manager',
+  candidate: 'registered cua_fast_form', clock: 'root.tools.execute (ms)', bytes: 'UTF-8',
+  judgment: 'kimi-coding/k3.2-flash Low substitute only',
+  isolatedContextSpeedup: null, isolatedModelSpeedup: null, endToEndSpeedup: null })
+
+export function schedule(runId, smoke = false) {
+  const pairs = []
+  for (const [branches, group] of groups.entries()) {
+    for (const [phase, size] of Object.entries(smoke ? { warmup: 1 } : phases)) {
+      for (let round = 1; round <= size; round++) {
+        const key = `${runId}-${branches}-${phase[0]}-${String(round).padStart(2, '0')}`
+        const order = round % 2 ? ['base', 'candidate'] : ['candidate', 'base']
+        pairs.push({ key, group, phase, round, order })
+      }
+    }
+  }
+  return pairs
+}
+
+export function isStepCard(task) {
+  const match = /^trial-([a-f0-9]{8}-([0-9]+)-([wm])-([0-9]{2})-b)$/.exec(task?.taskId)
+  if (!match) return false
+  const [, id, index, phase, round] = match
+  return groups[Number(index)] !== undefined && Number(round) > 0 &&
+    Number(round) <= (phase === 'w' ? phases.warmup : phases.measured) && isDeepStrictEqual(task, card(Number(index), id))
+}
 
 export function card(branches, id) {
   return {
@@ -47,10 +74,18 @@ function score(item, raw) {
     raw.modelSessions !== (expected ? 1 : 0) || bridge?.arm !== 1 || bridge.disarm !== 1 || bridge.cancel !== 0)) {
     reason = 'COUNT_MISMATCH'
   }
+  const methods = calls?.map(c => c.method) ?? null
+  if (reason === null) {
+    const writesInOrder = methods.filter(name => name !== 'getState')
+    if (!isDeepStrictEqual(writesInOrder, ['setValue', 'setValue', 'setValue', 'invoke']) ||
+      methods[0] !== 'getState' || methods[1] !== 'getState' ||
+      methods.some((method, i) => attempted[i]?.method !== method ||
+        (method !== 'getState' && methods[i + 1] !== 'getState'))) reason = 'ORDER_MISMATCH'
+  }
   const wallMs = Number.isFinite(raw?.wallMs) && raw.wallMs >= 0 ? raw.wallMs : null
   if (reason === null && wallMs === null) reason = 'MISSING_TIMER'
   return {
-    ok: reason === null, reason, receiptOk, wallMs, outcome: result?.outcome ?? null, verifiedSteps: result?.verifiedSteps ?? null,
+    ok: reason === null, reason, receiptOk, trace: methods, wallMs, outcome: result?.outcome ?? null, verifiedSteps: result?.verifiedSteps ?? null,
     mainRequests: raw ? 0 : null, auxRequests: raw?.modelRequests ?? null, modelSessions: raw?.modelSessions ?? null,
     planningRequests: null, finalRequests: null, realModelMs: null, waitMs: null,
     outerCalls: raw?.outerCalls ?? null, internalCalls: calls?.length ?? null, attemptedCalls: attempted?.length ?? null,
@@ -91,19 +126,11 @@ export function runBatch({ runId, mode, candidate, compactContext = false, smoke
   if (!/^[a-f0-9]{8}$/.test(runId) || !['ptc', 'dedicated'].includes(mode) || !/^sha256:[a-f0-9]{64}$/.test(candidate)) {
     throw new Error('Invalid benchmark identity')
   }
-  const pairs = [], cases = []
-  for (const [branches, group] of groups.entries()) {
-    for (const [phase, size] of Object.entries(smoke ? { warmup: 1 } : phases)) {
-      for (let round = 1; round <= size; round++) {
-        const key = `${runId}-${branches}-${phase[0]}-${String(round).padStart(2, '0')}`
-        const order = round % 2 ? ['base', 'candidate'] : ['candidate', 'base']
-        pairs.push({ key, group, phase, round, order })
-        for (const side of order) {
-          cases.push({ args: card(branches, `${key}-${side[0]}`), scenario: 'normal', variant: side === 'base' ? 'steps' : 'candidate' })
-        }
-      }
-    }
-  }
+  const pairs = schedule(runId, smoke)
+  const cases = pairs.flatMap(({ key, group, order }) => order.map(side => ({
+    args: card(groups.indexOf(group), `${key}-${side[0]}`),
+    scenario: 'normal', variant: side === 'base' ? 'steps' : 'candidate',
+  })))
   let results = [], batchError = null
   try {
     const rows = runHost(mode, cases, { compactContext })

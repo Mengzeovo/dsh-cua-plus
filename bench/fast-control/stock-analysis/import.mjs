@@ -1,6 +1,6 @@
 import { readFileSync } from 'node:fs'
 import { isDeepStrictEqual as same } from 'node:util'
-import { baseline as frozenBase, summarize } from '../perf031/protocol.mjs'
+import { baseline as frozenBase, comparisonV1, groups, schedule, summarize } from '../perf031/protocol.mjs'
 
 const reject = reason => ({ accepted: false, reason, summary: null })
 const digest = s => typeof s === 'string' && /^sha256:[a-f0-9]{64}$/.test(s)
@@ -13,10 +13,7 @@ function synthetic(report, expected) {
       !['ptc', 'dedicated'].includes(mode) || typeof compactContext !== 'boolean') return false
   if (harness === undefined && environment === undefined && comparison === undefined) return true
   return digest(harness) && environment?.host === '0.3.0-rc.4' && environment.receiver === 'synthetic' &&
-    environment.transport === 'in-memory' && comparison?.clock === 'root.tools.execute (ms)' && comparison.bytes === 'UTF-8' &&
-    comparison.base === 'one synthetic program using frozen public actions and BASE judgment manager' &&
-    comparison.candidate === 'registered cua_fast_form' && comparison.judgment === 'kimi-coding/k3.2-flash Low substitute only' &&
-    comparison.isolatedContextSpeedup === null && comparison.isolatedModelSpeedup === null && comparison.endToEndSpeedup === null
+    environment.transport === 'in-memory' && same(comparison, comparisonV1)
 }
 
 const counts = ['mainRequests', 'auxRequests', 'modelSessions', 'outerCalls', 'internalCalls', 'attemptedCalls',
@@ -28,6 +25,13 @@ function validRow(row, branches) {
       ![row.waitMs, row.planningRequests, row.finalRequests, row.realModelMs].every(v => v === null) ||
       !counts.every(k => row[k] === null || (Number.isSafeInteger(row[k]) && row[k] >= 0))) return false
   if (row.ok === false) return typeof row.reason === 'string' && row.reason.length > 0
+  // Earlier v1 files have counters only. Where a trace is present it must support the verdict.
+  if (row.trace !== undefined) {
+    if (!Array.isArray(row.trace) || row.trace.length !== row.internalCalls ||
+        !same(row.trace.filter(m => m !== 'getState'), ['setValue', 'setValue', 'setValue', 'invoke']) ||
+        row.trace.slice(0, 2).some(m => m !== 'getState') ||
+        row.trace.some((m, i, trace) => m !== 'getState' && trace[i + 1] !== 'getState')) return false
+  }
   return row.ok === true && row.reason === null && row.receiptOk && row.outcome === 'verified' &&
     row.verifiedSteps === 4 && row.wallMs !== null && row.mainRequests === 0 && row.auxRequests === branches &&
     row.modelSessions === Number(branches > 0) && row.outerCalls === 1 && row.writes === 4 &&
@@ -36,16 +40,14 @@ function validRow(row, branches) {
 }
 
 function validPairs({ pairs, runId }) {
-  if (!Array.isArray(pairs) || pairs.length !== 105) return false
-  for (const [i, p] of pairs.entries()) {
-    const branches = Math.floor(i / 35), slot = i % 35
-    const phase = slot < 5 ? 'warmup' : 'measured', round = slot < 5 ? slot + 1 : slot - 4
-    const key = `${runId}-${branches}-${phase[0]}-${String(round).padStart(2, '0')}`
-    if (p?.key !== key || p.group !== 'F+' + branches || p.phase !== phase || p.round !== round ||
-        !same(p.order, round % 2 ? ['base', 'candidate'] : ['candidate', 'base']) ||
-        !validRow(p.base, branches) || !validRow(p.candidate, branches)) return false
-  }
-  return true
+  const expected = schedule(runId)
+  if (!Array.isArray(pairs) || pairs.length !== expected.length) return false
+  return expected.every((slot, i) => {
+    if (!pairs[i]) return false
+    const { base, candidate, ...identity } = pairs[i]
+    const branches = groups.indexOf(slot.group)
+    return same(identity, slot) && validRow(base, branches) && validRow(candidate, branches)
+  })
 }
 
 export function importPerformance(report, expectedCandidate) {
@@ -53,7 +55,7 @@ export function importPerformance(report, expectedCandidate) {
   if (!synthetic(report, expectedCandidate)) return reject('wrong-comparison')
   if (!validPairs(report)) return reject('invalid-pair')
   const { runId, mode, candidate, baseline, compactContext, pairs } = report
-  const summary = Object.fromEntries(['F+0', 'F+1', 'F+2'].map(group => [group,
+  const summary = Object.fromEntries(groups.map(group => [group,
     summarize(pairs.filter(p => p.group === group && p.phase === 'measured'))]))
   if (!same(summary, report.summary)) return reject('summary-mismatch')
   return { accepted: true, scope: 'synthetic/F+', runId, mode, candidate, baseline, compactContext, summary,

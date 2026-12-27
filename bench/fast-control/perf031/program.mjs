@@ -1,5 +1,4 @@
-import { isDeepStrictEqual } from 'node:util'
-import { card } from './protocol.mjs'
+import { isStepCard } from './protocol.mjs'
 
 export function register(ctx, bridge, bindCua, manager, policy) {
   ctx.tools.register({
@@ -7,8 +6,7 @@ export function register(ctx, bridge, bindCua, manager, policy) {
     parameters: { type: 'object', additionalProperties: true },
     output: { schema: {}, render: (_, value) => [{ type: 'text', text: JSON.stringify(value) }] },
     execute(task, exec) {
-      const match = /^trial-([a-f0-9]{8}-([012])-[wm]-[0-9]{2}-b)$/.exec(task?.taskId)
-      if (!match || !isDeepStrictEqual(task, card(Number(match[2]), match[1])) || !exec.agent || ctx.agents.get(exec.agent.id) !== exec.agent) {
+      if (!isStepCard(task) || !exec.agent || ctx.agents.get(exec.agent.id) !== exec.agent) {
         return { outcome: 'handoff', reason: 'NOT_SYNTHETIC_CARD' }
       }
       return run(task, exec, bridge, bindCua(ctx, exec), manager, policy)

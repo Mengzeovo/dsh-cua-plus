@@ -197,7 +197,7 @@ export function createFormRunner({ bridge, bind, models }) {
       }
       // Initially absent edits may arrive later. Once seen, they must stay
       // present, writable and empty until their turn.
-      function checkRemaining(view, from) {
+      function bindPendingEdits(view, from) {
         let ready = true
         for (let i = from; i < fields.length; i++) {
           const node = unique(view, 'Edit', fields[i].field)
@@ -207,13 +207,24 @@ export function createFormRunner({ bridge, bind, models }) {
         }
         return ready
       }
-      function fieldsReady(view) {
+      const alternativeIds = []
+      function bindInitialEdits(view) {
         if (fields.length === 1) return unique(view, 'Edit', field) || task.fieldChoices
         requireSafe(!unique(view, 'Text', receipt), 'NOT_READY')
-        return checkRemaining(view, 0)
+        let ready = bindPendingEdits(view, 0)
+        if (edits[0] || !task.fieldChoices) return ready
+        // An allowed alternative is not evidence that the field has loaded.
+        // Pin partial pairs while waiting, but prefer a later exact match.
+        for (const [i, name] of task.fieldChoices.entries()) {
+          const node = unique(view, 'Edit', name)
+          requireSafe(!alternativeIds[i] || alternativeIds[i] === node?.id, 'FIELD_CHANGED')
+          if (node) alternativeIds[i] = readyEdit(node).id
+          else ready = false
+        }
+        return ready
       }
       const initial = await observe()
-      if (fields.length > 1) fieldsReady(initial)
+      if (fields.length > 1) bindInitialEdits(initial)
       result.phase = 'arm'
       lease = await bridge.arm({ ...target, snapshotId: initial.snapshotId, durationMs: timeoutMs, signal,
         ...(fields.length > 1 ? { editCount: fields.length } : {}) })
@@ -221,7 +232,7 @@ export function createFormRunner({ bridge, bind, models }) {
         lease.baselineForegroundRoot > 0 && String(lease.baselineForegroundRoot) !== windowId, 'NO_GUARD')
       signal.addEventListener('abort', cancel, { once: true })
       if (signal.aborted) cancel()
-      const before = await waitFor(await observe(), fieldsReady)
+      const before = await waitFor(await observe(), bindInitialEdits)
       // Validate the whole remaining plan before even asking about a field.
       const buttons = unique(before, 'Button', confirm) ? [confirm] : task.confirmChoices
       const planned = buttons?.map(name => unique(before, 'Button', name))
@@ -241,7 +252,7 @@ export function createFormRunner({ bridge, bind, models }) {
         after = await write('setValue', after, edits[i], { value: step.value })
         verifyFields(after, i + 1)
         pending = false; result.verifiedSteps++
-        checkRemaining(after, i + 1)
+        bindPendingEdits(after, i + 1)
         requireSafe(planned.every(c => c.id === unique(after, 'Button', c.name)?.id) &&
           buttons.includes(confirm) === !!unique(after, 'Button', confirm), 'BUTTON_CHANGED')
         requireSafe(!unique(after, 'Text', receipt), 'CONFIRM_NOT_READY')

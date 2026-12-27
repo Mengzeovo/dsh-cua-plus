@@ -4,7 +4,7 @@ import { readFileSync, readdirSync } from 'node:fs'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { runHost } from '../forms-host/fixture.mjs'
-import { runBatch } from './protocol.mjs'
+import { comparisonV1, runBatch } from './protocol.mjs'
 
 const [mode, format, flag, ...rest] = process.argv.slice(2)
 if (!['ptc', 'dedicated'].includes(mode) || !['plain', 'compact'].includes(format) ||
@@ -35,9 +35,6 @@ if (candidate !== candidateId() || harness !== harnessId()) throw new Error('Mea
 report.harness = harness
 report.environment = { node: process.versions.node, platform: process.platform, arch: process.arch,
   host: report.batchError ? null : '0.3.0-rc.4', receiver: 'synthetic', transport: 'in-memory' }
-report.comparison = { base: 'one synthetic program using frozen public actions and BASE judgment manager',
-  candidate: 'registered cua_fast_form', clock: 'root.tools.execute (ms)', bytes: 'UTF-8',
-  judgment: 'kimi-coding/k3.2-flash Low substitute only',
-  isolatedContextSpeedup: null, isolatedModelSpeedup: null, endToEndSpeedup: null }
+report.comparison = comparisonV1
 process.stdout.write(JSON.stringify(report) + '\n')
 if (report.batchError || report.pairs.some(p => !p.base.ok || !p.candidate.ok)) process.exitCode = 1

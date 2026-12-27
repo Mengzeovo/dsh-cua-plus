@@ -448,6 +448,41 @@ test('F+: an initially empty form or late extra field waits until all three targ
   }
 })
 
+test('F+: choices must not short-circuit a delayed exact first field or an incomplete pair', async () => {
+  for (const exact of [true, false]) {
+    const f = withFields(semanticFixture())
+    changeRead(f, (v, n) => {
+      if (n <= 2) v.tree = v.tree.split('\n').filter(line => !line.includes('[42/11]') && (!exact || !line.includes('[42/25]'))).join('\n')
+      return v
+    })
+    const result = await f.start({ ...semantic, extraFields, confirm: '确定',
+      ...(exact ? { field: '编号', fieldChoices: ['名称', '备注'] } : {}) })
+    assert.equal(result.outcome, 'verified', result.reason)
+    assert.equal(f.sessions.length, exact ? 0 : 1)
+    assert.equal(result.modelCalls, exact ? 0 : 1)
+    assert.equal(result.observations, exact ? 7 : 8)
+    assert.deepEqual(f.submissions, [['case-31', 'R-02', 'T-03']])
+  }
+})
+
+test('F+: only an unchanged, enabled candidate may wait for the rest of the form', async () => {
+  for (const fault of ['replaced', 'disabled', 'ambiguous']) {
+    const f = withFields(semanticFixture())
+    changeRead(f, (v, n) => {
+      if (n <= 2) v.tree = v.tree.split('\n').filter(row => !row.includes('[42/11]')).join('\n')
+      if (n === 2) {
+        if (fault === 'replaced') v.tree = v.tree.replace('[42/25]', '[42/71]')
+        if (fault === 'disabled') v.tree = v.tree.replace('[42/25] Edit', '[42/25] Edit disabled')
+        if (fault === 'ambiguous') v.tree += '\n- [42/71] Edit valueWritable=true "备注" = ""'
+      }
+      return v
+    })
+    const result = await expectLocalHandoff(f, { ...semantic, extraFields })
+    assert.equal(result.observations, 2)
+    assert.deepEqual(f.submissions, [])
+  }
+})
+
 test('F+: an edit already seen while waiting cannot vanish or change its identity', async () => {
   for (const id of ['42/11', '42/14']) {
     for (const change of ['missing', 'changed']) {

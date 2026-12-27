@@ -1,6 +1,7 @@
 // Offline only. Exercise the plugin entry, bound manager and locked adapter;
 // replace the host runtime and the final POST, never read credentials or open a socket.
 import { randomUUID } from 'node:crypto'
+import { choiceStream } from '../forms-host/offline-sse.mjs'
 import { installTaskModelRoute } from '../../../fast-control/model-route/plugin.mjs'
 import { createLockedSubscription, endpointFor } from '../../../fast-control/model-route/subscription.mjs'
 
@@ -44,11 +45,9 @@ export function openReplay({ admitted04 = true, compactContext, respond } = {}) 
         posts.push({ url, body, message, payload, signal })
         const selected = payload.candidates.find(c => ['文号', 'Confirm'].includes(c.label))
         const proposal = respond ? respond({ payload, controller, approval, posts }) : { action: 'choose', candidateId: selected?.candidateId }
-        const content = JSON.stringify(proposal)
-        const frame = { model: route.model, choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
-        const sse = `data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`
-        posts.at(-1).responseBytes = Buffer.byteLength(sse)
-        return new Response(sse, { headers: { 'content-type': 'text/event-stream' } })
+        const reply = choiceStream(route.model, proposal)
+        posts.at(-1).responseBytes = reply.bytes
+        return reply.response
       },
     },
   })

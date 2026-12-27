@@ -1,5 +1,6 @@
 // Exercise the production manager and locked JSON transport. Only the host and SSE endpoint are synthetic.
 import assert from 'node:assert/strict'
+import { choiceStream } from '../forms-host/offline-sse.mjs'
 import { createModelRouteManager } from '../../../fast-control/model-route/index.mjs'
 import { createLockedSubscription, endpointFor } from '../../../fast-control/model-route/subscription.mjs'
 
@@ -54,9 +55,7 @@ export async function captureJudgments(steps, { compactContext = false } = {}) {
         const { choice } = steps[requests.length]
         requests.push({ body, wire })
         const candidateId = JSON.parse(wire).candidates[choice].candidateId
-        const content = JSON.stringify({ action: 'choose', candidateId })
-        const frame = { model: route.model, choices: [{ index: 0, delta: { content }, finish_reason: 'stop' }] }
-        return new Response(`data: ${JSON.stringify(frame)}\n\ndata: [DONE]\n\n`, { headers: { 'content-type': 'text/event-stream' } })
+        return choiceStream(route.model, { action: 'choose', candidateId }).response
       },
     },
   })

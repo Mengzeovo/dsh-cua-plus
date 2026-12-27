@@ -1,6 +1,7 @@
 import test from 'node:test'
 import assert from 'node:assert/strict'
 import { runBatch } from './protocol.mjs'
+import { delivered } from './test-support/received.mjs'
 
 const batch = { runId: '031abcde', mode: 'ptc', candidate: 'sha256:' + 'a'.repeat(64) }
 
@@ -35,26 +36,6 @@ test('one ordered host batch per mode: 5 warmup + 30 alternating pairs per F+ gr
     assert.equal(report.summary[group].p50.speedup, null)
   }
 })
-// Public receiver output captured in the same shape as forms-host/fixture.mjs (all values synthetic).
-function delivered({ args, variant }, index) {
-  const aux = args.confirmChoices ? 2 : args.fieldChoices ? 1 : 0
-  const writes = [{ field: aux ? '文号' : '编号', value: args.value }, ...args.extraFields]
-  const fields = Object.fromEntries(writes.map(e => [e.field, e.value]))
-  if (aux) fields.名称 = ''
-  const observed = { method: 'getState', outputBytes: 20 }
-  const calls = [observed, observed, ...writes.flatMap(() => [{ method: 'setValue' }, observed]), { method: 'invoke' }, observed]
-  for (let i = 0; i < aux; i++) calls.splice(2, 0, observed)
-  return {
-    wallMs: (variant === 'steps' ? 2 : 1) * (Math.floor(index / 2) + 1), outerCalls: 1, isError: false, inputBytes: 81, outputBytes: 98,
-    calls, attempted: calls, bridge: { arm: 1, status: 9 + 2 * aux, disarm: 1, cancel: 0 },
-    result: { outcome: 'verified', verifiedSteps: 4, reason: 'OK', confirmation: 'verified', guardDisarmed: true,
-      observations: 6 + aux, writes: 4, modelCalls: aux },
-    received: { writes, fields, confirmations: [aux === 2 ? 'Confirm' : '确认'], atConfirmation: [{ ...fields }], initialReceipt: null, receipt: args.receipt },
-    modelRequests: aux, modelSessions: aux ? 1 : 0,
-    judgments: Array.from({ length: aux }, (_, i) => ({ inputBytes: 64, outputBytes: 32, payloadBytes: 48, priorDecisions: i })),
-  }
-}
-
 test('a verified result needs independent ordered writes, exact confirmation state and a fresh receipt', () => {
   const report = runBatch(batch, (_, cases) => {
     const rows = cases.map(delivered)
@@ -154,6 +135,24 @@ test('a one-round connection check is not an importable timing matrix', () => {
   assert.equal(smoke.pairs.length, 3)
   assert.deepEqual(smoke.pairs.map(p => p.candidate.auxRequests), [0, 1, 2])
   assert.equal(smoke.summary, null)
+})
+
+test('identical counters and final values cannot conceal a skipped intermediate readback', () => {
+  const report = runBatch(batch, (_, cases) => {
+    const rows = cases.map(delivered)
+    for (const i of [10, 11]) {
+      const calls = rows[i].calls
+      const [afterFirst] = calls.splice(3, 1)
+      calls.splice(2, 0, afterFirst)
+    }
+    return rows
+  })
+  for (const row of [report.pairs[5].base, report.pairs[5].candidate]) {
+    assert.equal(row.ok, false)
+    assert.equal(row.reason, 'ORDER_MISMATCH')
+    assert.deepEqual(row.trace.slice(0, 5), ['getState', 'getState', 'getState', 'setValue', 'setValue'])
+  }
+  assert.equal(report.summary['F+0'].paired, 29)
 })
 
 test('matched counters cannot hide a missing readback, a fourth edit, or a missing attempt log', () => {

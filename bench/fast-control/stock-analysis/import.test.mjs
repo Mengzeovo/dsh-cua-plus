@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { runBatch } from '../perf031/protocol.mjs'
+import { delivered } from '../perf031/test-support/received.mjs'
 import { importPerformance } from './import.mjs'
 
 const candidate = 'sha256:' + 'a'.repeat(64)
@@ -14,24 +15,6 @@ test('an unavailable host or partial batch supplies no comparable timings', () =
     assert.equal(result.summary, null)
   }
 })
-
-// Same result/receiver seam as perf031; no harness, timer, desktop or model invoked.
-function delivered({ args, variant }) {
-  const aux = args.confirmChoices ? 2 : args.fieldChoices ? 1 : 0
-  const writes = [{ field: aux ? '文号' : '编号', value: args.value }, ...args.extraFields]
-  const fields = Object.fromEntries(writes.map(({ field, value }) => [field, value]))
-  if (aux) fields.名称 = ''
-  const read = { method: 'getState', outputBytes: 20 }
-  const calls = [read, read, ...Array(aux).fill(read), ...writes.flatMap(() => [{ method: 'setValue' }, read]),
-    { method: 'invoke' }, read]
-  return { wallMs: variant === 'steps' ? 4 : 3, calls, attempted: calls, outerCalls: 1, inputBytes: 81, outputBytes: 98,
-    modelRequests: aux, modelSessions: Number(aux > 0), bridge: { arm: 1, disarm: 1, cancel: 0 },
-    judgments: Array(aux).fill({ inputBytes: 64, outputBytes: 32, payloadBytes: 48 }),
-    result: { outcome: 'verified', verifiedSteps: 4, guardDisarmed: true, confirmation: 'verified',
-      observations: 6 + aux, writes: 4, modelCalls: aux },
-    received: { writes, fields, atConfirmation: [fields], initialReceipt: null, receipt: args.receipt,
-      confirmations: [aux === 2 ? 'Confirm' : '确认'] } }
-}
 
 const complete = opts => runBatch({ ...batch, ...opts }, (_, cases) => cases.map(delivered))
 
@@ -69,6 +52,7 @@ test('reject missing, duplicated, shuffled, cross-run or fabricated pairs, inclu
     r => { r.pairs[40].phase = 'warmup' }, r => { r.pairs[75].group = 'F+1' },
     r => { delete r.pairs[42].base }, r => { r.pairs[77].candidate.receiptOk = false },
     r => { r.pairs[10].base.wallMs = NaN }, r => { r.pairs[38].base.auxRequests = 0 },
+    r => { const t = r.pairs[10].base.trace; [t[2], t[3]] = [t[3], t[2]] },
     r => { r.pairs[1].base.waitMs = 0 }, r => { r.pairs[45].candidate.attemptedCalls++ },
     r => { r.pairs[85].candidate.inputBytes = -1 }, r => { r.pairs[0].base.verifiedSteps = 2 },
   ]) {

@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import test from 'node:test'
-import { runHost } from '../forms-host/fixture.mjs'
+import { runHost, skipHost } from '../forms-host/fixture.mjs'
 import { trials, checkReceipt } from './receipt.mjs'
 
 function checkDelivery(task, sample) {
@@ -72,10 +72,7 @@ function metrics(label, sample) {
 }
 
 for (const mode of ['ptc', 'dedicated']) {
-  test(`${mode}: registered cua_fast_form, synthetic window and offline Kimi Low`, async t => {
-    if (!process.env.DSH_INSTALL_DIR || !(process.env.DSH_NODE_EXECUTABLE || process.env.DSH_ELECTRON_EXECUTABLE)) {
-      return t.skip('DSH installation anchors unavailable')
-    }
+  test(`${mode}: registered cua_fast_form, synthetic window and offline Kimi Low`, { skip: skipHost }, async t => {
     const tasks = trials(`${mode[0]}${randomUUID().slice(0, 8)}-`)
     const samples = runHost(mode, tasks.map(task => task.request), { compactContext: true })
     for (const [i, task] of tasks.entries()) {
