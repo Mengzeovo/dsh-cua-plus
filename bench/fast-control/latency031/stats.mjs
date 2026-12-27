@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 
 // All times are offsets from tools.execute on one process clock; no child clock is read.
 // The named spans overlap (e.g. exitWait is part of terminate). Never sum them.
-export function split({ marks, wallMs }) {
+export function split({ marks, wallMs }, { cancelledPtc = false } = {}) {
   assert.deepEqual(marks[0], { kind: 'outer.start', at: 0 })
   assert.deepEqual(marks.at(-1), { kind: 'outer.end', at: wallMs })
   const known = []
@@ -13,7 +13,8 @@ export function split({ marks, wallMs }) {
     assert.ok(Number.isFinite(at) && at >= (marks[i - 1]?.at ?? 0), 'unordered clock')
     // Dedicated dispatch evaluates one retained child program per action. Its results precede
     // the form result, unlike the outer PTC program, and must not close the outer span.
-    if (anchors.has('form.start') && !anchors.has('form.result')) {
+    // On PTC cancellation the enclosing program may settle while the form still cleans up.
+    if (!cancelledPtc && anchors.has('form.start') && !anchors.has('form.result')) {
       if (kind === 'program.finish') {
         assert.equal(childFinish, undefined, 'overlapping child programs')
         childFinish = at
@@ -42,6 +43,8 @@ export function split({ marks, wallMs }) {
   }
   assert.ok(!receiving)
   assert.equal(childFinish, undefined, 'unfinished child')
+  const earlyFinish = cancelledPtc && anchors.get('program.finish') < anchors.get('form.result')
+  if (earlyFinish) assert.ok(anchors.has('program.result'), 'unfinished outer cancellation')
   function span(a, b, measured = false) {
     const start = anchors.get(a), end = anchors.get(b)
     if (start == null || end == null) return null
@@ -64,7 +67,7 @@ export function split({ marks, wallMs }) {
     cleanup: span('cleanup.start', 'cleanup.end', true),
     result: span('cleanup.end', 'result.ready', true),
     toFormResult: span('result.ready', 'form.result'),
-    toProgramFinish: span('form.result', 'program.finish'),
+    toProgramFinish: earlyFinish ? null : span('form.result', 'program.finish'),
     terminate: span('terminate.start', 'terminate.end', true),
     requestExit: span('terminate.request', 'terminate.wait'),
     exitWait: span('terminate.wait', 'terminate.drain'),

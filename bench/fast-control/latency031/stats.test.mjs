@@ -2,6 +2,20 @@ import test from 'node:test'
 import assert from 'node:assert/strict'
 import { split } from './stats.mjs'
 
+test('a cancelled outer PTC can finish before its form cleanup; count overlapping work once', () => {
+  const marks = ['outer.start', 'form.start', 'receiver.start', 'receiver.end', 'program.finish', 'cleanup.start',
+    'cleanup.end', 'result.ready', 'form.result', 'program.result', 'outer.end'].map((kind, at) => ({ kind, at }))
+  const clock = { marks, wallMs: 10 }
+  assert.throws(() => split(clock), /unfinished child/)
+  const ms = split(clock, { cancelledPtc: true })
+  assert.equal(ms.internalLedger, null)
+  assert.equal(ms.toProgramFinish, null)
+  assert.equal(ms.cleanup, 1)
+  assert.equal(ms.ledger, 5)
+  assert.equal(ms.unknown, 4) // receiver [2,3] plus ledger [4,9], which contains cleanup and result
+  assert.throws(() => split({ ...clock, marks: marks.filter(m => m.kind !== 'program.result') }, { cancelledPtc: true }))
+})
+
 test('receiver arrival is not completion; cleanup, process wait and unknown gaps remain separate', () => {
   const marks = ['outer.start', 'form.start', 'receiver.start', 'receiver.end', 'receiver.start', 'receiver.end',
     'cleanup.start', 'cleanup.end', 'result.ready', 'form.result', 'program.finish', 'terminate.start',
