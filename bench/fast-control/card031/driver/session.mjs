@@ -1,0 +1,134 @@
+// Trusted isolated host only: never launches an app, supplies consent or retries a card.
+import assert from 'node:assert/strict'
+import { win32 } from 'node:path'
+import { checkDoctor, checkDesktop } from '../../../rc4/host/guard.mjs'
+import { judgeReceipt } from '../receipt.mjs'
+import { checkRegistration, driveCard, executeCardCall, verifyProvider } from './driver.mjs'
+import { bindingCall } from './program.mjs'
+
+// Capture the raw results rather than parsing evaluator display text. In rc.4 getApp
+// refreshes capabilities and getWindow returns a local wrapper after listWindows.
+async function bind({ ctx, agent, signal }, launch, path, beforeGrant, record) {
+  const { taskId, windowId } = launch
+  const call = bindingCall({ taskId, windowId, appId: path })
+  const steps = ['getCapabilities', 'listApps', 'getCapabilities', 'getApp', 'listWindows']
+  const stop = new AbortController()
+  const linked = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(45000)])
+  let pending, caps, appId, appHandle
+  function guard(exec) {
+    if (exec.agent !== agent || exec.name !== 'cua') return
+    try {
+      linked.throwIfAborted()
+      const { method, params } = exec.arguments
+      assert.ok(!pending && method === steps[0])
+      if (method === 'getApp') {
+        assert.ok(appId && params.selector === appId)
+        beforeGrant(caps)
+        linked.throwIfAborted()
+      }
+      if (method === 'listWindows') assert.equal(params.appHandle, appHandle)
+      pending = exec
+    } catch (error) {
+      stop.abort(error)
+      return { reason: 'INVALID_CARD_BINDING' }
+    }
+  }
+  function onResult(exec, result) {
+    if (exec.agent !== agent || exec.name !== 'cua') return
+    try {
+      assert.ok(pending === exec && result.isError === false)
+      pending = undefined
+      const value = result.value, method = steps.shift()
+      if (method === 'getCapabilities') {
+        const { platform, sessionLocked, systemInput, methods } = value
+        assert.ok(platform === 'windows' && sessionLocked === false && systemInput === false)
+        caps = { platform, sessionLocked, systemInput, methods }
+      } else if (method === 'listApps') {
+        const found = value.filter(a => a.id === path && a.isRunning === true)
+        assert.equal(found.length, 1)
+        appId = found[0].id
+      } else if (method === 'getApp') {
+        appHandle = value.appHandle
+        assert.ok(typeof appHandle === 'string' && appHandle.trim() && appHandle.length <= 256)
+      } else {
+        const visible = value.filter(w => w.isOnScreen !== false)
+        assert.ok(visible.length === 1 && visible[0].isOnScreen === true &&
+          visible[0].windowId === windowId && visible[0].title === 'Card031-' + taskId)
+      }
+    } catch (error) { stop.abort(error) }
+  }
+  await executeCardCall({ ctx, agent, signal: linked, call, onCall: record, guard, record: onResult })
+  assert.ok(!pending && !steps.length)
+  return { ...launch, appId, appHandle }
+}
+
+const opened = new WeakSet()
+
+export async function runCard(options) {
+  const { ctx, agent, signal, probe, doctor } = options
+  const { pins, launch } = structuredClone({ pins: options.pins, launch: options.launch })
+  const { root, side, revision } = pins
+  const { taskId, scenario, pid, start, windowId } = launch
+  const path = win32.join(root, 'Card031.exe')
+  const report = { side, revision, taskId, scenario, verified: false, reason: null, receiptAt: null,
+    calls: [], samples: [], observations: [], events: [], cleanup: { verified: false } }
+  if (opened.has(agent)) return { ...report, reason: 'TASK_REPLAY' }
+  opened.add(agent)
+  const started = performance.now()
+  const elapsed = () => performance.now() - started
+  function record({ name, id }) {
+    const entry = { name, id, at: elapsed() }
+    report.calls.push(entry)
+    return () => { entry.end = elapsed() }
+  }
+  let initial, caps, desktop, stage = 'preflight'
+  function sample(phase) {
+    const closed = phase === 'cleanup'
+    const snapshot = { ...probe.observe(), desktop, ...caps }
+    report.samples.push({ ...structuredClone(snapshot), stage: phase, at: elapsed() })
+    assert.equal(snapshot.sid, doctor.session.sid)
+    assert.deepEqual(snapshot.card, closed ? null : { ...launch, path, title: 'Card031-' + taskId })
+    const identity = verifyProvider(pins, launch, snapshot, { closed })
+    initial ??= structuredClone(identity)
+    assert.deepEqual(identity, initial)
+    return snapshot
+  }
+  try {
+    checkDoctor(doctor)
+    checkRegistration(ctx, agent, side)
+    assert.ok(['clear', 'delayed'].includes(scenario) && /^[1-9][0-9]*$/.test(start))
+    desktop = await probe.desktop()
+    checkDesktop(desktop)
+  } catch {
+    return { ...report, reason: stage, elapsedMs: elapsed() }
+  }
+  try {
+    stage = 'binding'
+    report.target = await bind(options, launch, path, value => { caps = value; sample('binding') }, record)
+    stage = 'business'
+    await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, onCall: record,
+      onObservation: frame => report.observations.push(frame),
+      sample: async phase => { desktop = await probe.desktop(); return sample(phase) } })
+  } catch { report.reason = stage } finally {
+    report.cleanup.at = elapsed()
+    try {
+      stage = 'close'
+      checkDesktop(await probe.desktop())
+      const exit = report.cleanup.exit = await probe.close()
+      assert.deepEqual(exit, { pid, start, windowId, exitCode: 0 })
+      stage = 'read'
+      const lines = await probe.read()
+      const rows = lines.split(/\r?\n/)
+      assert.equal(rows.pop(), '') // require a final newline, preserve every other line
+      report.events = rows.map(line => JSON.parse(line))
+      stage = 'cleanup'
+      desktop = await probe.desktop()
+      sample('cleanup')
+      report.cleanup.verified = true
+    } catch { report.reason ??= stage; report.cleanup.reason = stage }
+  }
+  if (signal.aborted) report.reason = 'CANCELLED'
+  if (!report.reason) Object.assign(report, judgeReceipt({ ...report.target, events: report.events, observations: report.observations }))
+  report.elapsedMs = elapsed()
+  return report
+}

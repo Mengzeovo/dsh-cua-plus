@@ -7,7 +7,7 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const base = 'fa9588ddfd28fa60375d7763a10910b061570a9d'
+const base = '04b91fe1e4a2c9a15717e666e2e009f4da69fcf5'
 const card = 'bench/fast-control/card031'
 
 export function archivePlan(revision, { repo, commonDir, branch, head, mergeBase }) {
@@ -19,6 +19,7 @@ export function archivePlan(revision, { repo, commonDir, branch, head, mergeBase
   return ['archive', '--format=tar', revision, '--', 'package.json', 'package-lock.json', 'LICENSE',
     'cordis.patch.yml', 'icon.svg', 'dev/cua-mcp.patch.yml', 'locale', 'scripts', 'fast-control',
     'upstream/computer-use/cua-windows', card, 'bench/rc4/host/guard.mjs',
+    'bench/harness/desktop.mjs', 'bench/rc4/host/runtime.mjs',
     'bench/fast-control/forms-host/window.mjs', 'bench/fast-control/forms/receipt.mjs']
 }
 
@@ -30,7 +31,8 @@ function exportMain(revision) {
   const head = git('rev-parse', 'HEAD')
   const command = archivePlan(revision, { repo, head, branch: git('branch', '--show-current'),
     commonDir: git('rev-parse', '--path-format=absolute', '--git-common-dir'), mergeBase: git('merge-base', base, head) })
-  for (const file of ['driver/archive.mjs', 'driver/driver.mjs', 'driver/program.mjs', 'target/Card031.cs', 'receipt.mjs']) {
+  for (const file of ['driver/archive.mjs', 'driver/driver.mjs', 'driver/program.mjs', 'driver/session.mjs',
+    'driver/guest.mjs', 'driver/probe.ps1', 'target/Card031.cs', 'receipt.mjs']) {
     git('cat-file', '-e', `${revision}:${card}/${file}`)
   }
   git('diff', '--quiet', revision, '--', card)

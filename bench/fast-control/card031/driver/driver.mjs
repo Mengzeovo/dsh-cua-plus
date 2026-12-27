@@ -4,7 +4,7 @@ import { checkDoctor, checkProvider, helper } from '../../../rc4/host/guard.mjs'
 import { cardCall, cardReader, formArgs } from './program.mjs'
 
 // Compare a fresh guest snapshot with independently frozen launch/build pins. Never probe this desktop.
-export function verifyProvider({ root, side, revision, files }, target, sample) {
+export function verifyProvider({ root, side, revision, files }, target, sample, { closed = false } = {}) {
   assert.ok(side === 'S' || side === 'P')
   const plus = side === 'P'
   assert.match(revision, /^[0-9a-f]{40}$/)
@@ -19,7 +19,7 @@ export function verifyProvider({ root, side, revision, files }, target, sample) 
   assert.deepEqual(sample.files, files)
   assert.equal(sample.home, win32.join(root, 'home'))
   assert.deepEqual(sample.foreign, [])
-  assert.deepEqual(sample.fixtures, [{ ProcessId: target.pid, ExecutablePath: win32.join(root, 'Card031.exe') }])
+  assert.deepEqual(sample.fixtures, closed ? [] : [{ ProcessId: target.pid, ExecutablePath: win32.join(root, 'Card031.exe') }])
   const patch = plus ? win32.join(root, 'plus/dev/cua-mcp.patch.yml') : null
   const path = win32.join(root, plus ? 'plus/native/bin/win-x64/dsh-cua-windows.exe' : helper)
   const server = checkProvider(sample, path, patch)
@@ -34,23 +34,46 @@ export function verifyProvider({ root, side, revision, files }, target, sample) 
 
 const used = new WeakSet()
 
-// Caller supplies a fresh, already authorized dedicated Agent. Save the target's JSONL separately.
-// This does not grant consent, launch anything, close windows, or decide receipt success.
-export async function driveCard({ ctx, agent, signal, target, pins, doctor, sample }) {
-  checkDoctor(doctor)
+export function checkRegistration(ctx, agent, side) {
   assert.ok(!used.has(agent), 'TASK_REPLAY')
-  used.add(agent)
-  const before = structuredClone(verifyProvider(pins, target, await sample()))
-  const { side } = pins, { appHandle, windowId, scenario } = target
   assert.ok(ctx.tools.get('cua_run_code', agent) && !ctx.tools.get('cua', agent) &&
     Boolean(ctx.tools.get('cua_fast_form', agent)) === (side === 'P'), 'PROVIDER_MISMATCH')
+}
+
+// One submitted outer tool call, including all internal dispatches and the whole result wait.
+export async function executeCardCall({ ctx, agent, signal, call, onCall, guard, record }) {
+  signal.throwIfAborted()
+  const offGuard = ctx.tools.guard(guard)
+  let offResult
+  try {
+    offResult = ctx.on('tools/result', record)
+    const finish = onCall?.(call)
+    try {
+      const { results } = await ctx.tools.execute({ agent, signal, calls: [call] })
+      signal.throwIfAborted()
+      assert.ok(results.length === 1 && results[0].callId === call.id && results[0].result.isError === false)
+      return results[0]
+    } finally { finish?.() }
+  } finally {
+    try { offResult?.() } finally { offGuard() }
+  }
+}
+
+// Caller supplies a fresh, already authorized dedicated Agent. Save the target's JSONL separately.
+// This does not grant consent, launch anything, close windows, or decide receipt success.
+export async function driveCard({ ctx, agent, signal, target, pins, doctor, sample, onCall, onObservation }) {
+  checkDoctor(doctor)
+  checkRegistration(ctx, agent, pins.side)
+  used.add(agent)
+  const before = structuredClone(verifyProvider(pins, target, await sample('before')))
+  const { side } = pins, { appHandle, windowId, scenario } = target
   const call = cardCall(side, target), args = formArgs(target)
   const read = cardReader(args, scenario)
   const fields = [args, ...args.extraFields]
   const observations = [], seen = new Set()
   const stop = new AbortController()
   const linked = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(45000)])
-  let writes = 0, pending, view, snapshot, deadline, offResult
+  let writes = 0, pending, view, snapshot, deadline
   function guard(exec) {
     if (exec.name !== 'cua' || exec.agent !== agent) return
     try {
@@ -99,17 +122,12 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
       view = read(v.tree, writes)
       if (view.receipt === args.receipt) clearTimeout(deadline)
       observations.push({ appHandle, windowId, writes, fields: view.fields, receipt: view.receipt })
+      onObservation?.(structuredClone(observations.at(-1)))
     } catch (error) { stop.abort(error) }
   }
-  const offGuard = ctx.tools.guard(guard)
   try {
-    offResult = ctx.on('tools/result', record)
-    linked.throwIfAborted()
-    const { results } = await ctx.tools.execute({ agent, signal: linked, calls: [call] })
-    linked.throwIfAborted()
-    assert.equal(results.length, 1)
-    const [{ callId, result }] = results
-    assert.ok(callId === call.id && result.isError === false && !pending)
+    const { callId, result } = await executeCardCall({ ctx, agent, signal: linked, call, onCall, guard, record })
+    assert.ok(!pending)
     assert.ok(writes === 4 && view?.receipt === args.receipt)
     if (side === 'P') {
       const report = result.value
@@ -119,8 +137,7 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
     return { callId, observations }
   } finally {
     clearTimeout(deadline)
-    offResult?.(); offGuard()
-    assert.deepEqual(verifyProvider(pins, target, await sample()), before)
+    assert.deepEqual(verifyProvider(pins, target, await sample('after')), before)
     signal.throwIfAborted()
   }
 }
