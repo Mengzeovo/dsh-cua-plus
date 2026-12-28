@@ -6,19 +6,20 @@ import { dirname, join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { exportMain, BASE } from '../driver/archive.mjs'
 import { payload as plusPayload } from '../../../rc4/host/plus.mjs'
-import { verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
+import { verifyRuntimeSource, checkStockInvoke, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
 import { DSH_ASAR_SHA256 } from './plan.mjs'
 
 export const sha256Bytes = b => createHash('sha256').update(b).digest('hex')
 export const sha256File = p => sha256Bytes(readFileSync(p))
 
 // Pure local read-only gate: MUST pass before any transport or VM contact.
-export function preflightLocal({ runtimeDir, revision, sha = sha256File }) {
+export function preflightLocal({ runtimeDir, revision, sha = sha256File, requireStockInvoke = false }) {
   assert.match(String(revision ?? ''), /^[0-9a-f]{40}$/, 'PREFLIGHT_REVISION_40HEX')
   assert.equal(typeof runtimeDir, 'string', 'PREFLIGHT_EXPLICIT_RUNTIME_DIR_REQUIRED')
   assert.ok(runtimeDir.trim().length > 0, 'PREFLIGHT_EXPLICIT_RUNTIME_DIR_REQUIRED')
   const rt = verifyRuntimeSource(runtimeDir, { sha })
   assert.equal(rt.appAsar, DSH_ASAR_SHA256, 'PREFLIGHT_ASAR_NOT_PINNED')
+  if (requireStockInvoke) checkStockInvoke(rt.nativeSha256)
   return { revision, runtimeDir: rt.runtimeDir, appAsar: rt.appAsar, electronExe: rt.electronExe, helperConfig: rt.helperConfig, plusCount: plusPayload.length }
 }
 

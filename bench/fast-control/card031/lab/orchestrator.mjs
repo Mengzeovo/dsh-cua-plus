@@ -92,7 +92,8 @@ async function runPlan(rawOpts, overrides, stockOnce) {
   const { revision, runtimeDir, mainRepo, workDir, evidenceDir } = rawOpts
   const batchId = validateBatchId(stockOnce ? rawOpts.batchId : rawOpts.batchId ?? 'c031-batch-1')
   const hostEntryRel = assertHostEntryRel(rawOpts.hostEntryRel)
-  ;(overrides.preflightLocal ?? preflightLocal)({ runtimeDir, revision })
+  // Both real plans contain S. Never discover an unsampled invoke after an irreversible submit.
+  ;(overrides.preflightLocal ?? preflightLocal)({ runtimeDir, revision, requireStockInvoke: true })
   const stage = overrides.stageBundle ?? stageBundle
   const transport = overrides.transport ?? createVmTransport({ mainRepo })
   const bundleDir = resolve(workDir, 'bundle')

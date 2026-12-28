@@ -9,7 +9,17 @@ import { DSH_ASAR_SHA256 } from './plan.mjs'
 export const HELPER_CONFIG_SHA256 = '0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff'
 
 export const DESKTOP_SHA256 = 'f651678719f4edae0818f335a720086628ffc20bbde6104aded83e040baf5f3c'
-export const NATIVE_SHA256 = '5c617cbbe2aadbbaddc24a60fb2d65a7d7378de0622da81dbfb8e2cd96a1515a'
+const RC1_NATIVE_SHA256 = '5c617cbbe2aadbbaddc24a60fb2d65a7d7378de0622da81dbfb8e2cd96a1515a'
+export const NATIVE_SHA256 = RC1_NATIVE_SHA256
+
+// Reviewed per binary, not by version. The rc.1 invoke branch records the target but returns only dispatched.
+const stockInvokeResults = new Map([[RC1_NATIVE_SHA256, 'dispatch-only']])
+
+export function checkStockInvoke(nativeSha256) {
+  const shape = stockInvokeResults.get(nativeSha256)
+  if (shape === 'dispatch-only') throw new Error('STOCK_INVOKE_FOREGROUND_UNSAMPLED')
+  if (shape !== 'foreground-sampled') throw new Error('STOCK_INVOKE_FOREGROUND_UNVERIFIED')
+}
 
 export const sha256File = path => createHash('sha256').update(readFileSync(path)).digest('hex')
 
@@ -54,7 +64,7 @@ export function verifyRuntimeSource(runtimeDir, { sha = sha256File, lstat = lsta
     assert.ok(lstat(file).isFile(), 'missing runtime component: ' + rel)
     assert.equal(sha(file), expected, 'runtime fingerprint mismatch: ' + rel)
   }
-  return { runtimeDir: dir, appAsar, electronExe, helperConfig }
+  return { runtimeDir: dir, appAsar, electronExe, helperConfig, nativeSha256: NATIVE_SHA256 }
 }
 
 function normWin(p) { return p.replace(/\//g, '\\').replace(/\\+$/, '').toLowerCase() }

@@ -7,9 +7,11 @@ import test from 'node:test'
 import { helper, winBin } from '../../../rc4/host/guard.mjs'
 import { linkTools } from '../../../rc4/host/plus.mjs'
 import { DSH_ASAR_SHA256 } from './plan.mjs'
-import { DESKTOP_SHA256, NATIVE_SHA256, HELPER_CONFIG_SHA256, listRuntimeFiles, verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
+import { DESKTOP_SHA256, NATIVE_SHA256, HELPER_CONFIG_SHA256, listRuntimeFiles, checkStockInvoke, verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
 import { createMcpStdioClient } from './mcp-stdio.mjs'
 import { computeGuestPins } from './pins-probe.mjs'
+import { preflightLocal } from './bundle.mjs'
+import { runStockOnce, runBatch } from './orchestrator.mjs'
 
 function makeFakeRuntime(t) {
   const base = mkdtempSync(join(tmpdir(), 'c031-rt-'))
@@ -64,6 +66,27 @@ test('verifyRuntimeSource enforces 0.4.0-rc.1 asar hash, helper config hash, and
   assert.throws(() => verifyRuntimeSource(src, { sha: p => p.endsWith('app.asar') ? '0'.repeat(64) : fakeSha(p) }), /app\.asar|0\.4\.0-rc\.1/)
   assert.throws(() => verifyRuntimeSource(src, { sha: p => p.endsWith('.exe.config') ? '0'.repeat(64) : fakeSha(p) }))
 })
+
+test('a replacement fingerprint does not inherit a stock invoke contract', () => {
+  assert.throws(() => checkStockInvoke('f'.repeat(64)), /STOCK_INVOKE_FOREGROUND_UNVERIFIED/)
+})
+
+for (const run of [runStockOnce, runBatch]) {
+  test(`${run.name} refuses the dispatch-only stock helper locally before staging or transport`, async t => {
+    const { base, src, fakeSha } = makeFakeRuntime(t)
+    const opts = { mainRepo: base, revision: 'a'.repeat(40), runtimeDir: src, batchId: 'c031-test',
+      workDir: join(base, 'stage'), evidenceDir: join(base, 'evidence') }
+    const local = args => preflightLocal({ ...args, sha: fakeSha })
+    assert.equal(local(opts).appAsar, DSH_ASAR_SHA256) // Still an exportable runtime.
+    let contacts = 0
+    const unexpected = () => { contacts++; throw new Error('must not stage or contact transport') }
+    await assert.rejects(run(opts, { preflightLocal: local, stageBundle: unexpected,
+      get transport() { return unexpected() },
+    }), /STOCK_INVOKE_FOREGROUND_UNSAMPLED/)
+    assert.equal(contacts, 0)
+    assert.ok(!existsSync(opts.workDir) && !existsSync(opts.evidenceDir))
+  })
+}
 
 test('copyRuntimeToRoot copies whitelist into isolated root and never mutates side-by-side source', t => {
   const { src, fakeSha } = makeFakeRuntime(t)

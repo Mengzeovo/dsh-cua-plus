@@ -11,6 +11,8 @@ No real model, no custom answerer, no `DSH_CUA_CONSENT=allow`, no version spoofi
 - `host.test.mjs`, `electron-offline.test.mjs`: unit and real-Electron offline tests.
 
 ## Controller scope (zero-model lab only)
+Both plans include stock S. After checking the local files, the controller refuses the pinned 0.4.0-rc.1 helper with `STOCK_INVOKE_FOREGROUND_UNSAMPLED` **before transport, staging or directory creation**. Its successful `invoke` returns only `dispatched`. A matching version, independent receipt or later foreground reading cannot substitute for the missing flag. Offline export and in-memory fixtures do not authorize a run. A replacement stock binary requires separate fingerprint and return-contract review: changing the pin alone is not sufficient. There is no CLI override; even an admitted build must return `dispatched === true && foregroundChanged === false` on the actual call.
+
 `lab/run-stock-once.mjs` requires an explicit new `--batch-id`, full `--revision`, pinned `--runtime-dir`, and fresh `--work-dir` / `--evidence-dir`. It dispatches only clear S, once. The guest requires both `-StockOnce` and the matching one-task plan. No side, count, mode, or retry flags. The separate `lab/run-batch.mjs` remains a four-task entry, not a substitute.
 
 `completedCount` counts recorded attempts, not passes. A failed task row in a singleton has `stoppedAtIndex: 0` and no unattempted rows. A local-cleanup-only failure leaves the successful row and its null stop index intact but fails the batch. Inspect `local-cleanup.json` for `stage` (path check, bundle removal, parent removal or absence check), bounded `reason` and optional allowlisted `syscall`. Never retry a denied removal.
