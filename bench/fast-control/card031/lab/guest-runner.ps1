@@ -46,6 +46,25 @@ function Invoke-Native([string]$Exe, [string[]]$Arguments, [string]$WorkDir, [st
   if ($ErrFile) { Write-Utf8NoBom $ErrFile $et.Result }
   return [int]$code
 }
+# Windows PowerShell 5.1 may follow directory junctions during recursive removal.
+# Walk ordinary directories only, and validate the entire set before detaching any link.
+function Get-TaskLinks([string]$Path, [string]$TaskRoot) {
+  if ((Get-Item -Force -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected root link' }
+  foreach ($entry in (Get-ChildItem -LiteralPath $Path -Force)) {
+    if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+      $rel = $entry.FullName.Substring($TaskRoot.Length + 1).Replace('\','/')
+      if ($rel -eq 'home/profiles/cua-mcp/node_modules/dsh-cua-plus') {
+        $expected = Join-Path $TaskRoot 'plus'
+      } elseif ($rel -match '^home/store/v11/projects/[a-f0-9]{32}$') {
+        $expected = Join-Path $TaskRoot 'home\profiles\cua-mcp'
+      } else { throw 'Unknown link' }
+      if ($entry.LinkType -ne 'Junction' -or @($entry.Target).Count -ne 1 -or @($entry.Target)[0] -ne $expected) { throw 'Wrong junction target' }
+      $entry.FullName
+    } elseif ($entry.PSIsContainer) {
+      Get-TaskLinks $entry.FullName $TaskRoot
+    }
+  }
+}
 function Emit-Base64Chunks([string]$Text) {
   $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Text))
   for ($i = 0; $i -lt $b64.Length; $i += 60000) {
@@ -150,7 +169,11 @@ try {
   if ($remainingIds.Count -eq 0 -and (Test-Path -LiteralPath $root)) {
     $rp = (Resolve-Path -LiteralPath $root).ProviderPath
     if ($rp -eq $root -and (Split-Path -Leaf $rp) -eq ('card031-' + $task.taskId) -and (Split-Path -Parent $rp) -eq $GuestBaseDir.TrimEnd('\')) {
-      Remove-Item -LiteralPath $root -Recurse -Force
+      try {
+        $links = @(Get-TaskLinks $root $root)
+        foreach ($link in $links) { [IO.Directory]::Delete($link, $false) }
+        Remove-Item -LiteralPath $root -Recurse -Force
+      } catch { Write-Output 'RUNNER-ERROR:TASK_CLEANUP_REFUSED' }
     }
   }
   $cleaned = -not (Test-Path -LiteralPath $root)

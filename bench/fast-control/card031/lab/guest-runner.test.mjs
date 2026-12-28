@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import test from 'node:test'
 import { spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync, rmdirSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { createHash } from 'node:crypto'
 import { tmpdir, hostname } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
@@ -24,7 +24,7 @@ const FAKE_DOCTOR = [
 ].join('\n')
 
 const FAKE_GUEST = [
-  "import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'",
+  "import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'",
   "import { join } from 'node:path'",
   "const idx = process.argv.indexOf('--input')",
   "const raw = readFileSync(process.argv[idx + 1], 'utf8')",
@@ -36,7 +36,15 @@ const FAKE_GUEST = [
   "mkdirSync(input.root + '/home')",
   "writeFileSync(join(input.root, 'home/state.txt'), 'fresh')",
   "const mode = process.env.FAKE_GUEST_MODE || 'ok'",
-  "const ok = mode === 'ok'",
+  "if (mode === 'linked' || mode === 'unexpected') {",
+  "  const profile = join(input.root, 'home/profiles/cua-mcp')",
+  "  const projects = join(input.root, 'home/store/v11/projects')",
+  "  mkdirSync(join(profile, 'node_modules'), { recursive: true })",
+  "  mkdirSync(projects, { recursive: true })",
+  "  symlinkSync(join(input.root, 'plus'), join(profile, 'node_modules/dsh-cua-plus'), 'junction')",
+  "  symlinkSync(mode === 'linked' ? profile : join(input.root, 'plus'), join(projects, 'a'.repeat(32)), 'junction')",
+  "}",
+  "const ok = mode !== 'fail'",
   "writeFileSync(join(input.root, 'events.jsonl'), JSON.stringify({ ev: 'ready' }) + String.fromCharCode(10) + JSON.stringify({ ev: 'done' }) + String.fromCharCode(10))",
   "writeFileSync(join(input.root, 'lab-receipt.json'), JSON.stringify({ ok, outerTimedOut: false, report: { verified: ok, elapsedMs: 77 } }))",
   "writeFileSync(join(input.root, 'host-result.json'), JSON.stringify({ ok, report: { verified: ok }, error: ok ? null : 'simulated' }))",
@@ -130,3 +138,24 @@ test('guest-runner.ps1 on PowerShell 5.1: tampered source.tar rejected before gu
     assert.equal(r.cleanup.cleaned, true)
   } finally { b.cleanup() }
 })
+for (const mode of ['linked', 'unexpected']) {
+  test('PowerShell 5.1 checks both pnpm junctions before removing a guest tree: ' + mode, () => {
+    const b = makeLocalBundle()
+    const root = join(b.guestBase, 'card031-c031-bt1-2')
+    const paths = [join(root, 'home/profiles/cua-mcp/node_modules/dsh-cua-plus'), join(root, 'home/store/v11/projects', 'a'.repeat(32))]
+    try {
+      const r = runPs1(b, 2, mode)
+      assert.equal(r.evidence.labReceipt.ok, true)
+      assert.equal(r.cleanup.cleaned, mode === 'linked')
+      assert.equal(r.cleanup.baseCleaned, mode === 'linked')
+      if (mode === 'unexpected') {
+        assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
+        for (const p of paths) assert.ok(lstatSync(p).isSymbolicLink())
+        assert.equal(readFileSync(join(root, 'plus/dev/cua-mcp.patch.yml'), 'utf8'), 'patch')
+      } else assert.deepEqual(r.runnerErrors, [])
+    } finally {
+      for (const p of paths) if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) rmdirSync(p)
+      b.cleanup()
+    }
+  })
+}
