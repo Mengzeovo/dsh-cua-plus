@@ -24,5 +24,5 @@ No real model, no custom answerer, no `DSH_CUA_CONSENT=allow`, no version spoofi
 
 ## Unverified / environmental boundaries (offline only)
 - Use a read-only copy of the current Desktop 0.4.0-rc.1 installation, pinned by `lab/plan.mjs` and `lab/runtime.mjs`. Do not update or run the guest’s original installation. Verify all three package versions before the task.
-- For the offline P profile test set `CARD031_BUILT_PLUS` to the fresh archive build root (default: local plugin build). No compatibility exemptions. Passing registration on a non-lab host must still stop at `prepare`.
+- For the offline P profile test set `CARD031_BUILT_PLUS` to the absolute fresh archive build root, not the checkout. Only the runtime payload is copied. The profile junction stays within that temporary tree and is detached before cleanup. No compatibility exemptions. Passing registration on a non-lab host must still stop at `prepare`.
 - `report.timeline` comes from session/runOnce as implemented by lead; `report` is returned verbatim by host (never edited to fake timing or version).

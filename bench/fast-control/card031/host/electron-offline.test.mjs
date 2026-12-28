@@ -6,6 +6,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import { win32 } from 'node:path'
 import test from 'node:test'
+import { assemblePlusFromBuild } from '../lab/runtime.mjs'
 import { pathToFileURL } from 'node:url'
 
 const electronExe = process.env.DSH_NODE_EXECUTABLE || process.env.DSH_ELECTRON_EXECUTABLE
@@ -113,12 +114,32 @@ test('S entry.mjs real Electron profile: checkRegistration passes, prepareGuest 
   assert.ok(!mcp.stderr().includes('"type":"ready"'))
 })
 
-function prepareLinkedPlusHome(base, root, home) {
-  fs.symlinkSync(process.env.CARD031_BUILT_PLUS || repoRoot, win32.join(root, 'plus'), 'junction')
+function profileLink(home) {
+  return win32.join(home, 'profiles/cua-mcp/node_modules/dsh-cua-plus')
+}
+
+function cleanupPlusHome({ base, root, home }) {
+  const link = profileLink(home)
+  const stat = fs.lstatSync(link, { throwIfNoEntry: false })
+  if (stat) {
+    assert.ok(stat.isSymbolicLink(), 'unexpected profile entry')
+    assert.equal(fs.realpathSync(link), fs.realpathSync(win32.join(root, 'plus')))
+    fs.rmdirSync(link) // Detach this junction only; never recurse through it.
+  }
+  assert.equal(fs.lstatSync(link, { throwIfNoEntry: false }), undefined)
+  fs.rmSync(base, { recursive: true, force: true })
+}
+
+function prepareLinkedPlusHome(root, home) {
+  const buildDir = process.env.CARD031_BUILT_PLUS
+  assert.ok(buildDir && win32.isAbsolute(buildDir), 'set CARD031_BUILT_PLUS to the archive build root')
+  assert.notEqual(fs.realpathSync(buildDir), fs.realpathSync(repoRoot), 'archive build required')
+  const local = win32.join(root, 'plus')
+  assemblePlusFromBuild({ buildDir, destDir: local })
   const patch = win32.join(root, 'plus/dev/cua-mcp.patch.yml')
   const profileDir = win32.join(home, 'profiles/cua-mcp')
   fs.mkdirSync(win32.join(profileDir, 'node_modules'), { recursive: true })
-  fs.symlinkSync(win32.join(root, 'plus'), win32.join(profileDir, 'node_modules/dsh-cua-plus'), 'junction')
+  fs.symlinkSync(local, profileLink(home), 'junction')
   fs.writeFileSync(win32.join(profileDir, 'package.json'), JSON.stringify({
     name: 'dsh-profile-cua-mcp', private: true, dependencies: { 'dsh-cua-plus': 'link:' + root + '/plus' },
     dsh: { profile: { bundles: ['@deepseek-ai/dsh-cua-mcp'] } },
@@ -128,8 +149,8 @@ function prepareLinkedPlusHome(base, root, home) {
 
 function runPEntry(t, id) {
   const { base, root, home, pins } = tempRoot(id, 'P')
-  t.after(() => fs.rmSync(base, { recursive: true, force: true }))
-  const { patch, profileDir } = prepareLinkedPlusHome(base, root, home)
+  t.after(() => cleanupPlusHome({ base, root, home }))
+  const { patch, profileDir } = prepareLinkedPlusHome(root, home)
   const resultPath = win32.join(root, 'host-result.json')
   const cfgPath = win32.join(root, 'lab-task.json')
   fs.writeFileSync(cfgPath, JSON.stringify({ taskId: id, side: 'P', scenario: 'clear', root, pins, doctor, resultPath }))
@@ -200,4 +221,26 @@ test('Real original elicitation chain: external MCP whitelist client decisions f
   assert.equal(result.batchId, 'offline-echain')
   assert.ok(result.hostClock.shutdownEndAt >= result.hostClock.releaseEndAt)
   assert.deepEqual(mcp.nonJson, [])
+})
+
+test('P offline setup copies the payload before linking; no junction can lead to a checkout', { skip: !hasElectron }, t => {
+  const { base, root, home } = tempRoot('epcopy', 'P')
+  const local = win32.join(root, 'plus')
+  const link = win32.join(home, 'profiles/cua-mcp/node_modules/dsh-cua-plus')
+  const symlink = fs.symlinkSync
+  t.mock.method(fs, 'symlinkSync', (source, dest, type) => {
+    // Reject even an attempted external link before it can be created.
+    assert.deepEqual([source, dest, type], [local, link, 'junction'])
+    assert.ok(fs.lstatSync(local).isDirectory())
+    symlink(source, dest, type)
+  })
+  try {
+    const { patch } = prepareLinkedPlusHome(root, home)
+    assert.equal(fs.realpathSync(link), fs.realpathSync(local))
+    assert.ok(fs.lstatSync(patch).isFile())
+    assert.ok(!fs.existsSync(win32.join(local, 'scripts')))
+  } finally {
+    cleanupPlusHome({ base, root, home })
+  }
+  assert.equal(fs.existsSync(base), false)
 })
