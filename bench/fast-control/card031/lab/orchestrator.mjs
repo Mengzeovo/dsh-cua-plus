@@ -55,18 +55,26 @@ function checkReceipt(task, bundle, ev) {
 
 // Never let a refusal in local teardown replace the task verdict or trigger a retry.
 function cleanStage({ batchId, bundleDir }, workDir, removeBundle = rmSync) {
+  let stage = 'check-work-dir'
   try {
     assert.equal(realpathSync(workDir), resolve(workDir))
+    stage = 'check-bundle'
     if (existsSync(bundleDir)) {
       assert.equal(realpathSync(bundleDir), bundleDir)
+      stage = 'remove-bundle'
       removeBundle(bundleDir, { recursive: true })
     }
+    stage = 'remove-work-dir'
     rmdirSync(workDir)
+    stage = 'verify-absent'
     assert.ok(!existsSync(workDir))
     return { batchId, removed: true }
   } catch (error) {
     const known = ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'ENOENT', 'ERR_ASSERTION']
-    return { batchId, removed: false, reason: known.includes(error?.code) ? error.code : 'LOCAL_CLEANUP_FAILED' }
+    const code = error?.code, syscall = error?.syscall
+    const failure = { batchId, removed: false, stage, reason: known.includes(code) ? code : 'LOCAL_CLEANUP_FAILED' }
+    if (['realpath', 'lstat', 'stat', 'scandir', 'unlink', 'rm', 'rmdir'].includes(syscall)) failure.syscall = syscall
+    return failure
   }
 }
 

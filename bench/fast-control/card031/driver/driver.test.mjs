@@ -103,9 +103,111 @@ test('one real binding program and one business call per isolated card; require 
     assert.deepEqual(result.samples.map(s => s.stage), ['binding', 'before', 'after', 'cleanup'])
     assert.equal(result.target.appHandle, 'app031')
     assert.equal(result.bindingFailure, undefined)
+    assert.equal(result.businessFailure, undefined)
     assert.equal(result.receiptAt, 18000) // synthetic target clock, not a host duration
     assert.equal(result.events.at(-1).kind, 'closed')
     assert.equal(result.cleanup.verified, true)
+  }
+})
+
+test('preserve unconfirmed invoke before a separate idle rejection without replaying the receipt', async () => {
+  const trial = offline('S', 'clear', (exec, value) => {
+    if (exec.arguments.method === 'invoke') value.foregroundChanged = true
+  })
+  let samples = 0
+  trial.options.probe.desktop = async () => ++samples === 3 ? { ...desktop, idleMs: 1219 } : desktop
+  const result = await runCard(trial.options)
+  assert.equal(result.reason, 'business')
+  assert.equal(result.verified, false)
+  assert.equal(result.cleanup.verified, true)
+  assert.equal(trial.calls.length, 2)
+  assert.deepEqual(result.events.map(e => e.kind), ['shown', 'ready', 'write', 'write', 'write', 'confirm', 'receipt', 'closed'])
+  assert.deepEqual(result.observations.map(o => o.writes), [0, 1, 2, 3])
+  assert.equal(result.samples.find(s => s.stage === 'after').desktop.idleMs, 1219)
+  assert.deepEqual(result.businessFailure, { stage: 'invoke', reason: 'unconfirmed', after: 'idle-below-minimum',
+    confirmation: { dispatched: true, foregroundChanged: true, readback: 'not-started' } })
+})
+
+test('distinguish unsafe or absent confirmation flags from a failed readback and redact values', async () => {
+  for (const [patch, dispatched, foregroundChanged] of [
+    [{ foregroundChanged: null }, true, null],
+    [{ dispatched: false }, false, false],
+    [{ dispatched: 'private-dispatch', foregroundChanged: { secret: 'private-extra' } }, 'unknown', 'unknown'],
+  ]) {
+    const trial = offline('S', 'clear', (exec, value) => {
+      if (exec.arguments.method === 'invoke') Object.assign(value, patch)
+    })
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, false)
+    assert.deepEqual(report.businessFailure, { stage: 'invoke', reason: 'unconfirmed', after: 'passed',
+      confirmation: { dispatched, foregroundChanged, readback: 'not-started' } })
+    assert.doesNotMatch(JSON.stringify(report), /private-/)
+    assert.equal(trial.memory.sample.received.confirmations.length, 1)
+  }
+  for (const side of ['S', 'P']) {
+    const trial = offline(side, 'clear', (exec, value) => {
+      if (exec.arguments.method === 'getState' && value.tree.includes('OK-R031-ea123')) value.truncated = true
+    })
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, false)
+    assert.deepEqual(report.businessFailure, { stage: 'receipt-read', reason: 'validation', after: 'passed',
+      confirmation: { dispatched: true, foregroundChanged: false, readback: 'requested' } })
+    assert.equal(trial.memory.sample.received.confirmations.length, 1)
+  }
+})
+
+test('distinguish an outer failure after safe invoke from missing and failed action results', async () => {
+  for (const [mode, stage, reason] of [['outer', 'program', 'call-failed'], ['lost', 'invoke', 'result-missing'],
+    ['error', 'invoke', 'tool-error']]) {
+    const trial = offline('S')
+    const { on } = trial.ctx
+    trial.ctx.on = (name, listener) => on(name, (exec, result) => {
+      if (exec.arguments.method !== 'invoke') return listener(exec, result)
+      if (mode === 'outer') listener(exec, result)
+      if (mode === 'error') listener(exec, { isError: true, value: 'private-value' })
+      throw new Error('private-detail')
+    })
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, false)
+    assert.equal(trial.calls.length, 2)
+    assert.equal(trial.memory.sample.received.confirmations.length, 1)
+    assert.deepEqual(report.businessFailure, { stage, reason, after: 'passed', confirmation: {
+      dispatched: mode === 'outer' ? true : 'unknown', foregroundChanged: mode === 'outer' ? false : 'unknown',
+      readback: 'not-started',
+    } })
+    assert.doesNotMatch(JSON.stringify(report), /private-/)
+  }
+})
+
+test('an after-only failure preserves the completed readback but never passes the task', async () => {
+  for (const side of ['S', 'P']) {
+    const trial = offline(side)
+    let samples = 0
+    trial.options.probe.desktop = async () => ++samples === 3 ? { ...desktop, idleMs: 1219 } : desktop
+    const result = await runCard(trial.options)
+    assert.equal(result.reason, 'business')
+    assert.equal(result.verified, false)
+    assert.equal(result.observations.at(-1).writes, 4)
+    assert.deepEqual(result.businessFailure, { stage: 'after', reason: 'check-failed', after: 'idle-below-minimum',
+      confirmation: { dispatched: true, foregroundChanged: false, readback: 'receipt-seen' } })
+    assert.equal(trial.memory.sample.received.confirmations.length, 1)
+  }
+})
+
+test('post-check cannot replace the original exception or be suppressed by diagnostic state', async () => {
+  const primary = new Error('first'), after = new Error('second')
+  for (const failed of [true, false]) {
+    const trial = offline('P') // direct form entry, no stock evaluator binding required
+    if (failed) trial.ctx.tools.execute = async () => { throw primary }
+    const progress = {}
+    let checked = 0
+    await assert.rejects(driveCard({ ...trial.options, target, progress, sample(phase) {
+      if (phase === 'after') { checked++; throw after }
+      return structuredClone(trial.sample)
+    } }), error => error === (failed ? primary : after))
+    assert.equal(checked, 1)
+    assert.equal(progress.after, 'check-failed')
+    assert.equal(progress.first.stage, failed ? 'program' : 'after')
   }
 })
 

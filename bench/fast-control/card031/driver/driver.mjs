@@ -62,7 +62,7 @@ export async function executeCardCall({ ctx, agent, signal, call, onCall, guard,
 
 // Caller supplies a fresh, already authorized dedicated Agent. Save the target's JSONL separately.
 // This does not grant consent, launch anything, close windows, or decide receipt success.
-export async function driveCard({ ctx, agent, signal, target, pins, doctor, sample, onCall, onObservation }) {
+export async function driveCard({ ctx, agent, signal, target, pins, doctor, sample, onCall, onObservation, progress = {} }) {
   checkDoctor(doctor)
   checkRegistration(ctx, agent, pins.side)
   used.add(agent)
@@ -75,6 +75,10 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
   const stop = new AbortController()
   const linked = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(45000)])
   let writes = 0, pending, view, snapshot, deadline
+  // Only fixed labels and scalar flags may survive an abort. Never copy a tool result or error.
+  let step = 'program', completed = false, primaryFailed = false
+  function fail(stage, reason) { progress.first ??= { stage, reason } }
+  const flag = value => typeof value === 'boolean' || value === null ? value : 'unknown'
   function guard(exec) {
     if (exec.name !== 'cua' || exec.agent !== agent) return
     try {
@@ -85,7 +89,12 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
       if (method === 'getState') {
         assert.ok(p.showDiff === false && p.maxElements === 256 && p.maxDepth === 16 && seen.size < 80)
         // Both programs check their own task budget. Also interrupt a stuck native call.
-        if (!seen.size) deadline = setTimeout(() => stop.abort(new Error('CARD_TIMEOUT')), args.timeoutMs)
+        if (!seen.size) deadline = setTimeout(() => {
+          fail(step, 'timeout')
+          stop.abort(new Error('CARD_TIMEOUT'))
+        }, args.timeoutMs)
+        step = writes === 4 ? 'receipt-read' : 'getState'
+        if (writes === 4) progress.confirmation.readback = 'requested'
       } else {
         assert.ok(snapshot && view.fields.标题 !== null && writes < 4)
         const id = side === 'P' ? /^fast:[a-f0-9-]{36}:(.+)$/i.exec(p.snapshotId)?.[1] : p.snapshotId
@@ -93,23 +102,38 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
         if (writes < 3) {
           const { field, value } = fields[writes]
           assert.ok(method === 'setValue' && p.elementId === view.ids[field] && p.value === value)
-        } else assert.ok(method === 'invoke' && p.elementId === view.ids[args.confirm])
+          step = 'setValue'
+        } else {
+          assert.ok(method === 'invoke' && p.elementId === view.ids[args.confirm])
+          step = 'invoke'
+          progress.confirmation = { dispatched: 'unknown', foregroundChanged: 'unknown', readback: 'not-started' }
+        }
       }
       snapshot = undefined
       pending = exec
     } catch (error) {
+      if (pending) fail(step, 'result-missing')
+      else fail('dispatch', linked.aborted ? 'aborted' : 'guard')
       stop.abort(error)
       return { reason: 'INVALID_CARD_DISPATCH' }
     }
   }
   function record(exec, result) {
     if (exec.name !== 'cua' || exec.agent !== agent) return
+    let reason = 'validation'
     try {
+      if (pending === exec && result?.isError === true) reason = 'tool-error'
       assert.ok(pending === exec && result.isError === false)
       pending = undefined
       const v = result.value
       if (exec.arguments.method !== 'getState') {
-        assert.ok(v.dispatched === true && v.foregroundChanged === false)
+        const dispatched = v?.dispatched, foregroundChanged = v?.foregroundChanged
+        if (step === 'invoke') {
+          progress.confirmation.dispatched = flag(dispatched)
+          progress.confirmation.foregroundChanged = flag(foregroundChanged)
+        }
+        reason = 'unconfirmed'
+        assert.ok(dispatched === true && foregroundChanged === false)
         writes++
         return
       }
@@ -121,13 +145,18 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
       assert.ok(typeof snapshot === 'string' && snapshot && !seen.has(snapshot))
       seen.add(snapshot)
       view = read(v.tree, writes)
+      if (writes === 4) progress.confirmation.readback = view.receipt === args.receipt ? 'receipt-seen' : 'observed'
       if (view.receipt === args.receipt) clearTimeout(deadline)
       observations.push({ appHandle, windowId, writes, fields: view.fields, receipt: view.receipt })
       onObservation?.(structuredClone(observations.at(-1)))
-    } catch (error) { stop.abort(error) }
+    } catch (error) {
+      fail(step, reason)
+      stop.abort(error)
+    } finally { step = 'program' }
   }
   try {
     const { callId, result } = await executeCardCall({ ctx, agent, signal: linked, call, onCall, guard, record })
+    completed = true
     assert.ok(!pending)
     assert.ok(writes === 4 && view?.receipt === args.receipt)
     if (side === 'P') {
@@ -136,9 +165,24 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
         report.modelCalls === 0 && report.writes === 4 && report.verifiedSteps === 4 && report.observations === observations.length)
     }
     return { callId, observations }
+  } catch (error) {
+    primaryFailed = true
+    if (pending) fail(step, 'result-missing')
+    else fail('program', linked.aborted ? 'aborted' : completed ? 'validation' : 'call-failed')
+    throw error
   } finally {
     clearTimeout(deadline)
-    assert.deepEqual(verifyProvider(pins, target, await sample('after')), before)
-    signal.throwIfAborted()
+    try {
+      assert.deepEqual(verifyProvider(pins, target, await sample('after')), before)
+      progress.after = 'passed'
+      signal.throwIfAborted()
+    } catch (error) {
+      progress.after ??= 'check-failed'
+      if (!primaryFailed) {
+        fail('after', progress.after === 'passed' ? 'aborted' : 'check-failed')
+        throw error
+      }
+      // The primary error is already propagating. Do not replace it in finally.
+    }
   }
 }

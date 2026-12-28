@@ -10,7 +10,8 @@ const revision = execFileSync('git', ['rev-parse', 'HEAD'], { encoding: 'utf8' }
 const batch = randomUUID()
 const positive = [['S', 'clear'], ['P', 'clear'], ['P', 'delayed'], ['S', 'delayed']]
 const faults = ['version', 'mixed', 'window', 'revoked', 'cancel', 'stale', 'cleanup']
-for (const spec of [...positive, ...faults.map(fault => ['P', 'clear', fault])]) {
+const confirmation = ['invoke-foreground', 'after-idle'].map(fault => ['S', 'clear', fault])
+for (const spec of [...positive, ...faults.map(fault => ['P', 'clear', fault]), ...confirmation]) {
   const result = spawnSync(exe, ['--expose-internals', file, batch, revision, ...spec], {
     env: { ...process.env, ELECTRON_RUN_AS_NODE: '1' }, encoding: 'utf8', timeout: 45000, windowsHide: true,
   })

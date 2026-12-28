@@ -38,6 +38,7 @@ async function trial(side, scenario, fault) {
         assert.ok(['getState', 'setValue', 'invoke'].includes(method))
         const value = receive(method, params)
         if (method === 'getState') value.windows = [window]
+        if (fault === 'invoke-foreground' && method === 'invoke') value.foregroundChanged = true
         if (fault === 'cancel' && method === 'setValue') controller.abort()
         return value
       },
@@ -50,6 +51,11 @@ async function trial(side, scenario, fault) {
     if (fault === 'mixed') live.helpers[0].path = 'C:/Other/provider.exe'
     if (fault === 'window') window.windowId = '777'
     if (fault === 'cleanup') probe.close = () => { throw new Error('No exit') }
+    if (fault === 'invoke-foreground' || fault === 'after-idle') {
+      let n = 0
+      const desktop = probe.desktop
+      probe.desktop = async () => ++n === 3 ? { ...await desktop(), idleMs: 1219 } : desktop()
+    }
     if (fault === 'stale') {
       const read = probe.read
       probe.read = () => read().replaceAll(done, 'OK-R031-older')
@@ -93,6 +99,12 @@ async function trial(side, scenario, fault) {
     assert.equal(report.receiptAt, 18000) // fixture clock, not a driver duration
     assert.ok(summary.driverToNotificationMs > 0 && summary.notificationAt <= released.at)
     assert.deepEqual(report.calls.map(c => c.name), ['cua_run_code', side === 'S' ? 'cua_run_code' : 'cua_fast_form'])
+  } else if (fault === 'invoke-foreground' || fault === 'after-idle') {
+    assert.equal(report.reason, 'business')
+    assert.equal(report.events.filter(e => e.kind === 'receipt' && e.receipt === done).length, 1)
+    assert.deepEqual(report.observations.map(o => o.writes), fault === 'after-idle' ? [0, 1, 2, 3, 4] : [0, 1, 2, 3])
+    assert.equal(summary.driverToNotificationMs, null)
+    assert.equal(summary.tools.started, 2)
   } else if (fault === 'stale' || fault === 'cleanup') {
     assert.equal(confirmations.length, 1)
     assert.equal(summary.driverToNotificationMs, null)
@@ -101,6 +113,7 @@ async function trial(side, scenario, fault) {
     assert.equal(confirmations.length, 0)
   }
   console.log(JSON.stringify({ hostVersion, side, scenario, fault, verified: report.verified, reason: report.reason,
+    businessFailure: report.businessFailure,
     writes: writes.length, confirms: confirmations.length, methods, cleanup: report.cleanup.verified, released, timeline: report.timeline }))
 }
 

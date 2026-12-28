@@ -100,7 +100,42 @@ test('local cleanup failure is reported once and cannot hide a stopped run or tu
       }
       assert.equal(attempts, 1)
       const local = JSON.parse(readFileSync(join(d.evidenceDir, 'local-cleanup.json'), 'utf8'))
-      assert.deepEqual(local, { batchId, removed: false, reason: 'EPERM' })
+      assert.deepEqual(local, { batchId, removed: false, reason: 'EPERM', stage: 'remove-bundle' })
+      assert.ok(existsSync(join(d.workDir, 'bundle')))
+    } finally { d.cleanup() }
+  }
+})
+
+test('distinguish a nonempty parent from a refused bundle without deleting unrelated files', async () => {
+  const d = makeDirs()
+  const extra = join(d.workDir, 'unrelated')
+  const stop = new Error('offline stop')
+  try {
+    await assert.rejects(runStockOnce({ ...d, batchId: 'c77', revision: REV, runtimeDir: 'mock' }, {
+      preflightLocal() {}, stageBundle({ destDir, revision }) { mkdirSync(extra); return mockStage(destDir, revision) },
+      transport: { async preflightVm() { throw stop } },
+    }), e => e === stop)
+    const local = JSON.parse(readFileSync(join(d.evidenceDir, 'local-cleanup.json'), 'utf8'))
+    assert.equal(local.removed, false)
+    assert.equal(local.stage, 'remove-work-dir')
+    assert.equal(local.reason, 'ENOTEMPTY')
+    assert.equal(existsSync(extra), true)
+    assert.equal(existsSync(join(d.workDir, 'bundle')), false)
+  } finally { d.cleanup() }
+})
+
+test('local cleanup categories are bounded even for arbitrary paths, messages and codes', async () => {
+  for (const [code, syscall, expected] of [['EBUSY', 'unlink', { reason: 'EBUSY', syscall: 'unlink' }],
+    ['private-code', 'private-syscall', { reason: 'LOCAL_CLEANUP_FAILED' }]]) {
+    const d = makeDirs(), stop = new Error('offline stop')
+    try {
+      await assert.rejects(runStockOnce({ ...d, batchId: 'c78', revision: REV, runtimeDir: 'mock' }, {
+        preflightLocal() {}, stageBundle: ({ destDir, revision }) => mockStage(destDir, revision),
+        transport: { async preflightVm() { throw stop } },
+        removeBundle() { throw Object.assign(new Error('private-detail'), { code, syscall, path: 'private-path' }) },
+      }), e => e === stop)
+      const local = JSON.parse(readFileSync(join(d.evidenceDir, 'local-cleanup.json'), 'utf8'))
+      assert.deepEqual(local, { batchId: 'c78', removed: false, stage: 'remove-bundle', ...expected })
       assert.ok(existsSync(join(d.workDir, 'bundle')))
     } finally { d.cleanup() }
   }

@@ -126,17 +126,25 @@ export async function runCard(options) {
     return { ...report, elapsedMs: elapsed() }
   }
   const progress = { step: 'cua_run_code', reason: 'before-first-call' }
+  const business = {}
   try {
     stage = 'binding'
     report.target = await bind(options, launch, path, { record, progress,
       beforeGrant(value) { caps = value; sample('binding') } })
     stage = 'business'
-    await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, onCall: record,
+    await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, onCall: record, progress: business,
       onObservation(frame) { report.observations.push(frame); capture?.observe(frame) },
       sample: async phase => { desktop = await probe.desktop(); return sample(phase) } })
   } catch {
     report.reason = stage
     if (stage === 'binding') report.bindingFailure = { ...progress }
+    if (stage === 'business') {
+      const { first = { stage: 'before', reason: 'check-failed' }, confirmation = null, after = 'not-run' } = business
+      const last = report.samples.at(-1)
+      const idle = last?.stage === 'after' && last.desktop?.idleMs
+      const lowIdle = after === 'check-failed' && Number.isSafeInteger(idle) && idle >= 0 && idle < 2000
+      report.businessFailure = { ...first, confirmation, after: lowIdle ? 'idle-below-minimum' : after }
+    }
   } finally {
     report.cleanup.at = elapsed()
     capture?.cleaning()
