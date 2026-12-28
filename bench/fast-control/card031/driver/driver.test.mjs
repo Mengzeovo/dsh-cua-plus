@@ -12,7 +12,7 @@ test('exactly one pinned provider, isolated host and fixture; reject policy or i
     const { pins, sample, host, server } = fixture(side)
     assert.deepEqual(verifyProvider(pins, target, sample), { host, server })
     for (const bad of [
-      { helpers: [] }, { helpers: [server, { ...server, pid: 507 }] }, { hosts: [] }, { foreign: [7] },
+      { dsh: '0.3.0-rc.4' }, { helpers: [] }, { helpers: [server, { ...server, pid: 507 }] }, { hosts: [] }, { foreign: [7] },
       { helpers: fixture(side === 'S' ? 'P' : 'S').sample.helpers }, { files: { ...pins.files, exe: '0'.repeat(64) } },
       { fixtures: [] }, { home: 'C:\\Daily' }, { revision: 'b'.repeat(40) }, { sessionLocked: null },
       { patch: side === 'S' ? 'plus' : null }, { desktop: { ...desktop, idleMs: 0 } },
@@ -41,7 +41,7 @@ function offline(side, scenario = 'clear', mutate = () => {}) {
     setValue: (elementId, value) => dispatch('setValue', { ...bound, elementId, snapshotId: snapshot, value }),
     invoke: elementId => dispatch('invoke', { ...bound, elementId, snapshotId: snapshot }),
   }
-  // rc.4 public API: getApp refreshes capabilities, getWindow is a local wrapper.
+  // Desktop public API: getApp refreshes capabilities, getWindow is a local wrapper.
   const raw = (method, params, value) => {
     const exec = { name: 'cua', agent, arguments: { method, params } }
     if (guard(exec)) throw new Error('denied')

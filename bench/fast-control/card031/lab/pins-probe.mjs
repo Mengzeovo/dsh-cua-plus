@@ -4,14 +4,14 @@ import { createRequire } from 'node:module'
 import { resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { guestFiles } from '../driver/guest.mjs'
-import { RC4_ASAR_SHA256, RC4_VERSION } from './plan.mjs'
+import { DSH_ASAR_SHA256, DSH_VERSION } from './plan.mjs'
 
 export function computeGuestPins({ root, side, read, guestFilesImpl = guestFiles }) {
   assert.ok(side === 'S' || side === 'P')
   const r = typeof read === 'function' ? read : p => readFileSync(p)
   const measured = guestFilesImpl(root, side, r)
-  assert.equal(measured.dsh, RC4_VERSION)
-  assert.equal(measured.files.asar, RC4_ASAR_SHA256, 'measured app.asar is not pinned 0.3.0-rc.4')
+  assert.equal(measured.dsh, DSH_VERSION)
+  assert.equal(measured.files.asar, DSH_ASAR_SHA256, 'measured app.asar is not pinned 0.4.0-rc.1')
   return { dsh: measured.dsh, files: measured.files }
 }
 

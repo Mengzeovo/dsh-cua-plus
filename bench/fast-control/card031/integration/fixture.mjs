@@ -19,7 +19,7 @@ function fixture(side, taskId = target.taskId, revision = 'a'.repeat(40)) {
   const files = { archive: '1'.repeat(64), target: '2'.repeat(64), exe: '3'.repeat(64), js: '4'.repeat(64),
     protocol: '5'.repeat(64), patch: plus ? '6'.repeat(64) : null }
   const pins = { root, side, revision, files }
-  const sample = { ...structuredClone(pins), dsh: '0.3.0-rc.4', patch, desktop, platform: 'windows', sessionLocked: false,
+  const sample = { ...structuredClone(pins), dsh: '0.4.0-rc.1', patch, desktop, platform: 'windows', sessionLocked: false,
     methods: ['getState', 'setValue', 'invoke', 'screenshot'], systemInput: false, foreign: [], hosts: [host],
     helpers: [server], home: win32.join(root, 'home'), fixtures: [{ ProcessId: 705, ExecutablePath: win32.join(root, 'Card031.exe') }] }
   return { pins, sample, host, server }

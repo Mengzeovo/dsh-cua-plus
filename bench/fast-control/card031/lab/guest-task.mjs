@@ -8,7 +8,7 @@ import { createMcpStdioClient } from './mcp-stdio.mjs'
 import { createCardElicitMatcher } from './elicit.mjs'
 import { offlineEnv } from '../../../rc4/host/plus.mjs'
 import { atomicWriteJson } from '../host/host.mjs'
-import { OUTER_SIGNAL_MS, RC4_ASAR_SHA256, assertHostEntryRel } from './plan.mjs'
+import { OUTER_SIGNAL_MS, DSH_ASAR_SHA256, assertHostEntryRel } from './plan.mjs'
 const PINS_PROBE_REL = 'bench/fast-control/card031/lab/pins-probe.mjs'
 const PRELAUNCH_READY_TIMEOUT_MS = 30000
 
@@ -214,7 +214,7 @@ export async function runGuestTask(rawInput, overrides = {}) {
 
     const measured = await deps.computeFiles({ root, side: input.side })
     const filesObj = measured.files ?? measured
-    assert.equal(filesObj.asar, RC4_ASAR_SHA256, 'PINS_ASAR_NOT_RC4')
+    assert.equal(filesObj.asar, DSH_ASAR_SHA256, 'PINS_ASAR_NOT_PINNED')
     if (input.expectedFiles) {
       for (const k of ['archive', 'target', 'electronExe', 'asar']) {
         if (input.expectedFiles[k]) assert.equal(filesObj[k], input.expectedFiles[k], 'SHARED_FILE_MISMATCH:' + k)

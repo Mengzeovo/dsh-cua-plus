@@ -18,8 +18,8 @@ export function checkDoctor(d) {
 }
 
 // A proxy and the shared server can coexist. Never deduplicate by image path.
-export function checkProvider(p, expectedPath, expectedPatch = null) {
-  assert.equal(p.dsh, version)
+export function checkProvider(p, expectedPath, expectedPatch = null, expectedVersion = version) {
+  assert.equal(p.dsh, expectedVersion)
   assert.equal(p.patch, expectedPatch)
   assert.equal(p.platform, 'windows')
   assert.equal(p.sessionLocked, false)

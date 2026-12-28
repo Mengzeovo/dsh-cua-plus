@@ -1,6 +1,6 @@
 // Offline-only Electron integration tests. Uses installed Electron as an execution carrier in an isolated
 // %LOCALAPPDATA% home; never launches Card031, never calls desktop methods, never requests a model, never uses
-// a custom approval answerer. Results are NOT rc.4 real-machine evidence.
+// a custom approval answerer. Results are NOT real-machine evidence.
 import assert from 'node:assert/strict'
 import { spawn } from 'node:child_process'
 import fs from 'node:fs'
@@ -114,7 +114,7 @@ test('S entry.mjs real Electron profile: checkRegistration passes, prepareGuest 
 })
 
 function prepareLinkedPlusHome(base, root, home) {
-  fs.symlinkSync(repoRoot, win32.join(root, 'plus'), 'junction')
+  fs.symlinkSync(process.env.CARD031_BUILT_PLUS || repoRoot, win32.join(root, 'plus'), 'junction')
   const patch = win32.join(root, 'plus/dev/cua-mcp.patch.yml')
   const profileDir = win32.join(home, 'profiles/cua-mcp')
   fs.mkdirSync(win32.join(profileDir, 'node_modules'), { recursive: true })
@@ -149,13 +149,14 @@ function runPEntry(t, id) {
   return { run, profileDir }
 }
 
-test('P: reject unsupported profile or non-isolated guest before ready, without exemptions', { skip: !hasElectron, timeout: 90000 }, async t => {
+test('P: real profile registers and rejects a non-isolated guest before ready, without exemptions', { skip: !hasElectron, timeout: 90000 }, async t => {
   const { run } = runPEntry(t, 'epneg')
   const { exit, result } = await run()
   assert.ok(result, 'expected result JSON')
   assert.equal(result.ok, false)
-  assert.ok(['registration', 'prepare'].includes(result.stage))
-  if (result.stage === 'registration') assert.match(result.error, /PROVIDER_MISMATCH/)
+  assert.equal(result.stage, 'prepare')
+  assert.equal(result.report, null)
+  assert.match(result.error, /WRONG_GUEST|HOST_FAILURE/)
   assert.equal(exit.code, 2)
 })
 

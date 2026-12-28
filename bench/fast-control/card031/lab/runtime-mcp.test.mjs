@@ -6,15 +6,15 @@ import { PassThrough } from 'node:stream'
 import test from 'node:test'
 import { helper, winBin } from '../../../rc4/host/guard.mjs'
 import { linkTools } from '../../../rc4/host/plus.mjs'
-import { RC4_ASAR_SHA256 } from './plan.mjs'
-import { HELPER_CONFIG_SHA256, listRuntimeFiles, verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
+import { DSH_ASAR_SHA256 } from './plan.mjs'
+import { DESKTOP_SHA256, NATIVE_SHA256, HELPER_CONFIG_SHA256, listRuntimeFiles, verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
 import { createMcpStdioClient } from './mcp-stdio.mjs'
 import { computeGuestPins } from './pins-probe.mjs'
 
 function makeFakeRuntime(t) {
   const base = mkdtempSync(join(tmpdir(), 'c031-rt-'))
   t.after(() => rmSync(base, { recursive: true, force: true }))
-  const src = join(base, 'side-by-side-rc4')
+  const src = join(base, 'side-by-side-current')
   const sharp = 'resources/app.asar.unpacked/dsh/node_modules/@img/sharp-win32-x64/lib'
   const files = {
     'DeepSeek Harness.exe': Buffer.from('exe-bytes'),
@@ -38,7 +38,9 @@ function makeFakeRuntime(t) {
   writeFileSync(join(dirname(join(src, ...helper.split('/'))), 'helper.log'), Buffer.from('secret-log'))
   const fakeSha = p => {
     const norm = p.replace(/\\/g, '/')
-    if (norm.endsWith('/resources/app.asar')) return RC4_ASAR_SHA256
+    if (norm.endsWith('/resources/app.asar')) return DSH_ASAR_SHA256
+    if (norm.endsWith('/DeepSeek Harness.exe')) return DESKTOP_SHA256
+    if (norm.endsWith('/' + helper)) return NATIVE_SHA256
     if (norm.endsWith('.exe.config')) return HELPER_CONFIG_SHA256
     for (const [rel, h] of Object.entries(linkTools)) if (norm.endsWith(rel)) return h
     return 'f'.repeat(64)
@@ -55,11 +57,11 @@ test('listRuntimeFiles is explicit whitelist excluding logs and arbitrary extra 
   assert.equal(new Set(list).size, list.length)
 })
 
-test('verifyRuntimeSource enforces rc.4 asar hash, helper config hash, and rejects missing files', t => {
+test('verifyRuntimeSource enforces 0.4.0-rc.1 asar hash, helper config hash, and rejects missing files', t => {
   const { src, fakeSha } = makeFakeRuntime(t)
   const ok = verifyRuntimeSource(src, { sha: fakeSha })
-  assert.equal(ok.appAsar, RC4_ASAR_SHA256)
-  assert.throws(() => verifyRuntimeSource(src, { sha: p => p.endsWith('app.asar') ? '0'.repeat(64) : fakeSha(p) }), /app\.asar|0\.3\.0-rc\.4/)
+  assert.equal(ok.appAsar, DSH_ASAR_SHA256)
+  assert.throws(() => verifyRuntimeSource(src, { sha: p => p.endsWith('app.asar') ? '0'.repeat(64) : fakeSha(p) }), /app\.asar|0\.4\.0-rc\.1/)
   assert.throws(() => verifyRuntimeSource(src, { sha: p => p.endsWith('.exe.config') ? '0'.repeat(64) : fakeSha(p) }))
 })
 
@@ -82,7 +84,7 @@ test('assemblePlusFromBuild copies exact payload only into root/plus', t => {
   const build = join(src, 'build-tree'), dest = join(src, 'plus-out')
   for (const f of ['package.json', 'cordis.patch.yml', 'dev/cua-mcp.patch.yml', 'icon.svg', 'lib/windows.js', 'lib/adapter.mjs']) {
     mkdirSync(join(build, ...f.split('/').slice(0, -1)), { recursive: true })
-    writeFileSync(join(build, ...f.split('/')), f === 'package.json' ? '{"name":"dsh-cua-plus","version":"0.3.0-rc.4"}' : 'body:' + f)
+    writeFileSync(join(build, ...f.split('/')), f === 'package.json' ? '{"name":"dsh-cua-plus","version":"0.3.1-rc.1"}' : 'body:' + f)
   }
   const res = assemblePlusFromBuild({ buildDir: build, destDir: dest, payloadFiles: ['package.json', 'lib/windows.js'] })
   assert.deepEqual(res.files, ['package.json', 'lib/windows.js'])
@@ -127,10 +129,17 @@ test('mcp-stdio declines elicitation when answer callback throws and never auto-
   client.close()
 })
 
-test('computeGuestPins returns guestFiles result only when dsh is 0.3.0-rc.4 and asar hash pinned', () => {
-  const goodFiles = { archive: '1'.repeat(64), target: '2'.repeat(64), electronExe: '3'.repeat(64), asar: RC4_ASAR_SHA256 }
-  const ok = computeGuestPins({ root: '/r', side: 'S', guestFilesImpl: () => ({ dsh: '0.3.0-rc.4', files: goodFiles }) })
-  assert.deepEqual(ok, { dsh: '0.3.0-rc.4', files: goodFiles })
-  assert.throws(() => computeGuestPins({ root: '/r', side: 'S', guestFilesImpl: () => ({ dsh: '0.4.0-rc.1', files: goodFiles }) }))
-  assert.throws(() => computeGuestPins({ root: '/r', side: 'S', guestFilesImpl: () => ({ dsh: '0.3.0-rc.4', files: { ...goodFiles, asar: 'b'.repeat(64) } }) }))
+test('computeGuestPins returns guestFiles result only when dsh is 0.4.0-rc.1 and asar hash pinned', () => {
+  const goodFiles = { archive: '1'.repeat(64), target: '2'.repeat(64), electronExe: '3'.repeat(64), asar: DSH_ASAR_SHA256 }
+  const ok = computeGuestPins({ root: '/r', side: 'S', guestFilesImpl: () => ({ dsh: '0.4.0-rc.1', files: goodFiles }) })
+  assert.deepEqual(ok, { dsh: '0.4.0-rc.1', files: goodFiles })
+  assert.throws(() => computeGuestPins({ root: '/r', side: 'S', guestFilesImpl: () => ({ dsh: '0.3.0-rc.4', files: goodFiles }) }))
+  assert.throws(() => computeGuestPins({ root: '/r', side: 'S', guestFilesImpl: () => ({ dsh: '0.4.0-rc.1', files: { ...goodFiles, asar: 'b'.repeat(64) } }) }))
+})
+test('current desktop preflight rejects stale helper, Electron or pnpm even with the pinned ASAR', t => {
+  const { src, fakeSha } = makeFakeRuntime(t)
+  for (const rel of [helper, 'DeepSeek Harness.exe', ...Object.keys(linkTools)]) {
+    const sha = p => p === join(src, rel) ? '0'.repeat(64) : fakeSha(p)
+    assert.throws(() => verifyRuntimeSource(src, { sha }), /fingerprint/, rel)
+  }
 })

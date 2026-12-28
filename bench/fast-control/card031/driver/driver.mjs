@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { win32 } from 'node:path'
 import { checkDoctor, checkProvider, helper } from '../../../rc4/host/guard.mjs'
+import { DSH_VERSION } from '../lab/plan.mjs'
 import { cardCall, cardReader, formArgs } from './program.mjs'
 
 // Compare a fresh guest snapshot with independently frozen launch/build pins. Never probe this desktop.
@@ -22,7 +23,7 @@ export function verifyProvider({ root, side, revision, files }, target, sample, 
   assert.deepEqual(sample.fixtures, closed ? [] : [{ ProcessId: target.pid, ExecutablePath: win32.join(root, 'Card031.exe') }])
   const patch = plus ? win32.join(root, 'plus/dev/cua-mcp.patch.yml') : null
   const path = win32.join(root, plus ? 'plus/native/bin/win-x64/dsh-cua-windows.exe' : helper)
-  const server = checkProvider(sample, path, patch)
+  const server = checkProvider(sample, path, patch, DSH_VERSION)
   const profiles = sample.hosts.filter(h => h.profile)
   assert.equal(profiles.length, 1)
   const [host] = profiles

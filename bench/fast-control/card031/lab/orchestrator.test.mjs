@@ -4,7 +4,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:f
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { runBatch } from './orchestrator.mjs'
-import { RC4_ASAR_SHA256 } from './plan.mjs'
+import { DSH_ASAR_SHA256 } from './plan.mjs'
 
 const REV = 'c'.repeat(40)
 
@@ -28,7 +28,7 @@ function resultFor(task, batchId) {
   event('receipt',4,{value:receipt}); event('closed')
   const calls=[{name:'cua_run_code'},{name:side==='S'?'cua_run_code':'cua_fast_form'}]
   const report={...task,revision:REV,verified:true,cleanup:{verified:true},target,observations,events,calls}
-  const files={archive:'1'.repeat(64),target:'2'.repeat(64),asar:RC4_ASAR_SHA256}
+  const files={archive:'1'.repeat(64),target:'2'.repeat(64),asar:DSH_ASAR_SHA256}
   const labReceipt={ok:true,batchId,pins:{files},outerTimedOut:false,report,launch,cleanup:{verified:true},timings:{hostExitCode:0}}
   return {outerCode:0,runnerErrors:[],evidence:{taskId,labReceipt,hostResult:{batchId,ok:true,report},eventsText:events.map(e=>JSON.stringify(e)).join('\n')},
     cleanup:{batchId,taskId,cleaned:true,remaining:[],dailyUntouched:true,baseCleaned:true,guestExitCode:0}}
@@ -44,7 +44,7 @@ function makeDirs() {
 
 function mockStage(destDir, revision) {
   mkdirSync(destDir, { recursive: true })
-  return { revision, sourceArchive: '1'.repeat(64), targetSha256: '2'.repeat(64), appAsarSha256: RC4_ASAR_SHA256 }
+  return { revision, sourceArchive: '1'.repeat(64), targetSha256: '2'.repeat(64), appAsarSha256: DSH_ASAR_SHA256 }
 }
 
 test('runBatch local preflight rejects missing/unverified runtimeDir with ZERO transport or bundle calls', async () => {
@@ -77,7 +77,7 @@ test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and 
       },
     }
     const r = await runBatch({ revision: REV, runtimeDir: 'mock-rt', plusDir: 'mock-plus', mainRepo: d.mainRepo, workDir: d.workDir, evidenceDir: d.evidenceDir, batchId: 'b02' },
-      { transport, preflightLocal: () => ({ appAsar: RC4_ASAR_SHA256 }), stageBundle: ({ destDir, revision }) => mockStage(destDir, revision) })
+      { transport, preflightLocal: () => ({ appAsar: DSH_ASAR_SHA256 }), stageBundle: ({ destDir, revision }) => mockStage(destDir, revision) })
     assert.deepEqual(seen, ['clear:S', 'clear:P', 'delayed:P', 'delayed:S'])
     assert.equal(r.ok, true)
     assert.equal(existsSync(d.workDir), false)

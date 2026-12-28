@@ -27,13 +27,15 @@ test('only the measured isolated host is eligible, with no input override or cro
   ]) assert.throws(() => checkGuest(root, { ...host, ...wrong }))
 })
 
-test('read the actual rc.4 host and arm files, never mirror expected fingerprints into a sample', () => {
+test('read the actual 0.4.0-rc.1 host and arm files, never mirror expected fingerprints into a sample', () => {
   const digest = s => createHash('sha256').update(s).digest('hex')
   const bytes = p => Buffer.from(p.endsWith('package.json') ? JSON.stringify({
-    name: '@deepseek-ai/' + win32.basename(win32.dirname(p)), version: '0.3.0-rc.4',
+    name: '@deepseek-ai/' + win32.basename(win32.dirname(p)), version: '0.4.0-rc.1',
   }) : p)
   const stock = guestFiles(root, 'S', bytes), plus = guestFiles(root, 'P', bytes)
-  assert.equal(plus.dsh, '0.3.0-rc.4')
+  assert.equal(plus.dsh, '0.4.0-rc.1')
+  assert.throws(() => guestFiles(root, 'S', p => p.endsWith('package.json')
+    ? Buffer.from(bytes(p).toString().replace('0.4.0-rc.1', '0.3.0-rc.4')) : bytes(p)))
   assert.equal(stock.files.patch, null)
   assert.equal(plus.files.patch, digest(patch))
   assert.equal(stock.files.target, digest(win32.join(root, 'Card031.exe')))
@@ -44,6 +46,6 @@ test('read the actual rc.4 host and arm files, never mirror expected fingerprint
   assert.notEqual(plus.files.exe, stock.files.exe)
   assert.notEqual(plus.files.protocol, stock.files.protocol)
   assert.throws(() => guestFiles(root, 'S', p => p.endsWith('package.json')
-    ? Buffer.from('{"name":"wrong","version":"0.3.0-rc.4"}') : bytes(p)))
+    ? Buffer.from('{"name":"wrong","version":"0.4.0-rc.1"}') : bytes(p)))
   assert.throws(() => guestFiles(root, 'P', p => p.endsWith('dsh-cua\\package.json') ? Buffer.from('{}') : bytes(p)))
 })

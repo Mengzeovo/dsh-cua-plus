@@ -8,7 +8,7 @@ const sha256BytesLocal = s => sha256Bytes(Buffer.from(s))
 import { BASE } from '../driver/archive.mjs'
 import { payload as plusPayload } from '../../../rc4/host/plus.mjs'
 import { helper } from '../../../rc4/host/guard.mjs'
-import { RC4_ASAR_SHA256 } from './plan.mjs'
+import { DSH_ASAR_SHA256 } from './plan.mjs'
 
 const REV = 'a'.repeat(40)
 function fakeTree() {
@@ -23,13 +23,13 @@ function fakeTree() {
   return { dir, runtimeDir, plusDir, cleanup: () => rmSync(dir, { recursive: true, force: true }) }
 }
 
-test('preflightLocal rejects missing or non-rc.4 runtimeDir locally', () => {
+test('preflightLocal rejects missing or non-0.4.0-rc.1 runtimeDir locally', () => {
   const t = fakeTree()
   try {
     assert.throws(() => preflightLocal({ runtimeDir: undefined, plusDir: t.plusDir, revision: REV }), /EXPLICIT_RUNTIME_DIR/)
     assert.throws(() => preflightLocal({ runtimeDir: '', plusDir: t.plusDir, revision: REV }), /EXPLICIT_RUNTIME_DIR/)
     assert.throws(() => preflightLocal({ runtimeDir: t.runtimeDir, plusDir: t.plusDir, revision: REV }), /app\.asar sha mismatch/)
-    assert.equal(RC4_ASAR_SHA256, '715c9f5238f0a22f374506f3c529efb6f5085119703e8a7acc47e1982f58f80e')
+    assert.equal(DSH_ASAR_SHA256, 'b641e38981f3dd26b1bc872d364df14f9958c06f31cde0dd9c8165cdb5108b29')
   } finally { t.cleanup() }
 })
 

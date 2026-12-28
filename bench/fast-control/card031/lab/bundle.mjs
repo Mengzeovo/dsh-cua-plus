@@ -7,7 +7,7 @@ import { pathToFileURL } from 'node:url'
 import { exportMain, BASE } from '../driver/archive.mjs'
 import { payload as plusPayload } from '../../../rc4/host/plus.mjs'
 import { verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
-import { RC4_ASAR_SHA256 } from './plan.mjs'
+import { DSH_ASAR_SHA256 } from './plan.mjs'
 
 export const sha256Bytes = b => createHash('sha256').update(b).digest('hex')
 export const sha256File = p => sha256Bytes(readFileSync(p))
@@ -18,7 +18,7 @@ export function preflightLocal({ runtimeDir, revision, sha = sha256File }) {
   assert.equal(typeof runtimeDir, 'string', 'PREFLIGHT_EXPLICIT_RUNTIME_DIR_REQUIRED')
   assert.ok(runtimeDir.trim().length > 0, 'PREFLIGHT_EXPLICIT_RUNTIME_DIR_REQUIRED')
   const rt = verifyRuntimeSource(runtimeDir, { sha })
-  assert.equal(rt.appAsar, RC4_ASAR_SHA256, 'PREFLIGHT_ASAR_NOT_RC4')
+  assert.equal(rt.appAsar, DSH_ASAR_SHA256, 'PREFLIGHT_ASAR_NOT_PINNED')
   return { revision, runtimeDir: rt.runtimeDir, appAsar: rt.appAsar, electronExe: rt.electronExe, helperConfig: rt.helperConfig, plusCount: plusPayload.length }
 }
 
@@ -82,7 +82,7 @@ export function stageBundle({ destDir, runtimeDir, revision, exportImpl = export
   const runner = 'guest-runner.ps1'
   copyFileSync(join(src, 'bench/fast-control/card031/lab', runner), join(destDir, runner))
 
-  // Runtime materialized from verified side-by-side rc.4 into bundle/runtime (never touching source).
+  // Runtime materialized from verified side-by-side 0.4.0-rc.1 into bundle/runtime (never touching source).
   const rtRoot = join(destDir, 'runtime')
   const copied = copyRuntimeImpl({ runtimeDir, root: rtRoot })
   const runtimeFiles = {}

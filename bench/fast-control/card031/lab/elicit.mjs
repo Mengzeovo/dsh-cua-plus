@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 
-// Exact rc.4 Windows consent prompt templates (same two message variants as bench/rc4/host/scenarios.mjs).
+// Exact Desktop Windows consent prompt templates (same two message variants as bench/rc4/host/scenarios.mjs).
 export const CARD_APP_DISPLAY_NAME = 'Card031'
 const QUESTION = 'Allow computer use to launch if needed, read, capture, and control ' + CARD_APP_DISPLAY_NAME + '?'
 const MESSAGES = new Set([

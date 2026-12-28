@@ -1,11 +1,12 @@
-// Executed by a trusted isolated rc.4 host only, never from the model's evaluator.
+// Executed by a trusted isolated Desktop host only, never from the model's evaluator.
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
 import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { win32 } from 'node:path'
 import { sampleDesktopAsync } from '../../../harness/desktop.mjs'
-import { checkDoctor, helper, version } from '../../../rc4/host/guard.mjs'
+import { checkDoctor, helper } from '../../../rc4/host/guard.mjs'
+import { DSH_VERSION as version } from '../lab/plan.mjs'
 import { run } from '../../../rc4/host/runtime.mjs'
 import { runCard } from './session.mjs'
 

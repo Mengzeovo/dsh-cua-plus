@@ -4,9 +4,12 @@ import { dirname, join } from 'node:path'
 import { createHash } from 'node:crypto'
 import { helper, winBin } from '../../../rc4/host/guard.mjs'
 import { linkTools, payload as plusPayload } from '../../../rc4/host/plus.mjs'
-import { RC4_ASAR_SHA256 } from './plan.mjs'
+import { DSH_ASAR_SHA256 } from './plan.mjs'
 
 export const HELPER_CONFIG_SHA256 = '0ccac3815cd0cf1e22e4ddd6fb634c6866d7aa7a02a136e1f0b035b4fb0740ff'
+
+export const DESKTOP_SHA256 = 'f651678719f4edae0818f335a720086628ffc20bbde6104aded83e040baf5f3c'
+export const NATIVE_SHA256 = '5c617cbbe2aadbbaddc24a60fb2d65a7d7378de0622da81dbfb8e2cd96a1515a'
 
 export const sha256File = path => createHash('sha256').update(readFileSync(path)).digest('hex')
 
@@ -41,11 +44,16 @@ export function verifyRuntimeSource(runtimeDir, { sha = sha256File, lstat = lsta
   assert.ok(lstat(asarPath).isFile(), 'resources/app.asar missing')
   assert.ok(lstat(cfgPath).isFile(), 'helper .exe.config missing')
   const appAsar = sha(asarPath)
-  assert.equal(appAsar, RC4_ASAR_SHA256, 'app.asar sha mismatch: expected pinned 0.3.0-rc.4 asar hash')
+  assert.equal(appAsar, DSH_ASAR_SHA256, 'app.asar sha mismatch: expected pinned 0.4.0-rc.1 asar hash')
   const helperConfig = sha(cfgPath)
   assert.equal(helperConfig, HELPER_CONFIG_SHA256, 'helper .exe.config hash mismatch')
   const electronExe = sha(exePath)
-  assert.match(electronExe, /^[0-9a-f]{64}$/)
+  assert.equal(electronExe, DESKTOP_SHA256, 'desktop fingerprint mismatch')
+  for (const [rel, expected] of Object.entries({ [helper]: NATIVE_SHA256, ...linkTools })) {
+    const file = join(dir, rel)
+    assert.ok(lstat(file).isFile(), 'missing runtime component: ' + rel)
+    assert.equal(sha(file), expected, 'runtime fingerprint mismatch: ' + rel)
+  }
   return { runtimeDir: dir, appAsar, electronExe, helperConfig }
 }
 
@@ -62,7 +70,7 @@ export function copyRuntimeToRoot({ runtimeDir, root, sha = sha256File, lstat = 
     mkdirSync(dirname(dst), { recursive: true })
     copyFileSync(join(source.runtimeDir, ...rel.split('/')), dst)
   }
-  assert.equal(sha(join(root, 'resources/app.asar')), RC4_ASAR_SHA256, 'materialized app.asar hash mismatch')
+  assert.equal(sha(join(root, 'resources/app.asar')), DSH_ASAR_SHA256, 'materialized app.asar hash mismatch')
   assert.equal(sha(join(root, helper + '.config')), HELPER_CONFIG_SHA256)
   assert.equal(sha(join(root, 'DeepSeek Harness.exe')), source.electronExe)
   const after = verifyRuntimeSource(source.runtimeDir, { sha, lstat, realpath })

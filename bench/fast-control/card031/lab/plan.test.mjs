@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import test from 'node:test'
 import { win32 } from 'node:path'
 import {
-  OUTER_SIGNAL_MS, TASK_ORDER, RC4_ASAR_SHA256,
+  OUTER_SIGNAL_MS, TASK_ORDER, DSH_ASAR_SHA256,
   validateBatchId, createTaskPlan, buildTaskConfig, assertCommonFiles,
 } from './plan.mjs'
 import { createCardElicitMatcher } from './elicit.mjs'
@@ -14,7 +14,7 @@ const hex = n => String(n).repeat(64).slice(0, 64)
 
 test('four authorized cold tasks run in fixed serial order S->P clear, P->S delayed, once each, 45s outer', () => {
   assert.equal(OUTER_SIGNAL_MS, 45000)
-  assert.equal(RC4_ASAR_SHA256, '715c9f5238f0a22f374506f3c529efb6f5085119703e8a7acc47e1982f58f80e')
+  assert.equal(DSH_ASAR_SHA256, 'b641e38981f3dd26b1bc872d364df14f9958c06f31cde0dd9c8165cdb5108b29')
   assert.deepEqual(TASK_ORDER, [
     { scenario: 'clear', side: 'S' }, { scenario: 'clear', side: 'P' },
     { scenario: 'delayed', side: 'P' }, { scenario: 'delayed', side: 'S' },
@@ -41,7 +41,7 @@ test('four authorized cold tasks run in fixed serial order S->P clear, P->S dela
 
 test('task config never embeds launch, pins carry batchId, signal fixed 45s and doctor validated', () => {
   const [task] = createTaskPlan({ batchId: 'batch-031', revision: 'a'.repeat(40), guestBaseDir: 'C:\\LabBase' })
-  const files = { archive: hex(1), target: hex(2), electronExe: hex(3), asar: RC4_ASAR_SHA256,
+  const files = { archive: hex(1), target: hex(2), electronExe: hex(3), asar: DSH_ASAR_SHA256,
     exe: hex(4), js: hex(5), protocol: hex(6), patch: null }
   const pins = { root: task.root, side: task.side, revision: task.revision, batchId: task.batchId, files }
   const cfg = buildTaskConfig(task, { pins, doctor })

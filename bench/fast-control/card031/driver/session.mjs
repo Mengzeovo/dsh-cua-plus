@@ -7,7 +7,7 @@ import { checkRegistration, driveCard, executeCardCall, verifyProvider } from '.
 import { bindingCall } from './program.mjs'
 import { captureCard } from '../integration/capture.mjs'
 
-// Capture the raw results rather than parsing evaluator display text. In rc.4 getApp
+// Capture the raw results rather than parsing evaluator display text. On Desktop getApp
 // refreshes capabilities and getWindow returns a local wrapper after listWindows.
 async function bind({ ctx, agent, signal }, launch, path, beforeGrant, record) {
   const { taskId, windowId } = launch

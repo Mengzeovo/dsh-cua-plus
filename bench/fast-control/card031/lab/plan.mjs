@@ -5,8 +5,8 @@ import { checkDoctor } from '../../../rc4/host/guard.mjs'
 export const OUTER_SIGNAL_MS = 45000
 export const BUSINESS_TIMEOUT_MS = 6000
 export const MAX_OBSERVATIONS = 80
-export const RC4_VERSION = '0.3.0-rc.4'
-export const RC4_ASAR_SHA256 = '715c9f5238f0a22f374506f3c529efb6f5085119703e8a7acc47e1982f58f80e'
+export const DSH_VERSION = '0.4.0-rc.1'
+export const DSH_ASAR_SHA256 = 'b641e38981f3dd26b1bc872d364df14f9958c06f31cde0dd9c8165cdb5108b29'
 export const DEFAULT_HOST_ENTRY = 'bench/fast-control/card031/host/entry.mjs'
 export const TASK_ORDER = Object.freeze([
   Object.freeze({ scenario: 'clear', side: 'S' }),
@@ -32,7 +32,7 @@ export function assertHostEntryRel(rel = DEFAULT_HOST_ENTRY) {
 export function assertCommonFiles(files) {
   assert.ok(files && typeof files === 'object')
   for (const k of ['archive', 'target', 'electronExe', 'asar']) assert.match(files[k] ?? '', HEX64, 'missing sha for ' + k)
-  assert.equal(files.asar, RC4_ASAR_SHA256, 'app.asar must be pinned 0.3.0-rc.4 hash')
+  assert.equal(files.asar, DSH_ASAR_SHA256, 'app.asar must be pinned 0.4.0-rc.1 hash')
   return files
 }
 

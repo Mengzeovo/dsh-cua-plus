@@ -7,13 +7,13 @@ import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import test from 'node:test'
 import { defaultSampleCardProcesses, defaultVerifyNoRemainingProcesses, runGuestTask } from './guest-task.mjs'
-import { RC4_ASAR_SHA256 } from './plan.mjs'
+import { DSH_ASAR_SHA256 } from './plan.mjs'
 
 const hex = n => String(n).repeat(64).slice(0, 64)
 const shaFor = c => hex(c)
 
 function makeFiles(side, root) {
-  return { archive: shaFor('1'), target: shaFor('2'), electronExe: shaFor('3'), asar: RC4_ASAR_SHA256,
+  return { archive: shaFor('1'), target: shaFor('2'), electronExe: shaFor('3'), asar: DSH_ASAR_SHA256,
     exe: side === 'S' ? shaFor('4') : shaFor('7'), js: side === 'S' ? shaFor('5') : shaFor('8'),
     protocol: shaFor('6'), patch: side === 'P' ? shaFor('9') : null }
 }
@@ -58,7 +58,7 @@ function setup(options = {}) {
   const doctor = { machine: 'DSH-CUA-WIN11', feature: 'doctor', ready: true,
     desktop: { sessionFlags: 1, locked: false, logonUI: false, idleMs: 2100 },
     session: { vm: 'VMware', sid: 7, shell: true, busy: [] } }
-  const expectedFiles = { archive: shaFor('1'), target: shaFor('2'), electronExe: shaFor('3'), asar: RC4_ASAR_SHA256 }
+  const expectedFiles = { archive: shaFor('1'), target: shaFor('2'), electronExe: shaFor('3'), asar: DSH_ASAR_SHA256 }
   const input = { taskId, side, scenario, batchId, revision: 'a'.repeat(40), root, doctor, expectedFiles,
     signalTimeoutMs: 45000, hostEntryRel: 'bench/fast-control/card031/host/entry.mjs' }
   writeFileSync(win32.join(root, 'lab-input.json'), JSON.stringify(input))
@@ -177,7 +177,7 @@ function setup(options = {}) {
   const overrides = {
     env: { COMPUTERNAME: 'DSH-CUA-WIN11', DSH_CUA_ENV: 'vm', DSH_CUA_CONSENT: 'elicit', DSH_CUA_ALLOW_INPUT: 'SHOULD_BE_STRIPPED' },
     spawn: spawnMock,
-    computeFiles: options.computeFiles ?? (({ side: s }) => ({ dsh: '0.3.0-rc.4', files: makeFiles(s, root) })),
+    computeFiles: options.computeFiles ?? (({ side: s }) => ({ dsh: '0.4.0-rc.1', files: makeFiles(s, root) })),
     sampleCardProcesses: options.sampleCardProcesses ?? (() => [...liveFixtureRows]),
     measureWindow: options.measureWindow ?? (({ cardPid, cardExe }) => ({ pid: cardPid, path: cardExe, title: 'Card031-' + taskId, start: '640000000001', windowId: '778899', sessionId: 7 })),
     verifyNoRemainingProcesses: options.verifyNoRemainingProcesses ?? (() => ({ verified: true, remaining: [] })),
@@ -229,7 +229,7 @@ test('success S and P (stderr or file ready): true MCP handshake + strict elicit
   }
 })
 
-test('stops before host spawn when wrong rc.4 asar fingerprint or pre-existing Card031 fixture or stale events', async () => {
+test('stops before host spawn when wrong 0.4.0-rc.1 asar fingerprint or pre-existing Card031 fixture or stale events', async () => {
   for (const ov of [
     { computeFiles: () => ({ files: { ...makeFiles('S'), asar: shaFor('f') } }) },
     { sampleCardProcesses: () => [{ pid: 1234, path: 'C:\\old\\Card031.exe' }] },
