@@ -39,9 +39,10 @@ export function safeFormContext(nodes, windows, task, beforeConfirm) {
   if (nodes[0]?.role !== 'Window' || nodes[0].disabled) return false
   for (const n of nodes) {
     if ((n.role === 'Window' && n !== nodes[0]) || n.role === 'Dialog' || selectors.has(n.role)) return false
-    if (unsafeCaption(n.name) || (n.input?.ok && unsafeCaption(n.input.value))) return false
+    const nameKey = captionKey(n.name)
+    if (unsafe.test(nameKey) || (n.input?.ok && unsafeCaption(n.input.value))) return false
     if (!beforeConfirm) continue
-    if (n.hasPrompt || version.test(captionKey(n.name))) return false
+    if (n.hasPrompt || version.test(nameKey)) return false
     if ((n.role === 'Text' || n.role === 'StatusBar') && !knownCaption(n, task)) return false
   }
   return true
