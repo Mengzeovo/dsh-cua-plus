@@ -21,7 +21,7 @@ async function trial(side, scenario, fault) {
   const { defineTool } = await host.load('dsh-tools')
   const bridge = pathToFileURL(join(process.env.DSH_INSTALL_DIR, '../dsh-cua/lib/bridge.js')).href
   const methods = []
-  const confirmationFault = fault === 'invoke-foreground' || fault === 'after-idle'
+  const confirmationFault = ['invoke-foreground', 'invoke-absent', 'invoke-invalid', 'after-idle'].includes(fault)
   let released, report
   try {
     ctx.ptcRuntime.registerEnvironmentInitializer(
@@ -40,6 +40,8 @@ async function trial(side, scenario, fault) {
         const value = receive(method, params)
         if (method === 'getState') value.windows = [window]
         if (fault === 'invoke-foreground' && method === 'invoke') value.foregroundChanged = true
+        if (fault === 'invoke-absent' && method === 'invoke') delete value.foregroundChanged
+        if (fault === 'invoke-invalid' && method === 'invoke') value.foregroundChanged = 'PRIVATE_FLAG'
         if (fault === 'cancel' && method === 'setValue') controller.abort()
         return value
       },
@@ -102,6 +104,7 @@ async function trial(side, scenario, fault) {
     assert.deepEqual(report.calls.map(c => c.name), ['cua_run_code', side === 'S' ? 'cua_run_code' : 'cua_fast_form'])
   } else if (confirmationFault) {
     assert.equal(report.reason, 'business')
+    assert.doesNotMatch(JSON.stringify(report), /PRIVATE_FLAG/)
     assert.equal(report.events.filter(e => e.kind === 'receipt' && e.receipt === done).length, 1)
     assert.deepEqual(report.observations.map(o => o.writes), fault === 'after-idle' ? [0, 1, 2, 3, 4] : [0, 1, 2, 3])
     assert.equal(summary.driverToNotificationMs, null)

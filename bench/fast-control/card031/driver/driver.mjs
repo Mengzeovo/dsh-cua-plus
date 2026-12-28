@@ -132,6 +132,9 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
         if (step === 'invoke') {
           progress.confirmation.dispatched = flag(dispatched)
           progress.confirmation.foregroundChanged = flag(foregroundChanged)
+          if (dispatched === true && progress.confirmation.foregroundChanged === 'unknown') {
+            progress.confirmation.foregroundField = Object.hasOwn(v, 'foregroundChanged') ? 'invalid' : 'absent'
+          }
         }
         reason = 'unconfirmed'
         assert.ok(dispatched === true && foregroundChanged === false)
