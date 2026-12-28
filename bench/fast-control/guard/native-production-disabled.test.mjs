@@ -160,11 +160,15 @@ test('测试分支 DesktopExecutor.BatchGuard 接线：输入汇经同步包装�
   assert.throws(() => assertGuardSinkWiring(src.replace('guard.EnterProtectedPerform(', 'guard.BeforePerform(')), '自证：退回分离 BeforePerform 路径必须被抓')
 })
 
-test('无快速能力对照分支源码基线：只允许两处单步 WinForms 分流和 invoke 回执，原 UIA 与监控不变', () => {
+test('无快速能力分支：保留单步 WinForms 和 invoke 的旧版对照，锁定 0.4 同步后的精确增量', () => {
+  const sync = '4f1c380725ac5a43b6596130ee8f21198802dcd7'
+  const changed = new Set(['DesktopExecutor.cs', 'WindowInputMonitor.cs', 'Dispatchers.cs'])
+  const snapshot = (revision, rel) => execFileSync('git', ['show', revision + ':' + rel],
+    { cwd: worktree, encoding: 'utf8', maxBuffer: 16 * 1024 * 1024 }).replace(/\r\n/g, '\n')
   for (const f of ['DesktopExecutor.cs', 'DesktopActivity.cs', 'WindowInputMonitor.cs', 'InputFocus.cs', 'RecipientWatch.cs', 'Dispatchers.cs']) {
     const rel = nativeRel + '/entry/' + f
     const prodSrc = withoutHarnessBranches(fs.readFileSync(path.join(worktree, rel), 'utf8'))
-    const baseSrc = execFileSync('git', ['show', 'c93a15f:' + rel], { cwd: worktree, maxBuffer: 16 * 1024 * 1024 }).toString('utf8').replace(/\r\n/g, '\n')
+    const baseSrc = snapshot('c93a15f', rel)
     let expected = baseSrc
     if (f === 'Dispatchers.cs') {
       const anchor = '    private WindowDispatch? dispatch;'
@@ -190,6 +194,12 @@ test('无快速能力对照分支源码基线：只允许两处单步 WinForms �
         expected = expected.replace(anchor, line + '\n' + anchor)
       }
     }
-    assert.equal(prodSrc, expected, f + ' 除单步 WinForms 分流及 invoke 回执外必须与 c93a15f 一致')
+    // Only the simulator, window selection and GA_ROOT integration changed these opt-out files.
+    // Check the original whitelist on the first parent, then pin the reviewed merge, never HEAD.
+    if (changed.has(f)) {
+      assert.equal(withoutHarnessBranches(snapshot(sync + '^1', rel)), expected, f + ' 同步前的单步对照不符')
+      expected = withoutHarnessBranches(snapshot(sync, rel))
+    }
+    assert.equal(prodSrc, expected, f + ' 出现未审查的无快速能力分支变化')
   }
 })

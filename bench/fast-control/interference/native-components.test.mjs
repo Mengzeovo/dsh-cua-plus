@@ -17,7 +17,13 @@ const probe = () => probePromise ??= runNativeComponentProbe()
 test('真实 WindowActivity 离线执行：A 活动不命中 B、一次 watch 多次触碰只出 1 条且被消耗、agent 来源区分、过期不提醒', async () => {
   const r = await probe()
   assert.equal(r.compileOk, true)
-  assert.equal(r.baselineV022Match.all, true, JSON.stringify(r.baselineV022Match))
+  // Only WindowActivity changed since v0.2.2. Keep the historical probe truthful and verify the new source too.
+  const entry = 'upstream/computer-use/cua-windows/native/entry/'
+  assert.deepEqual(r.baselineV022Match.files, {
+    [entry + 'OperationPrepare.cs']: true, [entry + 'InputGap.cs']: true, [entry + 'WindowActivity.cs']: false,
+  })
+  // SHA-256 of the unmodified WindowActivity.cs from dsh-v0.4.0-rc.1 (Git blob 7bda2db8).
+  assert.equal(r.sourcesSha256['WindowActivity.cs'], 'fb5541f5414b396ba1e010de4fddf92b4e307e4e27864a3f5fbd5ecd0dc672d1')
   const wa = r.windowActivity
   assert.equal(wa.aOnly.afterAExternalTake, 0)
   assert.equal(wa.aOnly.afterSelfDispatchTake, 0)
