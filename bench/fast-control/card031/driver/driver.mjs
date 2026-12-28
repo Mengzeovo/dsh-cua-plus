@@ -106,7 +106,7 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
         } else {
           assert.ok(method === 'invoke' && p.elementId === view.ids[args.confirm])
           step = 'invoke'
-          progress.confirmation = { dispatched: 'unknown', foregroundChanged: 'unknown', readback: 'not-started' }
+          progress.confirmation = { resultObserved: false, dispatched: 'unknown', foregroundChanged: 'unknown', readback: 'not-started' }
         }
       }
       snapshot = undefined
@@ -122,6 +122,7 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
     if (exec.name !== 'cua' || exec.agent !== agent) return
     let reason = 'validation'
     try {
+      if (pending === exec && step === 'invoke' && result != null) progress.confirmation.resultObserved = true
       if (pending === exec && result?.isError === true) reason = 'tool-error'
       assert.ok(pending === exec && result.isError === false)
       pending = undefined

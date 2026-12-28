@@ -21,6 +21,7 @@ async function trial(side, scenario, fault) {
   const { defineTool } = await host.load('dsh-tools')
   const bridge = pathToFileURL(join(process.env.DSH_INSTALL_DIR, '../dsh-cua/lib/bridge.js')).href
   const methods = []
+  const confirmationFault = fault === 'invoke-foreground' || fault === 'after-idle'
   let released, report
   try {
     ctx.ptcRuntime.registerEnvironmentInitializer(
@@ -51,7 +52,7 @@ async function trial(side, scenario, fault) {
     if (fault === 'mixed') live.helpers[0].path = 'C:/Other/provider.exe'
     if (fault === 'window') window.windowId = '777'
     if (fault === 'cleanup') probe.close = () => { throw new Error('No exit') }
-    if (fault === 'invoke-foreground' || fault === 'after-idle') {
+    if (confirmationFault) {
       let n = 0
       const desktop = probe.desktop
       probe.desktop = async () => ++n === 3 ? { ...await desktop(), idleMs: 1219 } : desktop()
@@ -99,7 +100,7 @@ async function trial(side, scenario, fault) {
     assert.equal(report.receiptAt, 18000) // fixture clock, not a driver duration
     assert.ok(summary.driverToNotificationMs > 0 && summary.notificationAt <= released.at)
     assert.deepEqual(report.calls.map(c => c.name), ['cua_run_code', side === 'S' ? 'cua_run_code' : 'cua_fast_form'])
-  } else if (fault === 'invoke-foreground' || fault === 'after-idle') {
+  } else if (confirmationFault) {
     assert.equal(report.reason, 'business')
     assert.equal(report.events.filter(e => e.kind === 'receipt' && e.receipt === done).length, 1)
     assert.deepEqual(report.observations.map(o => o.writes), fault === 'after-idle' ? [0, 1, 2, 3, 4] : [0, 1, 2, 3])

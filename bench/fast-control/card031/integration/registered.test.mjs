@@ -21,8 +21,8 @@ test('registered Card031: both arms use real scoped tools, measure independent n
     ])
     assert.deepEqual(pair.map(row => row.businessFailure), [
       { stage: 'invoke', reason: 'unconfirmed', after: 'idle-below-minimum',
-        confirmation: { dispatched: true, foregroundChanged: true, readback: 'not-started' } },
+        confirmation: { resultObserved: true, dispatched: true, foregroundChanged: true, readback: 'not-started' } },
       { stage: 'after', reason: 'check-failed', after: 'idle-below-minimum',
-        confirmation: { dispatched: true, foregroundChanged: false, readback: 'receipt-seen' } },
+        confirmation: { resultObserved: true, dispatched: true, foregroundChanged: false, readback: 'receipt-seen' } },
     ])
   })

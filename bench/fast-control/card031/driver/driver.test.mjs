@@ -110,12 +110,17 @@ test('one real binding program and one business call per isolated card; require 
   }
 })
 
+// Desktop samples are preflight, before, after, then closing/cleanup.
+function lowIdleAfter(trial) {
+  let samples = 0
+  trial.options.probe.desktop = async () => ++samples === 3 ? { ...desktop, idleMs: 1219 } : desktop
+}
+
 test('preserve unconfirmed invoke before a separate idle rejection without replaying the receipt', async () => {
   const trial = offline('S', 'clear', (exec, value) => {
     if (exec.arguments.method === 'invoke') value.foregroundChanged = true
   })
-  let samples = 0
-  trial.options.probe.desktop = async () => ++samples === 3 ? { ...desktop, idleMs: 1219 } : desktop
+  lowIdleAfter(trial)
   const result = await runCard(trial.options)
   assert.equal(result.reason, 'business')
   assert.equal(result.verified, false)
@@ -125,7 +130,7 @@ test('preserve unconfirmed invoke before a separate idle rejection without repla
   assert.deepEqual(result.observations.map(o => o.writes), [0, 1, 2, 3])
   assert.equal(result.samples.find(s => s.stage === 'after').desktop.idleMs, 1219)
   assert.deepEqual(result.businessFailure, { stage: 'invoke', reason: 'unconfirmed', after: 'idle-below-minimum',
-    confirmation: { dispatched: true, foregroundChanged: true, readback: 'not-started' } })
+    confirmation: { resultObserved: true, dispatched: true, foregroundChanged: true, readback: 'not-started' } })
 })
 
 test('distinguish unsafe or absent confirmation flags from a failed readback and redact values', async () => {
@@ -140,7 +145,7 @@ test('distinguish unsafe or absent confirmation flags from a failed readback and
     const report = await runCard(trial.options)
     assert.equal(report.verified, false)
     assert.deepEqual(report.businessFailure, { stage: 'invoke', reason: 'unconfirmed', after: 'passed',
-      confirmation: { dispatched, foregroundChanged, readback: 'not-started' } })
+      confirmation: { resultObserved: true, dispatched, foregroundChanged, readback: 'not-started' } })
     assert.doesNotMatch(JSON.stringify(report), /private-/)
     assert.equal(trial.memory.sample.received.confirmations.length, 1)
   }
@@ -151,7 +156,7 @@ test('distinguish unsafe or absent confirmation flags from a failed readback and
     const report = await runCard(trial.options)
     assert.equal(report.verified, false)
     assert.deepEqual(report.businessFailure, { stage: 'receipt-read', reason: 'validation', after: 'passed',
-      confirmation: { dispatched: true, foregroundChanged: false, readback: 'requested' } })
+      confirmation: { resultObserved: true, dispatched: true, foregroundChanged: false, readback: 'requested' } })
     assert.equal(trial.memory.sample.received.confirmations.length, 1)
   }
 })
@@ -172,6 +177,7 @@ test('distinguish an outer failure after safe invoke from missing and failed act
     assert.equal(trial.calls.length, 2)
     assert.equal(trial.memory.sample.received.confirmations.length, 1)
     assert.deepEqual(report.businessFailure, { stage, reason, after: 'passed', confirmation: {
+      resultObserved: mode !== 'lost',
       dispatched: mode === 'outer' ? true : 'unknown', foregroundChanged: mode === 'outer' ? false : 'unknown',
       readback: 'not-started',
     } })
@@ -179,17 +185,36 @@ test('distinguish an outer failure after safe invoke from missing and failed act
   }
 })
 
+test('a confirmation timeout preserves whether a matching result was observed, without another dispatch', async t => {
+  t.mock.timers.enable({ apis: ['setTimeout'] })
+  for (const resultObserved of [false, true]) {
+    const trial = offline('S')
+    const { on } = trial.ctx
+    trial.ctx.on = (name, listener) => on(name, (exec, result) => {
+      if (exec.arguments.method !== 'invoke') return listener(exec, result)
+      t.mock.timers.tick(6000)
+      if (resultObserved) listener(exec, { isError: false, value: {} })
+      throw new Error('late confirmation')
+    })
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, false)
+    assert.equal(trial.memory.sample.received.confirmations.length, 1)
+    assert.equal(trial.calls.length, 2)
+    assert.deepEqual(report.businessFailure, { stage: 'invoke', reason: 'timeout', after: 'passed',
+      confirmation: { resultObserved, dispatched: 'unknown', foregroundChanged: 'unknown', readback: 'not-started' } })
+  }
+})
+
 test('an after-only failure preserves the completed readback but never passes the task', async () => {
   for (const side of ['S', 'P']) {
     const trial = offline(side)
-    let samples = 0
-    trial.options.probe.desktop = async () => ++samples === 3 ? { ...desktop, idleMs: 1219 } : desktop
+    lowIdleAfter(trial)
     const result = await runCard(trial.options)
     assert.equal(result.reason, 'business')
     assert.equal(result.verified, false)
     assert.equal(result.observations.at(-1).writes, 4)
     assert.deepEqual(result.businessFailure, { stage: 'after', reason: 'check-failed', after: 'idle-below-minimum',
-      confirmation: { dispatched: true, foregroundChanged: false, readback: 'receipt-seen' } })
+      confirmation: { resultObserved: true, dispatched: true, foregroundChanged: false, readback: 'receipt-seen' } })
     assert.equal(trial.memory.sample.received.confirmations.length, 1)
   }
 })
