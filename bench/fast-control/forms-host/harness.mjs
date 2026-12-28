@@ -3,7 +3,7 @@ import assert from 'node:assert/strict'
 import { createRequire, registerHooks } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { offlineVersion } from './offline-version.mjs'
+import { offlineProgram, offlineVersion } from './offline-version.mjs'
 
 assert.ok(process.versions.electron && !process.type)
 const requireHost = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
@@ -37,14 +37,7 @@ export async function openHost(dedicated, retained = false) {
   await runtime
   const scope = createScope(root, agent)
   agent.ctx = scope.ctx
-  // 0.4 removed the per-call setting. For the temporary-process control only,
-  // omit the owner at the public runtime boundary. Keep bindings, policy and exit wait.
-  const provider = root.ptcRuntime
-  const program = scopedRepl && temporary ? Object.create(provider, {
-    retainsState: { value: false },
-    resolve: { value: ({ stateOwner, ...request }) => provider.resolve(request) },
-    run: { value: spec => provider.run(spec) },
-  }) : provider
+  const program = offlineProgram(root.ptcRuntime, hostVersion, temporary)
   const registry = new PtcToolRegistry(root, { name: dedicated ? 'cua_run_code' : 'run_code', runtime: program })
   if (dedicated) {
     await root.plugin(await load('dsh-tool-registry-native'))

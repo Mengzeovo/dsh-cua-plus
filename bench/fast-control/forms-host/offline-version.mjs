@@ -14,3 +14,14 @@ export function offlineVersion(requireHost) {
   }
   return cli.version
 }
+
+// 0.4 no longer accepts per-call configuration. For the temporary-process control only,
+// omit the state owner at the public runtime boundary. Keep bindings, policy and exit wait.
+export function offlineProgram(provider, version, temporary) {
+  if (version !== '0.4.0-rc.1' || !temporary) return provider
+  return Object.create(provider, {
+    retainsState: { value: false },
+    resolve: { value: ({ stateOwner, ...request }) => provider.resolve(request) },
+    run: { value: spec => provider.run(spec) },
+  })
+}

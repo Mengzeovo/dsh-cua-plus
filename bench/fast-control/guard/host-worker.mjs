@@ -7,6 +7,7 @@ import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
 import { execFileSync } from 'node:child_process'
+import { offlineProgram, offlineVersion } from '../forms-host/offline-version.mjs'
 import { createProbeRouter } from './probe-router.mjs'
 
 const outFile = process.env.T05_OUT_FILE
@@ -21,9 +22,8 @@ try {
   if (process.type !== undefined) throw new Error('host-worker 必须在 ELECTRON_RUN_AS_NODE 纯 Node 模式运行')
   const dshInstall = process.env.DSH_INSTALL_DIR
   if (!dshInstall) throw new Error('缺少 DSH_INSTALL_DIR 环境锚点，拒绝猜测本地安装路径')
-  const dshManifest = JSON.parse(fs.readFileSync(path.join(dshInstall, 'package.json'), 'utf8'))
-  if (dshManifest.name !== '@deepseek-ai/dsh') throw new Error('DSH_INSTALL_DIR 须指向 @deepseek-ai/dsh 包目录，当前: ' + dshManifest.name)
   const requireFromDsh = createRequire(path.join(dshInstall, 'package.json'))
+  const version = offlineVersion(requireFromDsh)
   const importDsh = async spec => import(pathToFileURL(requireFromDsh.resolve(spec)).href)
   const dotnetRoot = process.env.DOTNET_ROOT || path.join(process.env.LOCALAPPDATA || '', 'Microsoft', 'dotnet')
   const dotnetLocal = path.join(dotnetRoot, 'dotnet.exe')
@@ -62,6 +62,15 @@ try {
     plugins: [{
       name: 'host-file-urls',
       setup(b) {
+        // These probes always supply helperPath. 0.4 removed the rc.4 build export;
+        // reject accidental compilation rather than installing another host or starting a helper.
+        if (version === '0.4.0-rc.1') {
+          b.onResolve({ filter: /^@deepseek-ai\/dsh-cua\/native-build$/ }, args => ({ path: args.path, namespace: 'probe-only' }))
+          b.onLoad({ filter: /.*/, namespace: 'probe-only' }, () => ({
+            contents: 'export function buildNativeExecutable() { throw new Error("Unexpected native build in Guard05 probe") }' +
+              'export function sourceNativePackage() { throw new Error("Unexpected helper lookup in Guard05 probe") }',
+          }))
+        }
         b.onResolve({ filter: /^(@deepseek-ai\/|zod$)/ }, args => ({ path: pathToFileURL(requireFromDsh.resolve(args.path)).href, external: true }))
       },
     }],
@@ -104,8 +113,8 @@ try {
   if (dedicated) {
     await root.plugin(await importDsh('@deepseek-ai/dsh-tool-registry-native'))
   } else {
-    await root.plugin(NodePtcRuntime, { executionMode: 'per-call', timeoutMs: 25000, maxTimeoutMs: 60000 })
-    const ptcRegistry = new PtcToolRegistry(root, { name: 'run_code', runtime: root.ptcRuntime, config: { maxParallelSubCalls: 2, maxSubCalls: 128 } })
+    await root.plugin(NodePtcRuntime, { ...(version === '0.3.0-rc.4' && { executionMode: 'per-call' }), timeoutMs: 25000, maxTimeoutMs: 60000 })
+    const ptcRegistry = new PtcToolRegistry(root, { name: 'run_code', runtime: offlineProgram(root.ptcRuntime, version, true), config: { maxParallelSubCalls: 2, maxSubCalls: 128 } })
     root.tools.setRoot(ptcRegistry)
   }
 
