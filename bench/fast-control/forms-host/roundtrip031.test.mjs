@@ -93,8 +93,11 @@ async function runHostWorker() {
       check(value, sample, args)
       const counts = { cua: resultNames.filter(n => n === 'cua').length, cua_run_code: resultNames.filter(n => n === 'cua_run_code').length,
         cua_fast_form: resultNames.filter(n => n === 'cua_fast_form').length }
-      assert.equal(counts.cua, sample.calls.length, label + ' real host cua tool result count equals receiver CUA calls')
-      assert.equal(counts.cua_run_code, sample.calls.length, label + ' each CUA call went through one cua_run_code program dispatch')
+      // A stopped lease rejects the proposed read in policy, before it reaches the receiver.
+      const refused = value.reason === 'GUARD_STOPPED' ? 1 : 0
+      assert.equal(counts.cua, sample.calls.length + refused, label + ' every SDK result accounted for')
+      const writes = sample.calls.filter(c => c.method === 'setValue').length
+      assert.equal(counts.cua_run_code, counts.cua - writes, label + ' each edit uses the same program for its read attempt')
       assert.ok(sample.bridge.disarm >= 1 || sample.bridge.arm === 0, label + ' armed guards are disarmed')
       summaries.push({ label, hostVersion, outcome: value.outcome, reason: value.reason, modelCalls: value.modelCalls,
         cuaMethods: sample.calls.map(c => c.method), resultCounts: counts, bridge: sample.bridge })
@@ -141,6 +144,7 @@ async function runHostWorker() {
     }, (v, s) => {
       assert.equal(v.outcome, 'unknown')
       assert.equal(v.reason, 'GUARD_STOPPED')
+      assert.deepEqual(s.calls.map(c => c.method), ['getState', 'getState', 'setValue'])
       assert.equal(s.received.writes.length, 1)
       assert.equal(s.received.confirmations.length, 0)
       assert.equal(v.guardDisarmed, true)

@@ -83,10 +83,13 @@ async function trial(side, scenario, fault) {
     assert.equal(summary.atomicActions.byType.setValue, 3)
     assert.equal(summary.atomicActions.byType.invoke, 1)
     assert.equal(summary.atomicActions.byType.getState, report.observations.length)
-    assert.equal(summary.internalPrograms.started, side === 'S' ? 0 : methods.length - 5)
-    assert.equal(summary.internalPrograms.ended, summary.internalPrograms.started)
     assert.equal(writes.length, 3)
     assert.equal(confirmations.length, 1)
+    const binding = ['getCapabilities', 'listApps', 'getCapabilities', 'getApp', 'listWindows']
+    assert.deepEqual(methods.slice(0, binding.length), binding)
+    // Each Plus edit shares a program with its readback; the binding is separate.
+    assert.equal(summary.internalPrograms.started, side === 'S' ? 0 : methods.length - binding.length - writes.length)
+    assert.equal(summary.internalPrograms.ended, summary.internalPrograms.started)
     assert.equal(report.receiptAt, 18000) // fixture clock, not a driver duration
     assert.ok(summary.driverToNotificationMs > 0 && summary.notificationAt <= released.at)
     assert.deepEqual(report.calls.map(c => c.name), ['cua_run_code', side === 'S' ? 'cua_run_code' : 'cua_fast_form'])

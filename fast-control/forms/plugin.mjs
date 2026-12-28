@@ -30,7 +30,8 @@ export function installFastForm(ctx, bridge, bindCua) {
           decisions: [], verifiedSteps: 0, confirmation: 'not-started', guardDisarmed: false }
       }
       const signal = AbortSignal.any([lifetime.signal, exec.signal])
-      const result = await run(args, { ...exec, signal })
+      // The host records termination against the original execution object, not a copy.
+      const result = await run(args, { ...exec, signal, concludeTurn: () => exec.concludeTurn() })
       // No model work is distinct from an unavailable audit.
       result.decisions ??= result.modelCalls === 0 ? [] : null
       return result

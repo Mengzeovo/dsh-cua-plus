@@ -9,6 +9,8 @@ function failureCode(error) {
   if (error?.name === 'ZodError') return 'INVALID_NATIVE_RECEIPT'
   if (error?.name === 'TypeError') return 'CONTRACT_MISMATCH'
   if (error?.message === 'FAST_CUA_UNAVAILABLE') return 'CUA_BINDING_UNAVAILABLE'
+  if (error?.message === 'FAST_CUA_READBACK_DENIED') return 'READBACK_DENIED'
+  if (error?.message === 'FAST_CUA_TURN_ENDED') return 'TURN_ENDED'
   if (typeof error?.code === 'string' && /^(?:GUARD_[A-Z_]+|NATIVE_[A-Z_]+|INVALID_ARGUMENT|UNKNOWN_METHOD|STALE_SNAPSHOT|APP_ACCESS_REQUIRED|SESSION_LOCKED|WINDOW_CHANGED|BATCH_GUARD_STOPPED|INPUT_MONITOR_UNAVAILABLE)$/.test(error.code)) return error.code
   return 'OPERATION_FAILED'
 }
@@ -120,12 +122,17 @@ export function createFormRunner({ bridge, bind, models }) {
       call = bind(exec)
       const seen = new Set()
       let title
-      async function observe() {
+      function prepareObservation() {
         requireSafe(result.observations < 80, 'OBSERVATION_LIMIT')
         signal.throwIfAborted()
         result.phase = 'observe'
+      }
+      async function observe() {
+        prepareObservation()
         result.observations++
-        const state = await call('getState', { ...target, showDiff: false, maxElements: 256, maxDepth: 16 }, signal)
+        return acceptState(await call('getState', { ...target, showDiff: false, maxElements: 256, maxDepth: 16 }, signal))
+      }
+      function acceptState(state) {
         const view = controls(state, target)
         const current = state.windows.find(w => w.windowId === windowId).title
         requireSafe(typeof current === 'string' && (!seen.size || title === current), 'WINDOW_CHANGED')
@@ -184,28 +191,44 @@ export function createFormRunner({ bridge, bind, models }) {
         chosen[role === 'Edit' ? 'field' : 'confirm'] = index
         return { view: current, node: unique(current, role, choices[index]) }
       }
+      async function afterWrite(reply, missing = false) {
+        if (!missing) requireSafe(reply?.dispatched === true && reply.foregroundChanged === false, 'UNCONFIRMED_WRITE')
+        await check()
+      }
       async function write(method, view, node, extra) {
         await check()
         result.phase = method
         pending = true
         result.writes++
         if (method === 'invoke') result.confirmation = 'unknown'
-        let reply
+        const params = { ...target, snapshotId: `fast:${lease.guardId}:${view.snapshotId}`, elementId: node.id, ...extra }
+        let reply, editAcknowledged = false
         try {
-          reply = await call(method, { ...target, snapshotId: `fast:${lease.guardId}:${view.snapshotId}`,
-            elementId: node.id, ...extra }, signal)
+          // Only deterministic three-field plans were validated for shared programs.
+          if (method === 'setValue' && fields.length === 3 && call.setAndRead &&
+              !task.route && !task.fieldChoices && !task.confirmChoices) {
+            return acceptState(await call.setAndRead(params, signal, {
+              async before(ack) {
+                editAcknowledged = true
+                await afterWrite(ack)
+                prepareObservation()
+              },
+              onDispatch() { result.observations++ },
+            }))
+          }
+          reply = await call(method, params, signal)
         } catch (error) {
-          if (error?.dispatched === false) {
+          // A denial from the post-edit check cannot undo an acknowledged write.
+          if (!editAcknowledged && error?.dispatched === false) {
             pending = false
             if (method === 'invoke') result.confirmation = 'not-dispatched'
             throw new Stop('DISPATCH_DENIED')
           }
           // A missing invoke reply allows a single read under the same lease, never another write.
-          if (method !== 'invoke' || signal.aborted) throw error
+          if (method !== 'invoke' || signal.aborted || error?.message === 'FAST_CUA_TURN_ENDED') throw error
           lostReply = true
         }
-        if (!lostReply) requireSafe(reply?.dispatched === true && reply.foregroundChanged === false, 'UNCONFIRMED_WRITE')
-        await check()
+        await afterWrite(reply, lostReply)
         return observe()
       }
       const edits = []
