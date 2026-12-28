@@ -104,7 +104,12 @@ function fakeRuntimeDeps(overrides = {}) {
   let shutdownCalls = 0
   const ctx = {
     on(name) { events.push('on:' + name); return () => {} },
-    get(name) { return name === 'cuaPrograms' ? { async awaitReady() { events.push('awaitReady') } } : undefined },
+    get(name) {
+      if (name === 'cuaPrograms') return { async awaitReady() { events.push('awaitReady') } }
+      if (name === 'cuaAccess' && !overrides.noAccess) {
+        return { systemInputConfiguration: () => ({ blocked: overrides.blocked ?? true }) }
+      }
+    },
     agents: { list: () => ctxAgentsList() },
   }
   let ctxAgents = [connAgent]
@@ -140,6 +145,18 @@ test('startHostRuntime uses cua-mcp profile, never registers custom answerer, ch
   assert.equal(calls.shutdownCount(), 1)
   await rt.dispose()
   assert.equal(calls.shutdownCount(), 1)
+})
+
+test('both profiles must prove system input is blocked before preparing a target', async () => {
+  for (const side of ['S', 'P']) {
+    for (const invalid of [{ blocked: false }, { noAccess: true }]) {
+      const { calls, ...deps } = fakeRuntimeDeps(invalid)
+      await assert.rejects(startHostRuntime({ root, side, env: envFor(side), ...deps }),
+        { message: 'SYSTEM_INPUT_NOT_BLOCKED', hostStage: 'input-policy' })
+      assert.equal(calls.prepare.length, 0)
+      assert.equal(calls.shutdownCount(), 1)
+    }
+  }
 })
 
 test('startHostRuntime disposes profile on registration or prepareGuest failure', async () => {

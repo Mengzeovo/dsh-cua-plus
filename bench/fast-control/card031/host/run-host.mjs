@@ -24,6 +24,8 @@ export async function startHostRuntime({
   if (signalTimeoutMs !== SIGNAL_TIMEOUT_MS) throw new Error('OUTER_SIGNAL_MUST_BE_45000')
   checkConsentEnv(env)
   const patchFiles = resolvePatchFiles(side, root, env)
+  // Only the archived lab profile: keep the selected provider and block system input on both sides.
+  patchFiles.push(win32.join(import.meta.dirname, side === 'P' ? 'plus-input.patch.yml' : 'stock-input.patch.yml'))
   const tagged = async (stage, fn) => {
     try { return await fn() }
     catch (error) { error.hostStage ??= stage; throw error }
@@ -62,6 +64,9 @@ export async function startHostRuntime({
     }
     await tagged('registration', () => ctx.get('cuaPrograms')?.awaitReady?.())
     await tagged('registration', async () => checkReg(ctx, runtimeAgent, side))
+    await tagged('input-policy', () => {
+      if (ctx.get('cuaAccess')?.systemInputConfiguration?.()?.blocked !== true) throw new Error('SYSTEM_INPUT_NOT_BLOCKED')
+    })
     // prepareGuest runs before onReady/target launch and receives pins (including batchId) verbatim.
     const runOnce = await tagged('prepare', async () => prepare({ pins, doctor }))
     return { ctx, agent: runtimeAgent, runOnce, dispose, dshVersion: ctx.get('profileContext')?.runtimeVersion ?? null,

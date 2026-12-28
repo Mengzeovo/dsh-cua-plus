@@ -1,0 +1,8 @@
+- id: cua-plus-mcp-provider-windows
+  name: 'dsh-cua-plus'
+  config:
+    agentPreset: ptc
+    blockSystemInput: true
+    screenshotTarget:
+      longEdge: 2048
+      maxBytes: 2097152

@@ -4,6 +4,7 @@ Scope: bench/fast-control/card031/host/. Runs inside `DeepSeek Harness.exe --exp
 No real model, no custom answerer, no `DSH_CUA_CONSENT=allow`, no version spoofing. Uses the dsh-cua-mcp connection Agent and its original `user-questions` consent answerer.
 
 ## Files
+- `stock-input.patch.yml` / `plus-input.patch.yml`: applied last by the archived lab adapter only, never via a caller-supplied path. Each asserts the selected Windows provider name and replaces its full config (retain the ptc preset and screenshot limits). Both require `blockSystemInput: true`. If the registered access service cannot confirm that policy, boot stops at `input-policy` before `prepareGuest`; live capability checks still apply.
 - `host.mjs`: config validation (strict `signalTimeoutMs=45000`, root basename `card031-<taskId>`, `pins` passed by identity so `pins.batchId` is preserved), atomic JSON writes, connection Agent selection (`session.id` starting with `cua-mcp-`, count must be 1), launch file validation/polling, patch/consent env checks.
 - `run-host.mjs`: `startHostRuntime` (boots `runProfile` -> awaits `ctx.get("cuaPrograms").awaitReady()` -> `checkRegistration` -> `prepareGuest` BEFORE target launch; idempotent `dispose` releasing `cuaPrograms` then `shutdown.shutdown(0)`), `runHostTask` (function-level API with `onReady` callback returning `launch`).
 - `entry.mjs`: `runEntry` (testable) and top-level `main` (`CARD031_LAB_CONFIG` env pointing to JSON file path or inline JSON; calls `process.exit(exitCode)`).

@@ -1,0 +1,8 @@
+- id: cua-mcp-provider-windows
+  name: '@deepseek-ai/dsh-cua-windows'
+  config:
+    agentPreset: ptc
+    blockSystemInput: true
+    screenshotTarget:
+      longEdge: 2048
+      maxBytes: 2097152
