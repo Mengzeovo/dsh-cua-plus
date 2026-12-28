@@ -74,8 +74,21 @@ function Emit-Base64Chunks([string]$Text) {
   }
 }
 
+# VMware can retain a shared reader after the guest exits. Allow the owner to
+# remove its staging files; the guest only opens existing files for reading.
+function Read-SharedJson([string]$Name) {
+  $path = Join-Path $BundleShare $Name
+  $share = [IO.FileShare]::Read -bor [IO.FileShare]::Delete
+  $stream = [IO.File]::Open($path, [IO.FileMode]::Open, [IO.FileAccess]::Read, $share)
+  try {
+    $reader = [IO.StreamReader]::new($stream, [Text.Encoding]::UTF8)
+    try { $json = $reader.ReadToEnd() } finally { $reader.Dispose() }
+  } finally { $stream.Dispose() }
+  $json | ConvertFrom-Json
+}
+
 $expectedOrder = @(@('clear','S'), @('clear','P'), @('delayed','P'), @('delayed','S'))
-$plan = Get-Content -LiteralPath (Join-Path $BundleShare 'plan.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+$plan = Read-SharedJson 'plan.json'
 # The command and the read-only plan must agree before creating a guest directory.
 if ($StockOnce) {
   if ($plan.mode -isnot [string] -or $plan.mode -cne 'stock-once') { throw 'PLAN_REJECTED: single mode' }
@@ -123,7 +136,7 @@ try {
   $tarCode = Invoke-Native $tarExe @('-xf', (Join-Path $root 'source.tar'), '-C', $root) $root
   if ($tarCode -ne 0) { throw "tar extract failed: $tarCode" }
   Copy-Item -LiteralPath (Join-Path $BundleShare 'Card031.exe') -Destination (Join-Path $root 'Card031.exe')
-  $bm = Get-Content -LiteralPath (Join-Path $BundleShare 'bundle-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $bm = Read-SharedJson 'bundle-manifest.json'
   if ((Get-Sha (Join-Path $root 'Card031.exe')) -ne $bm.targetSha256) { throw "Card031.exe sha mismatch" }
   if ($bm.revision -ne $plan.revision) { throw "bundle revision mismatch" }
   Copy-Item -LiteralPath (Join-Path $BundleShare 'plus') -Destination (Join-Path $root 'plus') -Recurse
@@ -132,7 +145,7 @@ try {
   foreach ($prop in $bm.plusFiles.PSObject.Properties) {
     if ((Get-Sha (Join-Path (Join-Path $root 'plus') $prop.Name)) -ne $prop.Value) { throw 'Plus hash mismatch' }
   }
-  $rtManifest = Get-Content -LiteralPath (Join-Path $BundleShare 'runtime-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
+  $rtManifest = Read-SharedJson 'runtime-manifest.json'
   $rtProps = $rtManifest.PSObject.Properties
   foreach ($prop in $rtProps) {
     $rel = [string]$prop.Name -replace '/', '\'

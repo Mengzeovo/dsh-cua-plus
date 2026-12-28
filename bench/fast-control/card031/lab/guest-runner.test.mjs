@@ -83,7 +83,7 @@ function makeLocalBundle() {
   return { base, share, guestBase, tasks, cleanup: () => rmSync(base, { recursive: true, force: true }) }
 }
 
-function runPs1(bundle, taskIndex, mode, stockOnce = false) {
+function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = false } = {}) {
   const script = resolve('bench/fast-control/card031/lab/guest-runner.ps1')
   const nodeExe = resolveNodeExe()
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === k.toUpperCase()))
@@ -95,11 +95,44 @@ function runPs1(bundle, taskIndex, mode, stockOnce = false) {
     '-GuestScriptRel', 'lab-test/fake-guest.mjs', '-DoctorScriptRel', 'lab-test/fake-doctor.mjs']
   if (stockOnce) args.push('-StockOnce')
   assert.ok(args.every(a => typeof a === 'string' && a.length > 0))
-  const r = spawnSync('powershell.exe', args, { encoding: 'utf8', timeout: 60000, env })
+  let command = args
+  if (checkSharing) {
+    env.CARD031_TEST_ARGS = JSON.stringify(args)
+    env.CARD031_TEST_SHARE = bundle.share
+    command = ['-NoProfile', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $rights = [Security.AccessControl.FileSystemRights]::Read -bor [Security.AccessControl.FileSystemRights]::Delete
+      $share = [IO.FileShare]::ReadWrite -bor [IO.FileShare]::Delete
+      $opened = @()
+      try {
+        foreach ($name in 'plan.json', 'bundle-manifest.json', 'runtime-manifest.json') {
+          $path = Join-Path $env:CARD031_TEST_SHARE $name
+          $opened += [IO.FileStream]::new($path, [IO.FileMode]::Open, $rights, $share, 4096, [IO.FileOptions]::None)
+        }
+        $runnerArgs = $env:CARD031_TEST_ARGS | ConvertFrom-Json
+        & powershell.exe @runnerArgs
+        exit $LASTEXITCODE
+      } finally { foreach ($handle in $opened) { $handle.Dispose() } }
+    `]
+  }
+  const r = spawnSync('powershell.exe', command, { encoding: 'utf8', timeout: 60000, env })
   assert.equal(r.error, undefined)
   try { return { status: r.status, stdout: r.stdout, stderr: r.stderr, ...parseGuestOutput(r.stdout) } }
   catch (e) { throw new Error(e.message + ' status=' + r.status + ' stdout=' + r.stdout + ' stderr=' + r.stderr) }
 }
+
+// A delete-access handle with full sharing never deletes anything. Windows checks share
+// compatibility in both directions, so a reader denying delete sharing will fail to open.
+test('PowerShell 5.1: all three shared JSON readers are compatible with host teardown', () => {
+  const b = makeLocalBundle()
+  try {
+    const r = runPs1(b, 1, 'ok', { checkSharing: true })
+    assert.deepEqual(r.runnerErrors, [])
+    assert.equal(r.evidence.labReceipt.ok, true)
+    assert.equal(r.cleanup.baseCleaned, true)
+    assert.equal(r.cleanup.guestExitCode, 0)
+  } finally { b.cleanup() }
+})
 
 test('PowerShell 5.1: stock-once requires a matching switch and one exact clear S task before deployment', () => {
   const b = makeLocalBundle()
@@ -108,7 +141,7 @@ test('PowerShell 5.1: stock-once requires a matching switch and one exact clear 
     const plan = { batchId: 'bt1', revision: REV, mode: 'stock-once', tasks: [first] }
     const save = p => writeFileSync(join(b.share, 'plan.json'), JSON.stringify(p))
     save(plan)
-    const result = runPs1(b, 1, 'ok', true)
+    const result = runPs1(b, 1, 'ok', { stockOnce: true })
     assert.equal(result.evidence.taskId, 'c031-bt1-1')
     assert.equal(result.cleanup.guestExitCode, 0)
     assert.equal(result.cleanup.baseCleaned, true)
@@ -122,7 +155,7 @@ test('PowerShell 5.1: stock-once requires a matching switch and one exact clear 
         ]),
     ]) {
       save(input)
-      assert.throws(() => runPs1(b, index, 'ok', single), /missing CUA evidence chunks status=1 .*PLAN_REJECTED/s)
+      assert.throws(() => runPs1(b, index, 'ok', { stockOnce: single }), /missing CUA evidence chunks status=1 .*PLAN_REJECTED/s)
       assert.equal(existsSync(b.guestBase), false)
     }
   } finally { b.cleanup() }
