@@ -2,7 +2,7 @@
 import { constants } from 'node:fs'
 import { access, chmod } from 'node:fs/promises'
 import { join } from 'node:path'
-import { buildNativeExecutable as compileExecutable, sourceNativePackage } from '@deepseek-ai/dsh-cua/native-build'
+import * as nativeBuild from '@deepseek-ai/dsh-cua/native-build'
 import type { SubprocessRuntime } from '@deepseek-ai/dsh-subprocess'
 
 /** Architectures supported by the Windows helper payload. */
@@ -50,15 +50,24 @@ async function checkedExecutable(executable: string, signal: AbortSignal): Promi
 }
 
 /**
- * Publish the source helper with dotnet from PATH under the shared compiler lock.
+ * Resolve the prepared source helper or publish under the legacy compiler lock.
  * @param spec Checkout, target architecture and managed process limits.
  * @returns Published executable after compiler cleanup; build or output validation failures reject.
  */
 export async function buildNativeExecutable(spec: NativeBuildSpec): Promise<string> {
+  // Only DSH source checkouts need the host-specific build API. Installed Plus uses its own payload.
+  if ('sourceNativeHelper' in nativeBuild && typeof nativeBuild.sourceNativeHelper === 'function') {
+    const selected = await nativeBuild.sourceNativeHelper({ ...spec, logger: console }, 'windows')
+    spec.signal.throwIfAborted()
+    if (!selected) throw new Error('The Windows Computer Use helper build was skipped')
+    return selected
+  }
+  if (!('buildNativeExecutable' in nativeBuild) || typeof nativeBuild.buildNativeExecutable !== 'function')
+    throw new Error('Unsupported DSH native build API')
   const nativeRoot = join(spec.packageRoot, 'native')
   const runtime = `win-${spec.architecture}`
   const directory = join(nativeRoot, 'bin', runtime)
-  return compileExecutable({
+  return nativeBuild.buildNativeExecutable({
     ...spec,
     lockPath: join(nativeRoot, '.build', 'compiler'),
     argv: ['dotnet', 'publish', join(nativeRoot, 'entry', 'CuaWindows.csproj'),
@@ -81,6 +90,6 @@ export async function buildNativeExecutable(spec: NativeBuildSpec): Promise<stri
  */
 export async function prepareNativeExecutable(spec: NativeBuildSpec): Promise<string> {
   spec.signal.throwIfAborted()
-  if (await sourceNativePackage(spec.packageRoot, 'packages/computer-use/cua-windows')) return buildNativeExecutable(spec)
+  if (await nativeBuild.sourceNativePackage(spec.packageRoot, 'packages/computer-use/cua-windows')) return buildNativeExecutable(spec)
   return checkedExecutable(nativeExecutablePath(spec.packageRoot, spec.architecture), spec.signal)
 }
