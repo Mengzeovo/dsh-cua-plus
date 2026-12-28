@@ -160,7 +160,8 @@ internal sealed class StaDispatcher : IAsyncDisposable
 }
 
 internal sealed class RequestContext(NativeConfig config, CancellationToken cancellation, MtaDispatcher mta, StaDispatcher sta,
-    Action<NativeFailure> reportFailure, HeldInputs heldInputs, StaDispatcher inputThread)
+    Action<NativeFailure> reportFailure, HeldInputs heldInputs, StaDispatcher inputThread,
+    WindowActivity? simulation, Guid owner)
 {
     private readonly Stopwatch clock = Stopwatch.StartNew();
     /// <summary>Time since the helper began to execute the request.</summary>
@@ -179,6 +180,7 @@ internal sealed class RequestContext(NativeConfig config, CancellationToken canc
     internal WinFormsBinding? BackgroundControl { get; set; }
     private WindowDispatch? dispatch;
     internal WindowDispatch Dispatch => dispatch ??= new();
+    internal void Posted(WindowState window, bool keyboard) => simulation?.Posted(owner, window.Id, window.ProcessId, keyboard);
     internal void Check() => Cancellation.ThrowIfCancellationRequested();
 
     // Short gestures own a temporary watch. Keep ownership visible even if cancellation

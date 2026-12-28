@@ -22,13 +22,26 @@ internal sealed class ClientState
 internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher sta, DesktopActivity desktop, StaDispatcher inputThread,
     WindowActivity activity) : IAsyncDisposable
 {
-    private readonly HeldInputs inputs = new(input => Input.Send(input));
+    private readonly HeldInputs inputs = new(Input.Send, (owner, target, keyboard) =>
+    {
+        if (target.Recipient == 0)
+        {
+            var destination = WindowInputMonitor.ReleaseTarget(keyboard);
+            activity.Posted(owner, destination.Window, destination.Process, keyboard);
+        }
+        else
+        {
+            Win32.GetWindowThreadProcessId(target.Window, out var process);
+            activity.Posted(owner, target.Window, process, keyboard);
+        }
+    });
     private readonly WindowCapture capture = new();
     private readonly ClipboardPaste clipboard = new();
     private readonly SemaphoreSlim queue = new(1);
 
     private static long InputClock() => DesktopActivity.GetTickCount64();
-    private long? IdleTime(InputEvents events) => desktop.IdleTime(events);
+    private long? IdleTime(ClientState state, InputEvents events) =>
+        activity.IdleTime(state.Connection, events, desktop.IdleTime(events));
     private static Task WaitForProbeAsync(int milliseconds, CancellationToken token) => Task.Delay(milliseconds, token);
 
     private static ActionResult SampleActionResult(nint before = 0, bool dispatched = true)
@@ -82,17 +95,14 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
     private static PointerSite? ElementSite(AppState app, ElementReference element, PointerGesture gesture) =>
         element.ObservedCenter is { } center ? new(app, element.Window, null, new(element.Window.Id, center.X, center.Y, gesture)) : null;
 
-#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
     internal void Connect(ClientState state, NativeConfig config)
     {
-        activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
+        activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey, config.SimulateUserInput);
+#if CUA_BATCH_GUARD_HARNESS || CUA_FAST_FORM_GUARD
         clients[state.Connection] = state;
         SyncGuardInputSink();
-    }
-#else
-    internal void Connect(ClientState state, NativeConfig config) =>
-        activity.Connect(state.Connection, config.RecentActivityWindowMs, config.ActivityReadKey);
 #endif
+    }
 
     /// <summary>Runs one request. Every operation takes the same steps: it resolves, a request that asked for it
     /// sends its <c>prepare</c> frame, and then the resolved step acts.</summary>
@@ -125,7 +135,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             return activity.Take(state.Connection, key is null ? null : Guid.ParseExact(key, "D"))
                 .Select(row => new { appHandle = row.AppHandle, windowId = row.WindowId, source = row.Source }).ToArray();
         }
-        var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs, inputThread);
+        var context = new RequestContext(config, cancellation, mta, sta, reportFailure, inputs, inputThread,
+            config.SimulateUserInput ? activity : null, state.Connection);
 #if CUA_FAST_FORM_GUARD
         if (guardsField != null || OptionalString(request.Params, "snapshotId")?.StartsWith("fast:", StringComparison.Ordinal) == true)
         {
@@ -208,7 +219,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             if (window != null)
             {
                 window.MarkAction();
-                activity.Dispatch(state.Connection, String(request.Params, "appHandle"), window.Id, window.ProcessId);
+                activity.Dispatch(state.Connection, String(request.Params, "appHandle"), window.Id, window.ProcessId,
+                    keyboard: request.Method is "pressKey" or "sendKeyEvent" or "paste");
             }
         }
         ActionResult ReleaseSystem(string handle, string name, bool keyboard)
@@ -220,8 +232,9 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var known = state.App(handle).Windows.GetValueOrDefault(destination.Window);
                 if (known?.ProcessId == destination.Process) known.MarkAction();
                 activity.Dispatch(state.Connection, known?.ProcessId == destination.Process ? handle : null,
-                    destination.Window, destination.Process);
+                    destination.Window, destination.Process, keyboard: keyboard);
             }
+            else activity.DispatchWithoutWindow(state.Connection, keyboard);
             return SampleActionResult();
         }
         ActionResult Completed(WindowState? window, nint before = 0, bool dispatched = true)
@@ -354,6 +367,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                     {
                         context.Check();
                         var process = ShellLaunch.Launch(app.LaunchTarget);
+                        activity.DispatchWithoutWindow(state.Connection, keyboard: false);
                         if (process is null) return;
                         try
                         {
@@ -396,7 +410,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
             }
             case "activate":
             {
-                var target = Windows.ShowTarget(app, null, context);
+                var target = Windows.ShowTarget(app, WindowId(parameters), context);
                 return Acting(() =>
                 {
                     if (Windows.Activate(app, target, context)) record(target);
@@ -420,7 +434,7 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
                 var type = Input.ResolveType(app, target, String(parameters, "text"), context, () =>
                 {
                     target.MarkAction();
-                    activity.Dispatch(state.Connection, app.Handle, target.Id, target.ProcessId, typing);
+                    activity.Dispatch(state.Connection, app.Handle, target.Id, target.ProcessId, typing, keyboard: true);
                 });
                 return new(async () => { await context.Dispatch.Run(type); return SampleActionResult(foreground); });
             }
@@ -550,8 +564,8 @@ internal sealed partial class DesktopExecutor(MtaDispatcher mta, StaDispatcher s
         guardsField?.OnConnectionClosed(state.Connection);
         SyncGuardInputSink();
 #endif
-        activity.Disconnect(state.Connection);
-        await inputs.ReleaseOnDisconnect(state.Connection, queue, graceMs, sta.Invoke);
+        try { await inputs.ReleaseOnDisconnect(state.Connection, queue, graceMs, sta.Invoke); }
+        finally { activity.Disconnect(state.Connection); }
         try
         {
             await mta.Invoke(() => { state.ClearSnapshots(); return true; }, CancellationToken.None)
