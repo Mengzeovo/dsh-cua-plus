@@ -195,3 +195,17 @@ test('zero-model boundary yields exact zero and detects contamination without fa
   assert.equal(dirty.boundaryViolated, true)
   assert.equal(dirty.mainActualSends, null)
 })
+
+test('a receipt or answer before user initiation invalidates a self-reported success', () => {
+  reset()
+  const summary = replayMeter(recording([
+    ev(5, 'notification', { basis: 'independent-oracle' }), ev(6, 'final-answer'),
+    ev(10, 'user-initiated'), ev(11, 'oracle-verdict', { verified: true }),
+  ]))
+  assert.equal(summary.userToIndependentReceiptMs, null)
+  assert.equal(summary.userToFinalAnswerMs, null)
+  assert.equal(summary.validation.ok, false)
+  assert.equal(summary.verified, null)
+  assert.equal(summary.outcome, 'unknown')
+  assert.ok(summary.validation.issues.some(i => i.code === 'negative-latency' && i.label === 'user-to-answer'))
+})

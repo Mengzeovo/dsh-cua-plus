@@ -463,6 +463,18 @@ export function replayMeter(recording) {
   }
 
   if (boundaryViolated) issues.push({ code: 'unexpected-model-activity' })
+  // Validate all same-clock intervals before freezing the verdict used for pairing.
+  const userToReceiptMs = diffMs(userInitiatedAt, independentReceiptAt, issues, 'user-to-receipt')
+  const waits = {
+    userToNotificationMs: diffMs(userInitiatedAt, notificationAt, issues, 'user-to-notification'),
+    userToReceiptMs,
+    userToIndependentReceiptMs: userToReceiptMs,
+    userToFinalAnswerMs: diffMs(userInitiatedAt, finalAnswerAt, issues, 'user-to-answer'),
+    driverToNotificationMs: diffMs(driverStartAt, notificationAt, issues, 'driver-to-notification'),
+    driverToIndependentReceiptMs: diffMs(driverStartAt, independentReceiptAt, issues, 'driver-to-receipt'),
+    driverToFinalAnswerMs: diffMs(driverStartAt, finalAnswerAt, issues, 'driver-to-answer'),
+    acceptedToFinalAnswerMs: diffMs(acceptedAt, finalAnswerAt, issues, 'accepted-to-answer'),
+  }
   const validationIssues = issues.slice().sort((a, b) => stableString(a).localeCompare(stableString(b)))
   const summary = {
     schemaVersion: recording.schemaVersion || METER_SCHEMA_VERSION,
@@ -487,14 +499,7 @@ export function replayMeter(recording) {
     notificationBasis,
     independentReceiptAt,
     receiptBasis: indepNote ? indepNote.basis : 'missing',
-    userToNotificationMs: userInitiatedAt !== null && noteForNotification ? diffMs(userInitiatedAt, notificationAt, issues, 'user-to-notification') : null,
-    userToReceiptMs: userInitiatedAt !== null && indepNote ? diffMs(userInitiatedAt, independentReceiptAt, issues, 'user-to-receipt') : null,
-    userToIndependentReceiptMs: userInitiatedAt !== null && indepNote ? diffMs(userInitiatedAt, independentReceiptAt, issues, 'user-to-receipt') : null,
-    userToFinalAnswerMs: userInitiatedAt !== null && finalAnswerAt !== null ? diffMs(userInitiatedAt, finalAnswerAt, issues, 'user-to-answer') : null,
-    driverToNotificationMs: driverStartAt !== null && noteForNotification ? diffMs(driverStartAt, notificationAt, issues, 'driver-to-notification') : null,
-    driverToIndependentReceiptMs: driverStartAt !== null && indepNote ? diffMs(driverStartAt, independentReceiptAt, issues, 'driver-to-receipt') : null,
-    driverToFinalAnswerMs: driverStartAt !== null && finalAnswerAt !== null ? diffMs(driverStartAt, finalAnswerAt, issues, 'driver-to-answer') : null,
-    acceptedToFinalAnswerMs: acceptedAt !== null && finalAnswerAt !== null ? diffMs(acceptedAt, finalAnswerAt, issues, 'accepted-to-answer') : null,
+    ...waits,
     modelBusyUnionMs: logicalAllUnion.ms,
     toolUnionMs: toolUnion.ms,
     httpRoundTripUnionMs: intervalUnion.httpRoundTrip.ms,
