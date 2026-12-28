@@ -46,8 +46,9 @@ function offline(side, scenario = 'clear', mutate = () => {}) {
     const exec = { name: 'cua', agent, arguments: { method, params } }
     if (guard(exec)) throw new Error('denied')
     sessions.push(method)
-    mutate(exec, value, rig.reads)
-    listener(exec, { value, isError: false })
+    const result = { value, isError: false }
+    mutate(exec, value, rig.reads, result)
+    listener(exec, result)
     return value
   }
   const cua = {
@@ -101,6 +102,7 @@ test('one real binding program and one business call per isolated card; require 
     assert.ok(result.cleanup.at >= business.end && result.elapsedMs >= result.cleanup.at)
     assert.deepEqual(result.samples.map(s => s.stage), ['binding', 'before', 'after', 'cleanup'])
     assert.equal(result.target.appHandle, 'app031')
+    assert.equal(result.bindingFailure, undefined)
     assert.equal(result.receiptAt, 18000) // synthetic target clock, not a host duration
     assert.equal(result.events.at(-1).kind, 'closed')
     assert.equal(result.cleanup.verified, true)
@@ -148,6 +150,57 @@ test('preflight rejects a mixed registration or a reused agent before a second b
   assert.equal(trial.events.filter(e => e.kind === 'closed').length, 1)
 })
 
+test('binding records only the failing step and category, even if close is also unverified', async () => {
+  for (const [step, reason] of [
+    ['getCapabilities', 'validation'], ['refreshCapabilities', 'validation'], ['getApp', 'tool-error'],
+  ]) {
+    let reads = 0
+    const trial = offline('S', 'clear', (exec, value, _, result) => {
+      const method = exec.arguments.method
+      if (method === 'getCapabilities') {
+        const current = ++reads === 1 ? 'getCapabilities' : 'refreshCapabilities'
+        if (step === current) value.systemInput = true
+      }
+      if (method === 'getApp') Object.assign(result, { isError: true, error: 'private-detail' })
+    })
+    const { probe } = trial.options, close = probe.close
+    probe.close = () => ({ ...close(), exitCode: null })
+    const report = await runCard(trial.options)
+    assert.equal(report.reason, 'binding')
+    assert.deepEqual(report.bindingFailure, { step, reason })
+    assert.equal(report.cleanup.reason, 'close')
+    assert.equal(report.calls.length, 1)
+    assert.equal(report.observations.length, 0)
+    assert.doesNotMatch(JSON.stringify(report), /private-detail/)
+  }
+})
+
+test('a failed outer program before any CUA callback is not blamed on a capability or consent check', async () => {
+  const trial = offline('P')
+  trial.ctx.tools.execute = async ({ calls }) => ({ results: [{ callId: calls[0].id, result: { isError: true, error: 'private-detail' } }] })
+  const report = await runCard(trial.options)
+  assert.deepEqual(report.bindingFailure, { step: 'cua_run_code', reason: 'before-first-call' })
+  assert.equal(report.verified, false)
+  assert.equal(trial.sessions.length, 0)
+  assert.doesNotMatch(JSON.stringify(report), /private-detail/)
+})
+
+test('recognize a workspace grant failure only on the binding program, without its error text', async () => {
+  const trial = offline('S')
+  let onResult
+  trial.ctx.on = (_, fn) => { onResult = fn; return () => { onResult = null } }
+  trial.ctx.tools.execute = async ({ calls: [call], agent }) => {
+    const text = 'Error: code run failed (worker-exit): sandbox-local: windows-acl workspace grant failed: private-detail'
+    const result = { isError: true, content: [{ type: 'text', text }] }
+    onResult({ name: call.name, callId: call.id, agent }, result)
+    return { results: [{ callId: call.id, result }] }
+  }
+  const report = await runCard(trial.options)
+  assert.deepEqual(report.bindingFailure, { step: 'cua_run_code', reason: 'workspace-grant' })
+  assert.doesNotMatch(JSON.stringify(report), /private-detail/)
+  assert.equal(onResult, null)
+})
+
 test('never open an app under a mismatched PID, HWND, session, selector, start time or server', async () => {
   for (const corrupt of [
     p => { p.card.pid++ }, p => { p.card.windowId = '321' }, p => { p.sid++ },
@@ -155,7 +208,9 @@ test('never open an app under a mismatched PID, HWND, session, selector, start t
   ]) {
     const trial = offline('P')
     corrupt(trial.live)
-    assert.equal((await runCard(trial.options)).verified, false)
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, false)
+    assert.deepEqual(report.bindingFailure, { step: 'getApp', reason: 'identity' })
     assert.ok(!trial.sessions.includes('getApp'))
     assert.equal(trial.memory.sample.received.writes.length, 0)
   }
@@ -165,6 +220,7 @@ test('never open an app under a mismatched PID, HWND, session, selector, start t
     })
     const outcome = await runCard(trial.options)
     assert.equal(outcome.verified, false)
+    assert.deepEqual(outcome.bindingFailure, { step: method, reason: 'validation' })
     assert.equal(trial.calls.length, 1)
     assert.equal(trial.events.at(-1).kind, 'closed')
     assert.equal((await runCard(trial.options)).reason, 'TASK_REPLAY')
@@ -178,6 +234,7 @@ test('exclude extra, truncated or missing rows and failed or unverified cleanup,
     p => { const read = p.read; p.read = () => read() + '\n' },
     p => { const read = p.read; p.read = () => read().split('\n').slice(0, -2).join('\n') + '\n' },
     p => { const close = p.close; p.close = () => ({ ...close(), exitCode: 3 }) },
+    p => { const close = p.close; p.close = () => ({ ...close(), exitCode: null }) },
     p => { p.close = () => { throw new Error('lost ownership') } },
     (p, live) => { const close = p.close; p.close = () => { live.hosts[0].start = '777'; return close() } },
   ]) {

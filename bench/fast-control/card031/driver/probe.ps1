@@ -30,8 +30,11 @@ if ($fixtures.Count -gt 0 -or $Close) {
   if ($p.Path -cne $file -or $p.SessionId -ne $Sid -or $start -cne $Started -or $hwnd -cne $Window -or
       $hwnd -notmatch '^[1-9][0-9]*$' -or $p.MainWindowTitle -cne ('Card031-' + $TaskId)) { throw 'Target changed' }
   if ($Close) {
+    # Windows PowerShell 5.1: retain a handle while the target is alive. Property access
+    # otherwise hides a failed ExitCode getter as null on a process obtained by ID.
+    $null = $p.get_Handle()
     if (!$p.CloseMainWindow() -or !$p.WaitForExit(5000)) { throw 'Close unconfirmed' }
-    @{pid=$p.Id; start=$start; windowId=$hwnd; exitCode=$p.ExitCode} | ConvertTo-Json -Compress
+    @{pid=$p.Id; start=$start; windowId=$hwnd; exitCode=$p.get_ExitCode()} | ConvertTo-Json -Compress
     return
   }
   $card = @{pid=$p.Id; path=$p.Path; start=$start; windowId=$hwnd; title=$p.MainWindowTitle; taskId=$TaskId; scenario=$Scenario}

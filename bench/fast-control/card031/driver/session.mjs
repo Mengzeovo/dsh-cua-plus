@@ -9,25 +9,31 @@ import { captureCard } from '../integration/capture.mjs'
 
 // Capture the raw results rather than parsing evaluator display text. On Desktop getApp
 // refreshes capabilities and getWindow returns a local wrapper after listWindows.
-async function bind({ ctx, agent, signal }, launch, path, beforeGrant, record) {
+async function bind({ ctx, agent, signal }, launch, path, { beforeGrant, record, progress }) {
   const { taskId, windowId } = launch
   const call = bindingCall({ taskId, windowId, appId: path })
   const steps = ['getCapabilities', 'listApps', 'getCapabilities', 'getApp', 'listWindows']
   const stop = new AbortController()
   const linked = AbortSignal.any([signal, stop.signal, AbortSignal.timeout(45000)])
   let pending, caps, appId, appHandle
+  // Only hard-coded labels cross the reporting boundary, never arguments or exception text.
+  let index = 0
   function guard(exec) {
     if (exec.agent !== agent || exec.name !== 'cua') return
     try {
       linked.throwIfAborted()
+      progress.step = index === 2 ? 'refreshCapabilities' : steps[index] ?? 'unexpected'
+      progress.reason = 'guard'
       const { method, params } = exec.arguments
-      assert.ok(!pending && method === steps[0])
+      assert.ok(!pending && index < steps.length && method === steps[index])
       if (method === 'getApp') {
         assert.ok(appId && params.selector === appId)
+        progress.reason = 'identity'
         beforeGrant(caps)
         linked.throwIfAborted()
       }
       if (method === 'listWindows') assert.equal(params.appHandle, appHandle)
+      progress.reason = 'await-result'
       pending = exec
     } catch (error) {
       stop.abort(error)
@@ -35,11 +41,21 @@ async function bind({ ctx, agent, signal }, launch, path, beforeGrant, record) {
     }
   }
   function onResult(exec, result) {
-    if (exec.agent !== agent || exec.name !== 'cua') return
+    if (exec.agent !== agent || stop.signal.aborted) return
+    if (exec.name === call.name && exec.callId === call.id && progress.reason === 'before-first-call') {
+      const prefix = 'Error: code run failed (worker-exit): sandbox-local: windows-acl workspace grant failed:'
+      if (result?.isError === true && Array.isArray(result.content) && result.content.some(block =>
+        block?.type === 'text' && typeof block.text === 'string' && block.text.startsWith(prefix))) {
+        progress.reason = 'workspace-grant'
+      }
+      return
+    }
+    if (exec.name !== 'cua') return
     try {
+      progress.reason = pending === exec && result.isError === true ? 'tool-error' : 'validation'
       assert.ok(pending === exec && result.isError === false)
       pending = undefined
-      const value = result.value, method = steps.shift()
+      const value = result.value, method = steps[index]
       if (method === 'getCapabilities') {
         const { platform, sessionLocked, systemInput, methods } = value
         assert.ok(platform === 'windows' && sessionLocked === false && systemInput === false)
@@ -56,10 +72,12 @@ async function bind({ ctx, agent, signal }, launch, path, beforeGrant, record) {
         assert.ok(visible.length === 1 && visible[0].isOnScreen === true &&
           visible[0].windowId === windowId && visible[0].title === 'Card031-' + taskId)
       }
+      index++
+      progress.reason = 'after-result'
     } catch (error) { stop.abort(error) }
   }
   await executeCardCall({ ctx, agent, signal: linked, call, onCall: record, guard, record: onResult })
-  assert.ok(!pending && !steps.length)
+  assert.ok(!pending && index === steps.length)
   return { ...launch, appId, appHandle }
 }
 
@@ -107,14 +125,19 @@ export async function runCard(options) {
     capture?.finish(report, signal)
     return { ...report, elapsedMs: elapsed() }
   }
+  const progress = { step: 'cua_run_code', reason: 'before-first-call' }
   try {
     stage = 'binding'
-    report.target = await bind(options, launch, path, value => { caps = value; sample('binding') }, record)
+    report.target = await bind(options, launch, path, { record, progress,
+      beforeGrant(value) { caps = value; sample('binding') } })
     stage = 'business'
     await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, onCall: record,
       onObservation(frame) { report.observations.push(frame); capture?.observe(frame) },
       sample: async phase => { desktop = await probe.desktop(); return sample(phase) } })
-  } catch { report.reason = stage } finally {
+  } catch {
+    report.reason = stage
+    if (stage === 'binding') report.bindingFailure = { ...progress }
+  } finally {
     report.cleanup.at = elapsed()
     capture?.cleaning()
     try {
