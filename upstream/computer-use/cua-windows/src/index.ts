@@ -6,7 +6,8 @@ import type { Context } from '@deepseek-ai/cordis'
 import Schema from '@deepseek-ai/schemastery'
 import { CuaConfig, installCua, type CuaStartupCapabilities } from '@deepseek-ai/dsh-cua'
 import { CuaConfigFields } from '@deepseek-ai/dsh-cua/config'
-import { appCastExecutablePath, resolveNativeExecutable, nativeHostArchitecture, type NativeArchitecture } from './native-build.ts'
+import { appCastExecutablePath, hostAppCastExecutablePath, resolveNativeExecutable, nativeHostArchitecture,
+  type NativeArchitecture } from './native-build.ts'
 import { WindowsNativeRuntime } from './native-runtime.ts'
 import { windowsGuidance } from './guidance.ts'
 import { InputGapConfig } from './input-gap.ts'
@@ -115,7 +116,8 @@ export async function apply(ctx: Context, config: Config): Promise<void> {
   if (helperPath === undefined) return
   if (host === 'windows' && (process.arch === 'x64' || process.arch === 'arm64')) {
     const candidate = appCastExecutablePath(packageRoot, process.arch)
-    if (existsSync(candidate)) ctx.provide('cuaAppCastHelperPath', candidate)
+    const capture = existsSync(candidate) ? candidate : hostAppCastExecutablePath(process.arch)
+    if (capture) ctx.provide('cuaAppCastHelperPath', capture)
   }
   const runtime = new WindowsNativeRuntime(ctx, config.pollIntervalMs, host === 'wsl' ? 'stdio' : 'pipe')
   const native = installCua(ctx, config, {

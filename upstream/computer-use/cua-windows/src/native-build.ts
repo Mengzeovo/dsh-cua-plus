@@ -1,7 +1,8 @@
 /** Source-checkout and installed Windows helper resolution. */
-import { constants } from 'node:fs'
+import { constants, existsSync } from 'node:fs'
 import { access } from 'node:fs/promises'
-import { join } from 'node:path'
+import { dirname, join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 import * as nativeBuild from '@deepseek-ai/dsh-cua/native-build'
 import type { NativeHelperSpec } from '@deepseek-ai/dsh-cua/native-build'
 
@@ -40,6 +41,21 @@ export function nativeExecutablePath(packageRoot: string, architecture: NativeAr
 export function appCastExecutablePath(packageRoot: string, architecture: NativeArchitecture): string {
   const root = packageRoot.replace(/([\\/])app\.asar(?=[\\/])/u, '$1app.asar.unpacked')
   return join(root, 'native', 'bin', `win-${architecture}`, 'dsh-app-cast-helper.exe')
+}
+
+/** Locate the disabled built-in provider’s companion, never a sibling of a helperPath override. */
+export function hostAppCastExecutablePath(architecture: NativeArchitecture): string | undefined {
+  try {
+    const core = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-cua/package.json')))
+    const windows = dirname(fileURLToPath(import.meta.resolve('@deepseek-ai/dsh-cua-windows/package.json')))
+    // Both Desktop and npm ship the providers together. Ignore unrelated copies on a parent search path.
+    if (dirname(windows) !== dirname(core)) return undefined
+    const helper = appCastExecutablePath(windows, architecture)
+    return existsSync(helper) ? helper : undefined
+  } catch {
+    // Older hosts may not expose a Windows package manifest. Capture remains optional.
+    return undefined
+  }
 }
 
 /**
