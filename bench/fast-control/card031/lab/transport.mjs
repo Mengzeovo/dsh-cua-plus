@@ -87,13 +87,14 @@ export function createVmTransport({ labDir = DEFAULT_LAB_DIR, vmxPath = join(lab
       assert.ok(localAppData && /^[a-zA-Z]:\\/.test(localAppData), 'guest LOCALAPPDATA invalid')
       return { vmx: vmxPath, shareSlots: slots, readOnlyShare: true, machine: 'DSH-CUA-WIN11', localAppData, sid: Number(sid) }
     },
-    runGuestTask({ taskIndex, shareBundleDir, guestBaseDir }) {
-      assert.ok(Number.isInteger(taskIndex) && taskIndex >= 1 && taskIndex <= 4)
+    runGuestTask({ taskIndex, shareBundleDir, guestBaseDir, stockOnce = false }) {
+      assert.equal(typeof stockOnce, 'boolean')
+      assert.ok(Number.isInteger(taskIndex) && taskIndex >= 1 && taskIndex <= (stockOnce ? 1 : 4))
       assert.ok(!/\r|\n|'/.test(shareBundleDir) && !/\r|\n|'/.test(guestBaseDir))
       const scriptPath = win32.join(shareBundleDir, 'guest-runner.ps1')
       const code = [
         `$ErrorActionPreference='Stop'`,
-        `& ${PS5} -NoProfile -ExecutionPolicy Bypass -File '${scriptPath}' -BundleShare '${shareBundleDir}' -GuestBaseDir '${guestBaseDir}' -TaskIndex ${taskIndex}`,
+        `& ${PS5} -NoProfile -ExecutionPolicy Bypass -File '${scriptPath}' -BundleShare '${shareBundleDir}' -GuestBaseDir '${guestBaseDir}' -TaskIndex ${taskIndex}${stockOnce ? ' -StockOnce' : ''}`,
         `$scriptExit=$LASTEXITCODE`,
         `'RUNNER-PROC-EXIT:' + $scriptExit`,
       ].join('\n')

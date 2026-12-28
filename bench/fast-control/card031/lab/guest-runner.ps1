@@ -3,6 +3,7 @@ param(
   [Parameter(Mandatory=$true)][string]$BundleShare,
   [Parameter(Mandatory=$true)][string]$GuestBaseDir,
   [Parameter(Mandatory=$true)][int]$TaskIndex,
+  [switch]$StockOnce,
   [string]$NodeExe = 'C:\tools\nodejs\node.exe',
   [string]$ExpectedMachine = 'DSH-CUA-WIN11',
   [string]$GuestScriptRel = 'bench/fast-control/card031/lab/guest-task.mjs',
@@ -73,13 +74,31 @@ function Emit-Base64Chunks([string]$Text) {
   }
 }
 
-if ($TaskIndex -lt 1 -or $TaskIndex -gt 4) { throw "TaskIndex out of range: $TaskIndex" }
 $expectedOrder = @(@('clear','S'), @('clear','P'), @('delayed','P'), @('delayed','S'))
 $plan = Get-Content -LiteralPath (Join-Path $BundleShare 'plan.json') -Raw -Encoding UTF8 | ConvertFrom-Json
-if (@($plan.tasks).Count -ne 4) { throw "Plan must have exactly 4 tasks" }
-$task = @($plan.tasks)[$TaskIndex - 1]
-if ($task.scenario -ne $expectedOrder[$TaskIndex - 1][0] -or $task.side -ne $expectedOrder[$TaskIndex - 1][1]) { throw "Plan order mismatch at index $TaskIndex" }
-if ($task.taskId -notmatch '^[a-zA-Z0-9_-]{1,64}$') { throw "Bad taskId" }
+# The command and the read-only plan must agree before creating a guest directory.
+if ($StockOnce) {
+  if ($plan.mode -isnot [string] -or $plan.mode -cne 'stock-once') { throw 'PLAN_REJECTED: single mode' }
+  $count = 1
+} else {
+  if ($plan.PSObject.Properties['mode']) { throw 'PLAN_REJECTED: unexpected mode' }
+  $count = $expectedOrder.Count
+}
+if ($TaskIndex -lt 1 -or $TaskIndex -gt $count -or $plan.tasks -isnot [array] -or $plan.tasks.Count -ne $count -or
+    $plan.batchId -isnot [string] -or $plan.batchId -cnotmatch '^[A-Za-z0-9][A-Za-z0-9-]{1,31}\z') {
+  throw 'PLAN_REJECTED: invalid scope'
+}
+for ($i = 0; $i -lt $count; $i++) {
+  $entry = $plan.tasks[$i]
+  $expectedId = 'c031-' + $plan.batchId + '-' + ($i + 1)
+  if (($entry.index -isnot [int] -and $entry.index -isnot [long]) -or $entry.index -ne $i -or
+      $entry.taskId -isnot [string] -or $entry.taskId -cne $expectedId -or
+      $entry.scenario -isnot [string] -or $entry.scenario -cne $expectedOrder[$i][0] -or
+      $entry.side -isnot [string] -or $entry.side -cne $expectedOrder[$i][1]) {
+    throw 'PLAN_REJECTED: task identity'
+  }
+}
+$task = $plan.tasks[$TaskIndex - 1]
 $root = Join-Path $GuestBaseDir ('card031-' + $task.taskId)
 if (Test-Path -LiteralPath $root) { throw "Fresh root already exists: $root" }
 if (Test-Path -LiteralPath $GuestBaseDir) { throw 'New guest base required' }

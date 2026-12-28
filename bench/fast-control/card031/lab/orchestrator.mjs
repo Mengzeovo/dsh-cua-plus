@@ -70,10 +70,19 @@ function cleanStage({ batchId, bundleDir }, workDir, removeBundle = rmSync) {
   }
 }
 
+// The entry point fixes the scope. Neither CLI flags nor plan input can expand a single run.
+export function runBatch(opts, overrides = {}) {
+  return runPlan(opts, overrides, false)
+}
+
+export function runStockOnce(opts, overrides = {}) {
+  return runPlan(opts, overrides, true)
+}
+
 // Reject locally before creating anything or contacting the VM. Only own a previously absent staging path.
-export async function runBatch(rawOpts, overrides = {}) {
+async function runPlan(rawOpts, overrides, stockOnce) {
   const { revision, runtimeDir, mainRepo, workDir, evidenceDir } = rawOpts
-  const batchId = validateBatchId(rawOpts.batchId ?? 'c031-batch-1')
+  const batchId = validateBatchId(stockOnce ? rawOpts.batchId : rawOpts.batchId ?? 'c031-batch-1')
   const hostEntryRel = assertHostEntryRel(rawOpts.hostEntryRel)
   ;(overrides.preflightLocal ?? preflightLocal)({ runtimeDir, revision })
   const stage = overrides.stageBundle ?? stageBundle
@@ -91,7 +100,7 @@ export async function runBatch(rawOpts, overrides = {}) {
     const summary = stage({destDir:bundleDir, runtimeDir, revision})
     assert.equal(summary.revision, revision)
     writeExclusive(join(evidenceDir,'inputs.json'), JSON.stringify(summary,null,2))
-    report = await runSerial(context, summary)
+    report = await runSerial(context, summary, stockOnce)
   } catch (err) {
     errors.push(err)
   }
@@ -114,16 +123,21 @@ export async function runBatch(rawOpts, overrides = {}) {
   return report
 }
 
-async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir,bundleDir,evidenceDir}, summary) {
+async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir,bundleDir,evidenceDir}, summary, stockOnce) {
   // 2. Read-only VM preflight (mapping writeAccess=FALSE, vmrun list, guest COMPUTERNAME/LOCALAPPDATA).
   const vm = await transport.preflightVm()
   assert.equal(vm.machine, 'DSH-CUA-WIN11')
   const guestBaseDir = win32.join(vm.localAppData, 'card031-lab-' + batchId)
-  const tasks = createTaskPlan({ batchId, revision, guestBaseDir, hostEntryRel })
-  assert.deepEqual(tasks.map(t => t.scenario + ':' + t.side), [...AUTHORIZED_SEQUENCE])
+  const full = createTaskPlan({ batchId, revision, guestBaseDir, hostEntryRel })
+  const tasks = stockOnce ? full.slice(0, 1) : full
+  const expectedSequence = stockOnce ? ['clear:S'] : [...AUTHORIZED_SEQUENCE]
+  assert.deepEqual(tasks.map(t => t.scenario + ':' + t.side), expectedSequence)
+  const scope = stockOnce ? { mode: 'stock-once' } : {}
 
   // plan.json written into host bundle dir (reachable from guest via read-only share).
-  writeExclusive(join(bundleDir, 'plan.json'), JSON.stringify({ batchId, revision, tasks: tasks.map(t => ({ index: t.index, taskId: t.taskId, scenario: t.scenario, side: t.side })) }, null, 2) + '\n')
+  const plan = { batchId, revision, ...scope,
+    tasks: tasks.map(({ index, taskId, scenario, side }) => ({ index, taskId, scenario, side })) }
+  writeExclusive(join(bundleDir, 'plan.json'), JSON.stringify(plan, null, 2) + '\n')
 
   const rows = []
   let stoppedAtIndex = null
@@ -132,7 +146,7 @@ async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir
     mkdirSync(taskEvDir, { recursive: true })
     let res
     try {
-      res = await transport.runGuestTask({ taskIndex: task.index + 1, shareBundleDir, guestBaseDir })
+      res = await transport.runGuestTask({ taskIndex: task.index + 1, shareBundleDir, guestBaseDir, stockOnce })
     } catch (error) {
       res = { outerCode: null, runnerErrors: ['TRANSPORT_FAILURE'], stderrTail: error?.code }
     }
@@ -170,12 +184,12 @@ async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir
     if (!taskOk) { stoppedAtIndex = task.index; break }
   }
   return {
-    ok: rows.length === 4 && rows.every(r => r.ok), schema: 'card031-lab-batch/1', batchId, revision,
+    ok: rows.length === tasks.length && rows.every(r => r.ok), schema: 'card031-lab-batch/1', batchId, revision, ...scope,
     sourceArchive: summary.sourceArchive, targetSha256: summary.targetSha256, appAsarSha256: summary.appAsarSha256,
     guestBaseDir, shareBundleDir, bundleDir, evidenceDir,
-    expectedSequence: [...AUTHORIZED_SEQUENCE], completedCount: rows.length,
-    stoppedEarly: rows.length < 4, stoppedAtIndex,
-    notRun: rows.length < 4 ? tasks.slice(rows.length).map(t => t.taskId) : [],
+    expectedSequence, completedCount: rows.length,
+    stoppedEarly: rows.length < tasks.length, stoppedAtIndex,
+    notRun: tasks.slice(rows.length).map(t => t.taskId),
     rows,
     note: 'Transport and cleanup verification only. Task-level end-to-end031 metrics and batchId accounting belong to lead/session.',
   }

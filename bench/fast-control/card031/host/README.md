@@ -10,6 +10,11 @@ No real model, no custom answerer, no `DSH_CUA_CONSENT=allow`, no version spoofi
 - `entry.mjs`: `runEntry` (testable) and top-level `main` (`CARD031_LAB_CONFIG` env pointing to JSON file path or inline JSON; calls `process.exit(exitCode)`).
 - `host.test.mjs`, `electron-offline.test.mjs`: unit and real-Electron offline tests.
 
+## Controller scope (zero-model lab only)
+`lab/run-stock-once.mjs` requires an explicit new `--batch-id`, full `--revision`, pinned `--runtime-dir`, and fresh `--work-dir` / `--evidence-dir`. It dispatches only clear S, once. The guest requires both `-StockOnce` and the matching one-task plan. No side, count, mode, or retry flags. The separate `lab/run-batch.mjs` remains a four-task entry, not a substitute.
+
+`completedCount` counts recorded attempts, not passes. A failed singleton has `stoppedAtIndex: 0` and no unattempted rows. Check the task verdict, both cleanup receipts, and overall `ok` before declaring success.
+
 ## Wire contract with lab (`lab/guest-task.mjs` / controller)
 1. Lab spawns `<root>\DeepSeek Harness.exe` directly from node.exe (not via cmd), env `ELECTRON_RUN_AS_NODE=1`, `DSH_HOME`=`DSH_CUA_HOME`=`root\home`, `DSH_CUA_ENV=vm`, `DSH_INSTALL_ROOT=root`, `DSH_INSTALL_DIR=root\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh`; P sets `DSH_CUA_PATCH=<root>\plus\dev\cua-mcp.patch.yml` (S must NOT set it). Do NOT set `DSH_CUA_CONSENT=allow`. Keep `stdin` piped and open until child exits (`dsh-cua-mcp` unloads Agent on stdin end).
 2. argv ends with `--profile`, `cua-mcp`, and for P `--patch`, `<root>\plus\dev\cua-mcp.patch.yml`. Pass the host entry path (`<root>/bench/fast-control/card031/host/entry.mjs`) via `--expose-internals`.

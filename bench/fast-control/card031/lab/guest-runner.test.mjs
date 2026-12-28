@@ -83,7 +83,7 @@ function makeLocalBundle() {
   return { base, share, guestBase, tasks, cleanup: () => rmSync(base, { recursive: true, force: true }) }
 }
 
-function runPs1(bundle, taskIndex, mode) {
+function runPs1(bundle, taskIndex, mode, stockOnce = false) {
   const script = resolve('bench/fast-control/card031/lab/guest-runner.ps1')
   const nodeExe = resolveNodeExe()
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === k.toUpperCase()))
@@ -93,12 +93,40 @@ function runPs1(bundle, taskIndex, mode) {
     '-BundleShare', bundle.share, '-GuestBaseDir', bundle.guestBase, '-TaskIndex', String(taskIndex),
     '-NodeExe', nodeExe, '-ExpectedMachine', expectedMachine,
     '-GuestScriptRel', 'lab-test/fake-guest.mjs', '-DoctorScriptRel', 'lab-test/fake-doctor.mjs']
+  if (stockOnce) args.push('-StockOnce')
   assert.ok(args.every(a => typeof a === 'string' && a.length > 0))
   const r = spawnSync('powershell.exe', args, { encoding: 'utf8', timeout: 60000, env })
   assert.equal(r.error, undefined)
   try { return { status: r.status, stdout: r.stdout, stderr: r.stderr, ...parseGuestOutput(r.stdout) } }
   catch (e) { throw new Error(e.message + ' status=' + r.status + ' stdout=' + r.stdout + ' stderr=' + r.stderr) }
 }
+
+test('PowerShell 5.1: stock-once requires a matching switch and one exact clear S task before deployment', () => {
+  const b = makeLocalBundle()
+  try {
+    const [first] = b.tasks
+    const plan = { batchId: 'bt1', revision: REV, mode: 'stock-once', tasks: [first] }
+    const save = p => writeFileSync(join(b.share, 'plan.json'), JSON.stringify(p))
+    save(plan)
+    const result = runPs1(b, 1, 'ok', true)
+    assert.equal(result.evidence.taskId, 'c031-bt1-1')
+    assert.equal(result.cleanup.guestExitCode, 0)
+    assert.equal(result.cleanup.baseCleaned, true)
+    for (const [input, index, single] of [
+      [plan, 1, false], [plan, 2, true], [{ ...plan, mode: undefined }, 1, true],
+      [{ ...plan, mode: undefined }, 1, false], [{ ...plan, tasks: b.tasks }, 1, true],
+      [{ ...plan, tasks: b.tasks }, 1, false], [{ ...plan, tasks: first }, 1, true],
+      ...[{ side: 'P' }, { side: 's' }, { scenario: 'delayed' }, { taskId: 'c031-other-1' },
+        { index: 1 }, { index: '0' }, { index: null }].map(change => [
+          { ...plan, tasks: [{ ...first, ...change }] }, 1, true,
+        ]),
+    ]) {
+      save(input)
+      assert.throws(() => runPs1(b, index, 'ok', single), /missing CUA evidence chunks status=1 .*PLAN_REJECTED/s)
+      assert.equal(existsSync(b.guestBase), false)
+    }
+  } finally { b.cleanup() }
+})
 
 test('guest-runner.ps1 on PowerShell 5.1: success path verifies hashes, uses BOM-free input, cleans root & base dir', () => {
   const b = makeLocalBundle()

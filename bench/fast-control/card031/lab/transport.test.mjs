@@ -67,5 +67,12 @@ test('createVmTransport preflightVm is read-only and runGuestTask uses interacti
     assert.equal(res.cleanup.cleaned, true)
     const runCall = calls.at(-1)
     assert.ok(runCall.args.includes('-Interactive') && runCall.args.at(-2) === '-Code')
+    assert.doesNotMatch(runCall.args.at(-1), /-StockOnce/)
+    const single = { stockOnce: true, shareBundleDir: 'C:/Share', guestBaseDir: 'C:/Lab' }
+    const before = calls.length
+    assert.throws(() => tr.runGuestTask({ ...single, taskIndex: 2 }))
+    assert.equal(calls.length, before)
+    tr.runGuestTask({ ...single, taskIndex: 1 })
+    assert.match(calls.at(-1).args.at(-1), /-TaskIndex 1 -StockOnce\n/)
   } finally { fs.rmSync(dir, { recursive: true, force: true }) }
 })

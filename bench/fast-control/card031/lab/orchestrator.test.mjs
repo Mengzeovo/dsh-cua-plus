@@ -3,7 +3,8 @@ import test from 'node:test'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
-import { runBatch } from './orchestrator.mjs'
+import { runBatch, runStockOnce } from './orchestrator.mjs'
+import { parseArgs } from './run-batch.mjs'
 import { DSH_ASAR_SHA256 } from './plan.mjs'
 
 const REV = 'c'.repeat(40)
@@ -122,6 +123,52 @@ test('a refused local receipt cannot erase the first stopped row or overwrite th
     assert.equal(saved.localCleanup.removed, true)
     assert.equal(existsSync(receipt), true)
   } finally { d.cleanup() }
+})
+
+test('lab CLI rejects duplicate, ambiguous and scope-changing flags before any deployment', () => {
+  const args = ['--revision', REV, '--runtime-dir', 'C:/Runtime', '--batch-id', 'b06',
+    '--evidence-dir', 'C:/Evidence', '--work-dir', 'C:/Main/Work']
+  assert.equal(parseArgs(args).batchId, 'b06')
+  for (const extra of [['--batch-id', 'other'], ['--side', 'P'], ['--count', '4'], ['--mode', 'batch'],
+    ['--__proto__', 'ignored'], ['--task-index', '2'], ['--work-dir'], ['--scenario', 'delayed']]) {
+    assert.throws(() => parseArgs([...args, ...extra]))
+  }
+  for (const value of ['--side', '', '  ']) assert.throws(() => parseArgs(['--work-dir', value]))
+})
+
+test('stock-only entry dispatches just clear S once, even on failure, and accounts for cleanup separately', async () => {
+  for (const mode of ['passed', 'wrong-identity', 'leftover', 'lost-transport']) {
+    const d = makeDirs(), calls = []
+    const batchId = 'b06'
+    const expected = { index: 0, taskId: 'c031-b06-1', scenario: 'clear', side: 'S' }
+    const transport = {
+      async preflightVm() { return { machine: 'DSH-CUA-WIN11', localAppData: 'C:/Lab' } },
+      async runGuestTask({ taskIndex, stockOnce }) {
+        const plan = JSON.parse(readFileSync(join(d.workDir, 'bundle', 'plan.json'), 'utf8'))
+        calls.push({ taskIndex, stockOnce, plan })
+        if (mode === 'lost-transport') throw new Error('transport failed')
+        const result = resultFor(expected, batchId)
+        if (mode === 'wrong-identity') result.evidence.labReceipt.launch.pid++
+        if (mode === 'leftover') result.cleanup.remaining = [100]
+        return result
+      },
+    }
+    try {
+      const r = await runStockOnce({ ...d, batchId, revision: REV, runtimeDir: 'mock' }, {
+        transport, preflightLocal() {}, stageBundle: ({ destDir, revision }) => mockStage(destDir, revision),
+      })
+      assert.deepEqual(calls, [{ taskIndex: 1, stockOnce: true, plan: { batchId, revision: REV, mode: 'stock-once', tasks: [expected] } }])
+      assert.deepEqual(r.expectedSequence, ['clear:S'])
+      assert.equal(r.mode, 'stock-once')
+      assert.equal(r.completedCount, 1)
+      assert.equal(r.ok, mode === 'passed')
+      assert.equal(r.stoppedAtIndex, mode === 'passed' ? null : 0)
+      assert.deepEqual(r.notRun, [])
+      assert.equal(r.localCleanup.removed, true)
+      assert.equal(existsSync(d.workDir), false)
+      assert.deepEqual(JSON.parse(readFileSync(join(d.evidenceDir, 'batch-summary.json'), 'utf8')), r)
+    } finally { d.cleanup() }
+  }
 })
 
 test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and records all evidence', async () => {
