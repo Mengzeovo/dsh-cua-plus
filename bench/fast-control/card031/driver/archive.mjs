@@ -22,6 +22,7 @@ export function archivePlan(revision, { repo, commonDir, branch, head, mergeBase
     'upstream/computer-use/cua-windows', card, 'bench/rc4/host/guard.mjs',
     'bench/harness/desktop.mjs', 'bench/rc4/host/runtime.mjs',
     'bench/fast-control/forms-host/window.mjs', 'bench/fast-control/forms/receipt.mjs',
+    'bench/rc4/host/plus.mjs', 'bench/rc4/host/scenarios.mjs', 'bench/rc4/abba/plan.mjs',
     'bench/fast-control/end-to-end031']
 }
 
@@ -37,7 +38,7 @@ export function exportMain(revision) {
     'driver/guest.mjs', 'driver/probe.ps1', 'target/Card031.cs', 'receipt.mjs', 'host/entry.mjs']) {
     git('cat-file', '-e', `${revision}:${card}/${file}`)
   }
-  git('diff', '--quiet', revision, '--', card)
+  git('diff', '--quiet', revision, '--', card, 'bench/fast-control/end-to-end031', 'bench/rc4', 'bench/harness/desktop.mjs')
   const data = execFileSync('git', command, { cwd: repo, windowsHide: true, maxBuffer: 128 * 1024 * 1024 })
   const output = mkdtempSync(join(tmpdir(), 'card031-'))
   const manifest = { revision, base, archive: createHash('sha256').update(data).digest('hex'), inputs: command.slice(4) }

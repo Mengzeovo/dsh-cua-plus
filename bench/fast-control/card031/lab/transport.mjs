@@ -99,6 +99,7 @@ export function createVmTransport({ labDir = DEFAULT_LAB_DIR, vmxPath = join(lab
       ].join('\n')
       const out = runGuestCode(code)
       const parsed = parseGuestOutput(out.stdout)
+      if (!/^RUNNER-PROC-EXIT:0\s*$/m.test(out.stdout)) parsed.runnerErrors.push('RUNNER_EXIT_MISSING_OR_FAILED')
       return { ...parsed, outerCode: out.code, stderrTail: out.stderr.slice(-2000), stdoutTail: out.stdout.slice(-4000) }
     },
   }

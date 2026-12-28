@@ -25,7 +25,7 @@ export function validateBatchId(batchId) {
 
 export function assertHostEntryRel(rel = DEFAULT_HOST_ENTRY) {
   assert.equal(typeof rel, 'string')
-  assert.ok(!win32.isAbsolute(rel) && !rel.includes('..') && rel.endsWith('.mjs') && !/^[a-zA-Z]:/.test(rel), 'hostEntryRel must be safe relative .mjs')
+  assert.equal(rel, DEFAULT_HOST_ENTRY, 'hostEntryRel must be the reviewed host')
   return rel
 }
 

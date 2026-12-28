@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
+import { spawn } from 'node:child_process'
 import { EventEmitter } from 'node:events'
 import { PassThrough, Writable } from 'node:stream'
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join, win32 } from 'node:path'
 import test from 'node:test'
-import { runGuestTask } from './guest-task.mjs'
+import { defaultSampleCardProcesses, defaultVerifyNoRemainingProcesses, runGuestTask } from './guest-task.mjs'
 import { RC4_ASAR_SHA256 } from './plan.mjs'
 
 const hex = n => String(n).repeat(64).slice(0, 64)
@@ -87,6 +88,8 @@ function setup(options = {}) {
       assert.equal(hostCfg.pins.side, side)
       assert.equal('DSH_CUA_PATCH' in opts.env, side === 'P')
       assert.equal(opts.env.DSH_CUA_CONSENT, 'elicit')
+      assert.equal(opts.env.PNPM_CONFIG_OFFLINE, 'true')
+      assert.equal(opts.env.USERPROFILE, win32.join(opts.cwd, 'home'))
       let launched = false
       const sendHost = m => { if (!c.exited) c.stdout.write(JSON.stringify(m) + '\n') }
       c.on('stdinMessage', () => {})
@@ -306,4 +309,14 @@ test('cleanup remaining process or unverified report cleanup makes receipt fail 
     const r = await runGuestTask(s2.input, s2.overrides)
     assert.equal(r.ok, false)
   } finally { s2.cleanup() }
+})
+test('PowerShell 5.1 empty process lists stay flat, without enumerating a real desktop', async () => {
+  const isolated = (exe, args, opts) => {
+    const encode = args.at(-1).split('ConvertTo-Json').at(-1)
+    assert.match(encode, /^ -InputObject [()$a-z,]+ -Compress$/)
+    return spawn(exe, [...args.slice(0, -1), '$rows=@();ConvertTo-Json' + encode], opts)
+  }
+  assert.deepEqual(await defaultSampleCardProcesses(isolated, process.env), [])
+  const result = await defaultVerifyNoRemainingProcesses(isolated, process.env, {root:'test',selfPid:1})
+  assert.equal(result.verified,true)
 })

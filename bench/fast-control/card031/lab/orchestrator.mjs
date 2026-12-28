@@ -1,38 +1,76 @@
 import assert from 'node:assert/strict'
-import { mkdirSync, writeFileSync, existsSync } from 'node:fs'
-import { join, win32 } from 'node:path'
-import { pathToFileURL } from 'node:url'
+import { mkdirSync, writeFileSync, existsSync, realpathSync, rmSync, rmdirSync } from 'node:fs'
+import { join, win32, resolve } from 'node:path'
+import { judgeReceipt } from '../receipt.mjs'
 import { preflightLocal, stageBundle } from './bundle.mjs'
 import { createTaskPlan, validateBatchId, assertHostEntryRel } from './plan.mjs'
 import { createVmTransport, mapToReadOnlyShare } from './transport.mjs'
 
-export const AUTHORIZED_SEQUENCE = Object.freeze(['clear:S', 'clear:P', 'delayed:P', 'delayed:S'])
+const AUTHORIZED_SEQUENCE = Object.freeze(['clear:S', 'clear:P', 'delayed:P', 'delayed:S'])
 
 function writeExclusive(filePath, data) {
   assert.ok(!existsSync(filePath), 'refuse overwrite: ' + filePath)
   writeFileSync(filePath, data, { flag: 'wx', encoding: 'utf8' })
 }
 
-// Serial 4-task controller: preflightLocal (zero VM) -> bundle -> read-only VM preflight -> 4 serial runs, stop on first failure.
+function checkReceipt(task, bundle, ev) {
+  const lab = ev.labReceipt, host = ev.hostResult
+  const { taskId, scenario, side, revision, batchId } = task
+  assert.equal(ev.taskId, taskId)
+  assert.ok(lab.ok && host.ok && lab.outerTimedOut === false && lab.cleanup.verified)
+  assert.equal(lab.timings.hostExitCode, 0)
+  assert.equal(host.batchId, batchId)
+  assert.equal(lab.batchId, batchId)
+  assert.deepEqual(lab.report, host.report)
+  const { report } = host, { launch } = lab
+  assert.ok(report.verified === true && report.cleanup.verified === true)
+  assert.equal(lab.pins.files.archive, bundle.sourceArchive)
+  assert.equal(lab.pins.files.target, bundle.targetSha256)
+  assert.equal(lab.pins.files.asar, bundle.appAsarSha256)
+  assert.deepEqual([report.taskId, report.scenario, report.side, report.revision], [taskId, scenario, side, revision])
+  for (const k of ['taskId', 'scenario', 'pid', 'start', 'windowId']) assert.equal(report.target[k], launch[k])
+  assert.match(launch.start, /^[1-9][0-9]*$/)
+  assert.deepEqual(report.calls.map(c => c.name), ['cua_run_code', side === 'P' ? 'cua_fast_form' : 'cua_run_code'])
+  const events = ev.eventsText.trim().split(/\r?\n/).map(line => JSON.parse(line))
+  assert.deepEqual(events, report.events)
+  const verdict = judgeReceipt({ ...launch, taskId, scenario, appHandle: report.target.appHandle, events, observations: report.observations })
+  assert.equal(verdict.verified, true)
+}
+
+// Reject locally before creating anything or contacting the VM. Only own a previously absent staging path.
 export async function runBatch(rawOpts, overrides = {}) {
-  const { revision, runtimeDir, plusDir, mainRepo, workDir, evidenceDir } = rawOpts
+  const { revision, runtimeDir, mainRepo, workDir, evidenceDir } = rawOpts
   const batchId = validateBatchId(rawOpts.batchId ?? 'c031-batch-1')
   const hostEntryRel = assertHostEntryRel(rawOpts.hostEntryRel)
-  assert.ok(typeof workDir === 'string' && workDir, 'workDir required')
-  assert.ok(typeof evidenceDir === 'string' && evidenceDir, 'evidenceDir required')
-
-  // 1. Local read-only preflight FIRST: wrong/missing runtimeDir or incomplete plusDir rejects with ZERO transport calls.
-  const local = (overrides.preflightLocal ?? preflightLocal)({ runtimeDir, plusDir, revision })
-
-  const transport = overrides.transport ?? createVmTransport({
-    labDir: rawOpts.labDir, vmxPath: rawOpts.vmxPath, mainRepo, shareRoot: rawOpts.shareRoot,
-    ...(overrides.spawnSyncImpl ? { spawnSyncImpl: overrides.spawnSyncImpl } : {}),
-  })
+  ;(overrides.preflightLocal ?? preflightLocal)({ runtimeDir, revision })
   const stage = overrides.stageBundle ?? stageBundle
-  const bundleDir = join(workDir, 'bundle')
-  const summary = stage({ repo: mainRepo, destDir: bundleDir, runtimeDir, plusDir, revision, targetExe: rawOpts.targetExe })
-  assert.equal(summary.revision, revision)
+  const transport = overrides.transport ?? createVmTransport({ mainRepo })
+  const bundleDir = resolve(workDir, 'bundle')
+  const shareBundleDir = mapToReadOnlyShare(mainRepo, bundleDir)
+  assert.ok(!existsSync(evidenceDir) && !existsSync(workDir), 'use new evidence and work directories')
+  mkdirSync(evidenceDir, {recursive:true})
+  mkdirSync(workDir, {recursive:true})
+  assert.equal(realpathSync(workDir), resolve(workDir))
+  const context = {revision,batchId,hostEntryRel,transport,shareBundleDir,bundleDir,evidenceDir}
+  try {
+    const summary = stage({destDir:bundleDir, runtimeDir, revision})
+    assert.equal(summary.revision, revision)
+    writeExclusive(join(evidenceDir,'inputs.json'), JSON.stringify(summary,null,2))
+    return await runSerial(context, summary)
+  } catch (err) {
+    writeExclusive(join(evidenceDir,'stopped.json'), JSON.stringify({batchId, revision, reason: err.code ?? err.name}))
+    throw err
+  } finally {
+    if (existsSync(bundleDir)) {
+      assert.equal(realpathSync(bundleDir), bundleDir)
+      rmSync(bundleDir,{recursive:true})
+    }
+    rmdirSync(workDir)
+    writeExclusive(join(evidenceDir,'local-cleanup.json'), JSON.stringify({batchId, removed:!existsSync(workDir)}))
+  }
+}
 
+async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir,bundleDir,evidenceDir}, summary) {
   // 2. Read-only VM preflight (mapping writeAccess=FALSE, vmrun list, guest COMPUTERNAME/LOCALAPPDATA).
   const vm = await transport.preflightVm()
   assert.equal(vm.machine, 'DSH-CUA-WIN11')
@@ -42,8 +80,6 @@ export async function runBatch(rawOpts, overrides = {}) {
 
   // plan.json written into host bundle dir (reachable from guest via read-only share).
   writeExclusive(join(bundleDir, 'plan.json'), JSON.stringify({ batchId, revision, tasks: tasks.map(t => ({ index: t.index, taskId: t.taskId, scenario: t.scenario, side: t.side })) }, null, 2) + '\n')
-  const shareBundleDir = mapToReadOnlyShare(mainRepo, bundleDir, rawOpts.shareRoot)
-  mkdirSync(evidenceDir, { recursive: true })
 
   const rows = []
   let stoppedAtIndex = null
@@ -52,14 +88,14 @@ export async function runBatch(rawOpts, overrides = {}) {
     mkdirSync(taskEvDir, { recursive: true })
     const res = await transport.runGuestTask({ taskIndex: task.index + 1, shareBundleDir, guestBaseDir })
     const ev = res.evidence ?? {}, cl = res.cleanup ?? {}
-    if (ev.taskId && ev.taskId !== task.taskId) throw new Error('EVIDENCE_TASK_MISMATCH:' + ev.taskId)
-    assert.equal(cl.taskId, task.taskId, 'CLEANUP_TASK_ID_MISMATCH')
-    const remaining = Array.isArray(cl.remaining) ? cl.remaining : ['UNKNOWN_REMAINING']
-    const cleanupOk = cl.cleaned === true && remaining.length === 0 && cl.dailyUntouched !== false
-    const receiptOk = ev.labReceipt?.ok === true
+    let receiptOk = false
+    try { checkReceipt(task, summary, ev); receiptOk = true } catch { /* Save failed raw evidence before stopping. */ }
     const hostResultOk = ev.hostResult?.ok === true
-    const taskOk = receiptOk && hostResultOk && cleanupOk && res.runnerErrors.length === 0
-
+    const remaining = Array.isArray(cl.remaining) ? cl.remaining : ['UNKNOWN_REMAINING']
+    const cleanupOk = cl.taskId === task.taskId && cl.batchId === batchId && cl.cleaned === true &&
+      remaining.length === 0 && cl.dailyUntouched === true && cl.baseCleaned === true
+    const taskOk = receiptOk && hostResultOk && cleanupOk && res.outerCode === 0 && cl.guestExitCode === 0 && !res.runnerErrors.length
+    writeExclusive(join(taskEvDir, 'transport.json'), JSON.stringify({code:res.outerCode, errors:res.runnerErrors}))
     writeExclusive(join(taskEvDir, 'lab-receipt.json'), JSON.stringify(ev.labReceipt ?? null, null, 2) + '\n')
     writeExclusive(join(taskEvDir, 'host-result.json'), JSON.stringify(ev.hostResult ?? null, null, 2) + '\n')
     writeExclusive(join(taskEvDir, 'events.jsonl'), ev.eventsText ?? '')
@@ -68,7 +104,7 @@ export async function runBatch(rawOpts, overrides = {}) {
       index: task.index, taskId: task.taskId, scenario: task.scenario, side: task.side,
       ok: taskOk, receiptOk, hostResultOk, cleanupOk,
       outerTimedOut: ev.labReceipt?.outerTimedOut ?? null,
-      hostExitCode: ev.labReceipt?.hostExitCode ?? cl.guestExitCode ?? null,
+      hostExitCode: ev.labReceipt?.timings?.hostExitCode ?? null,
       elapsedMs: ev.labReceipt?.report?.elapsedMs ?? null,
       guestDurationMs: cl.guestDurationMs ?? null,
       parentDurations: ev.labReceipt?.timings?.durations ?? null,

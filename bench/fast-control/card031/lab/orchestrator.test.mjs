@@ -8,6 +8,33 @@ import { RC4_ASAR_SHA256 } from './plan.mjs'
 
 const REV = 'c'.repeat(40)
 
+function resultFor(task, batchId) {
+  const { taskId, scenario, side } = task
+  const launch = {taskId,scenario,pid:200,start:'456',windowId:'761'}
+  const target = {...launch,appHandle:'card'}
+  const fields = {编号:'',备注:'',标题:''}, events = [], observations = []
+  let receipt = null
+  function event(kind, writes, more) {
+    events.push({...launch,seq:events.length+1,at:events.length*3000,kind,receipt,fields:{...fields},...more})
+    if(writes!=null) observations.push({...target,fields:{...fields},writes,receipt})
+  }
+  if(scenario==='delayed')fields.标题=null
+  event('shown',scenario==='delayed'?0:null); fields.标题='';event('ready',0)
+  for(const [i,field] of Object.keys(fields).entries()){
+    const value=fields[field]=['R031-01-','N031-02-','T031-03-'][i]+taskId
+    event('write',i+1,{field,value})
+  }
+  event('confirm',null,{button:'确认'});receipt='OK-R031-'+taskId
+  event('receipt',4,{value:receipt}); event('closed')
+  const calls=[{name:'cua_run_code'},{name:side==='S'?'cua_run_code':'cua_fast_form'}]
+  const report={...task,revision:REV,verified:true,cleanup:{verified:true},target,observations,events,calls}
+  const files={archive:'1'.repeat(64),target:'2'.repeat(64),asar:RC4_ASAR_SHA256}
+  const labReceipt={ok:true,batchId,pins:{files},outerTimedOut:false,report,launch,cleanup:{verified:true},timings:{hostExitCode:0}}
+  return {outerCode:0,runnerErrors:[],evidence:{taskId,labReceipt,hostResult:{batchId,ok:true,report},eventsText:events.map(e=>JSON.stringify(e)).join('\n')},
+    cleanup:{batchId,taskId,cleaned:true,remaining:[],dailyUntouched:true,baseCleaned:true,guestExitCode:0}}
+}
+
+
 function makeDirs() {
   const base = mkdtempSync(join(tmpdir(), 'c031-orch-'))
   const mainRepo = join(base, 'main')
@@ -46,17 +73,14 @@ test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and 
         seen.push(t.scenario + ':' + t.side)
         assert.ok(guestBaseDir.endsWith('card031-lab-b02'))
         assert.ok(shareBundleDir.startsWith('\\\\vmware-host\\Shared Folders\\plus\\'))
-        return {
-          evidence: { taskId: t.taskId, labReceipt: { ok: true, outerTimedOut: false, report: { verified: true, elapsedMs: 1200 } }, hostResult: { ok: true }, eventsText: '{"ok":1}\n' },
-          cleanup: { taskId: t.taskId, cleaned: true, remaining: [], dailyUntouched: true, baseCleaned: true, guestExitCode: 0, guestDurationMs: 2500 },
-          runnerErrors: [],
-        }
+        return resultFor(t, 'b02')
       },
     }
     const r = await runBatch({ revision: REV, runtimeDir: 'mock-rt', plusDir: 'mock-plus', mainRepo: d.mainRepo, workDir: d.workDir, evidenceDir: d.evidenceDir, batchId: 'b02' },
       { transport, preflightLocal: () => ({ appAsar: RC4_ASAR_SHA256 }), stageBundle: ({ destDir, revision }) => mockStage(destDir, revision) })
     assert.deepEqual(seen, ['clear:S', 'clear:P', 'delayed:P', 'delayed:S'])
     assert.equal(r.ok, true)
+    assert.equal(existsSync(d.workDir), false)
     assert.equal(r.completedCount, 4)
     assert.equal(r.stoppedEarly, false)
     assert.deepEqual(r.notRun, [])
@@ -70,7 +94,7 @@ test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and 
   } finally { d.cleanup() }
 })
 
-for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout']) {
+for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', 'missing-hash', 'stale-events', 'wrong-start', 'outer-code']) {
   test('runBatch stops immediately without retry on failure mode: ' + mode, async () => {
     const d = makeDirs()
     try {
@@ -83,11 +107,17 @@ for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout']) 
           const tids = ['c031-b03-1', 'c031-b03-2', 'c031-b03-3', 'c031-b03-4']
           const id = tids[taskIndex - 1]
           const fail = taskIndex === failAt
-          return {
-            evidence: { taskId: id, labReceipt: { ok: !(fail && mode !== 'leftover-process'), outerTimedOut: fail && mode === 'outer-timeout', report: { verified: !(fail && mode === 'unverified-receipt') } }, hostResult: { ok: !(fail && mode === 'unverified-receipt') }, eventsText: '' },
-            cleanup: { taskId: id, cleaned: !(fail && mode === 'leftover-process'), remaining: fail && mode === 'leftover-process' ? [1234] : [], dailyUntouched: true, guestExitCode: 1 },
-            runnerErrors: [],
+          const result = resultFor({taskId:id,side:fail?'P':'S',scenario:'clear'}, 'b03')
+          if (fail) {
+            if(mode==='unverified-receipt') result.evidence.hostResult.report.verified=false
+            if(mode==='leftover-process') result.cleanup.remaining=[1234]
+            if(mode==='outer-timeout') result.evidence.labReceipt.outerTimedOut=true
+            if(mode==='missing-hash') delete result.cleanup.dailyUntouched
+            if(mode==='stale-events') result.evidence.eventsText='{}'
+            if(mode==='wrong-start') result.evidence.hostResult.report.target.start='999'
+            if(mode==='outer-code') result.outerCode=1
           }
+          return result
         },
       }
       const r = await runBatch({ revision: REV, runtimeDir: 'mock-rt', plusDir: 'mock-plus', mainRepo: d.mainRepo, workDir: d.workDir, evidenceDir: d.evidenceDir, batchId: 'b03' },

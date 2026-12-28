@@ -56,13 +56,14 @@ function Emit-Base64Chunks([string]$Text) {
 
 if ($TaskIndex -lt 1 -or $TaskIndex -gt 4) { throw "TaskIndex out of range: $TaskIndex" }
 $expectedOrder = @(@('clear','S'), @('clear','P'), @('delayed','P'), @('delayed','S'))
-$plan = Get-Content -LiteralPath (Join-Path $BundleShare 'plan.json') -Raw | ConvertFrom-Json
+$plan = Get-Content -LiteralPath (Join-Path $BundleShare 'plan.json') -Raw -Encoding UTF8 | ConvertFrom-Json
 if (@($plan.tasks).Count -ne 4) { throw "Plan must have exactly 4 tasks" }
 $task = @($plan.tasks)[$TaskIndex - 1]
 if ($task.scenario -ne $expectedOrder[$TaskIndex - 1][0] -or $task.side -ne $expectedOrder[$TaskIndex - 1][1]) { throw "Plan order mismatch at index $TaskIndex" }
 if ($task.taskId -notmatch '^[a-zA-Z0-9_-]{1,64}$') { throw "Bad taskId" }
 $root = Join-Path $GuestBaseDir ('card031-' + $task.taskId)
 if (Test-Path -LiteralPath $root) { throw "Fresh root already exists: $root" }
+if (Test-Path -LiteralPath $GuestBaseDir) { throw 'New guest base required' }
 $before = Original-Hashes
 $sw = [System.Diagnostics.Stopwatch]::StartNew()
 $guestExit = $null
@@ -76,7 +77,7 @@ try {
   New-Item -ItemType Directory -Path $root | Out-Null
   $root = (Resolve-Path -LiteralPath $root).ProviderPath
   foreach ($f in @('source.tar', 'manifest.json')) { Copy-Item -LiteralPath (Join-Path $BundleShare $f) -Destination (Join-Path $root $f) }
-  $srcManifest = Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json
+  $srcManifest = Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if ((Get-Sha (Join-Path $root 'source.tar')) -ne $srcManifest.archive) { throw "source.tar sha mismatch" }
   if ($srcManifest.revision -ne $plan.revision) { throw "source manifest revision mismatch" }
   $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
@@ -84,11 +85,16 @@ try {
   $tarCode = Invoke-Native $tarExe @('-xf', (Join-Path $root 'source.tar'), '-C', $root) $root
   if ($tarCode -ne 0) { throw "tar extract failed: $tarCode" }
   Copy-Item -LiteralPath (Join-Path $BundleShare 'Card031.exe') -Destination (Join-Path $root 'Card031.exe')
-  $bm = Get-Content -LiteralPath (Join-Path $BundleShare 'bundle-manifest.json') -Raw | ConvertFrom-Json
+  $bm = Get-Content -LiteralPath (Join-Path $BundleShare 'bundle-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   if ((Get-Sha (Join-Path $root 'Card031.exe')) -ne $bm.targetSha256) { throw "Card031.exe sha mismatch" }
   if ($bm.revision -ne $plan.revision) { throw "bundle revision mismatch" }
   Copy-Item -LiteralPath (Join-Path $BundleShare 'plus') -Destination (Join-Path $root 'plus') -Recurse
-  $rtManifest = Get-Content -LiteralPath (Join-Path $BundleShare 'runtime-manifest.json') -Raw | ConvertFrom-Json
+  if ($bm.sourceArchive -ne $srcManifest.archive) { throw 'Source digest mismatch' }
+  if (-not $bm.plusFiles) { throw 'Missing Plus manifest' }
+  foreach ($prop in $bm.plusFiles.PSObject.Properties) {
+    if ((Get-Sha (Join-Path (Join-Path $root 'plus') $prop.Name)) -ne $prop.Value) { throw 'Plus hash mismatch' }
+  }
+  $rtManifest = Get-Content -LiteralPath (Join-Path $BundleShare 'runtime-manifest.json') -Raw -Encoding UTF8 | ConvertFrom-Json
   $rtProps = $rtManifest.PSObject.Properties
   foreach ($prop in $rtProps) {
     $rel = [string]$prop.Name -replace '/', '\'
@@ -108,7 +114,7 @@ try {
   $inputObj = @{
     taskId = $task.taskId; side = $task.side; scenario = $task.scenario;
     batchId = $plan.batchId; revision = $plan.revision; root = $root;
-    doctor = (Get-Content -LiteralPath (Join-Path $root 'doctor.json') -Raw | ConvertFrom-Json);
+    doctor = (Get-Content -LiteralPath (Join-Path $root 'doctor.json') -Raw -Encoding UTF8 | ConvertFrom-Json);
     expectedFiles = @{ archive = $bm.sourceArchive; target = $bm.targetSha256; electronExe = $bm.electronExeSha256; asar = $bm.appAsarSha256 };
     signalTimeoutMs = 45000;
     hostEntryRel = 'bench/fast-control/card031/host/entry.mjs'
@@ -123,8 +129,8 @@ try {
   $evEvents = Join-Path $root 'events.jsonl'
   $ev = @{
     taskId = $task.taskId;
-    labReceipt = $(if (Test-Path -LiteralPath $evRoot) { Get-Content -LiteralPath $evRoot -Raw | ConvertFrom-Json } else { $null });
-    hostResult = $(if (Test-Path -LiteralPath $evHost) { Get-Content -LiteralPath $evHost -Raw | ConvertFrom-Json } else { $null });
+    labReceipt = $(if (Test-Path -LiteralPath $evRoot) { Get-Content -LiteralPath $evRoot -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null });
+    hostResult = $(if (Test-Path -LiteralPath $evHost) { Get-Content -LiteralPath $evHost -Raw -Encoding UTF8 | ConvertFrom-Json } else { $null });
     eventsText = $(if (Test-Path -LiteralPath $evEvents) { [System.IO.File]::ReadAllText($evEvents) } else { $null });
   }
   $stPath = Join-Path $root 'guest-stdout.log'
@@ -155,6 +161,7 @@ try {
   if (-not (Test-Path -LiteralPath $GuestBaseDir)) { $baseCleaned = $true }
   $after = Original-Hashes
   $dailyUntouched = (($before | ConvertTo-Json -Compress) -eq ($after | ConvertTo-Json -Compress))
+  if ($ExpectedMachine -eq 'DSH-CUA-WIN11' -and $before.Values -contains $null) { $dailyUntouched = $false }
   $end = @{ taskId = $task.taskId; batchId = $plan.batchId; remaining = @($remainingIds); cleaned = $cleaned; baseCleaned = $baseCleaned; dailyUntouched = $dailyUntouched; guestExitCode = $guestExit; guestDurationMs = [int64]$sw.ElapsedMilliseconds }
   Write-Output ('END:' + ($end | ConvertTo-Json -Compress))
 }

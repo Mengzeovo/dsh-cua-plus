@@ -73,26 +73,29 @@ export async function startHostRuntime({
   }
 }
 
-// Function API (also usable by tests or lab wrappers supplying their own onReady callback).
-export async function runHostTask({
-  pins, doctor, onReady, root, side, scenario, taskId, env = process.env,
-  loadApis, checkReg, prepare,
-}) {
-  const runtime = await startHostRuntime({ root, side, pins, doctor, env, loadApis, checkReg, prepare })
-  const runStartAt = performance.now()
+// Shared by the stdio entry and offline contract tests. Boot, approval and run share one signal.
+export async function runHostTask({ onReady, startHost = startHostRuntime, ...config }) {
+  const signal = AbortSignal.timeout(SIGNAL_TIMEOUT_MS)
+  let runtime
+  try { runtime = await startHost(config) }
+  catch (error) { error.stage = error.hostStage ?? 'prepare'; throw error }
+  let runStartAt = null, report = null, failure = null
   try {
-    const rawLaunch = await onReady({ hostPid: process.pid })
-    const launch = validateLaunch(rawLaunch, { taskId, scenario })
-    const report = await runtime.runOnce({ ctx: runtime.ctx, agent: runtime.agent, signal: AbortSignal.timeout(SIGNAL_TIMEOUT_MS), launch })
-    const runEndAt = performance.now()
-    const cleanupClock = await runtime.dispose()
-    return { report, registration: runtime.registration, dshVersion: runtime.dshVersion,
-      batchId: pins.batchId ?? null,
-      hostClock: { runStartAt, runEndAt, ...cleanupClock, note: 'performance.now() in host process; not external process exit time' } }
-  } catch (error) {
-    const runEndAt = performance.now()
-    const cleanupClock = await runtime.dispose().catch(() => ({}))
-    error.hostClock = { runStartAt, runEndAt, ...cleanupClock, note: 'performance.now() in host process; not external process exit time' }
-    throw error
+    signal.throwIfAborted()
+    const rawLaunch = await onReady({ hostPid: process.pid, signal })
+    const launch = validateLaunch(rawLaunch, config)
+    signal.throwIfAborted()
+    runStartAt = performance.now()
+    report = await runtime.runOnce({ ctx: runtime.ctx, agent: runtime.agent, signal, launch })
+    signal.throwIfAborted()
+  } catch (error) { failure = error }
+  const runEndAt = performance.now()
+  const cleanup = await runtime.dispose()
+  const hostClock = { runStartAt, runEndAt, ...cleanup, note: 'performance.now() in host process; not external process exit time' }
+  if (failure) {
+    failure.stage ??= runStartAt == null ? 'launch' : 'run'
+    failure.hostClock = hostClock
+    throw failure
   }
+  return { report, registration: runtime.registration, dshVersion: runtime.dshVersion, batchId: config.pins.batchId ?? null, hostClock }
 }

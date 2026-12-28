@@ -33,7 +33,6 @@ test('preflightLocal rejects missing or non-rc.4 runtimeDir locally', () => {
   } finally { t.cleanup() }
 })
 
-function writeTarget(dir) { const p = join(dir, 'target-src-' + Math.random().toString(16).slice(2) + '.exe'); writeFileSync(p, 'MZ fake target'); return p }
 
 test('stageBundle uses exportMain(revision) manifest only, verifies tar hash, assembles target+plus+manifest', () => {
   const t = fakeTree()
@@ -55,9 +54,18 @@ test('stageBundle uses exportMain(revision) manifest only, verifies tar hash, as
       return { runtimeDir: t.runtimeDir, root, filesCopied: 1, appAsar: fakeAsarSha, electronExe: '3'.repeat(64) }
     }
     const preflightImpl = () => ({ helperConfig: '4'.repeat(64), appAsar: fakeAsarSha })
-    const summary = stageBundle({ repo: t.dir, destDir, runtimeDir: t.runtimeDir, plusDir: t.plusDir, revision: REV, targetExe: writeTarget(t.dir), exportImpl: fakeExport, preflightImpl, copyRuntimeImpl })
+    const buildImpl = ({src}) => {
+      mkdirSync(join(src, 'bench/fast-control/card031/lab'), { recursive: true })
+      writeFileSync(join(src, 'bench/fast-control/card031/lab/guest-runner.ps1'), 'runner')
+      for (const rel of plusPayload) { mkdirSync(dirname(join(src, rel)), { recursive: true }); writeFileSync(join(src, rel), 'sealed:' + rel) }
+      writeFileSync(join(src, 'Card031.exe'), 'fixture')
+    }
+    const summary = stageBundle({ repo: t.dir, destDir, buildImpl, runtimeDir: t.runtimeDir, plusDir: t.plusDir, revision: REV, exportImpl: fakeExport, preflightImpl, copyRuntimeImpl })
     assert.equal(summary.revision, REV)
     assert.equal(summary.base, BASE)
+    assert.equal(readFileSync(join(destDir, 'guest-runner.ps1'), 'utf8'), 'runner')
+    assert.equal(readFileSync(join(destDir, 'plus/lib/windows.js'), 'utf8'), 'sealed:lib/windows.js')
+    assert.equal(summary.plusFiles['lib/windows.js'], sha256File(join(destDir,'plus/lib/windows.js')))
     assert.equal(sha256File(join(destDir, 'source.tar')), summary.sourceArchive)
     assert.ok(existsSync(join(destDir, 'manifest.json')))
     assert.ok(existsSync(join(destDir, 'bundle-manifest.json')))
@@ -65,7 +73,7 @@ test('stageBundle uses exportMain(revision) manifest only, verifies tar hash, as
     for (const rel of plusPayload) assert.ok(existsSync(join(destDir, 'plus', rel)))
     assert.equal(summary.plusFileCount, plusPayload.length)
 
-    assert.throws(() => stageBundle({ repo: t.dir, destDir: join(t.dir, 'b2'), runtimeDir: t.runtimeDir, plusDir: t.plusDir, revision: REV, targetExe: writeTarget(t.dir), preflightImpl, copyRuntimeImpl,
+    assert.throws(() => stageBundle({ repo: t.dir, destDir: join(t.dir, 'b2'), runtimeDir: t.runtimeDir, plusDir: t.plusDir, revision: REV, preflightImpl, copyRuntimeImpl,
       exportImpl: r => { const e = fakeExport(r); const m = JSON.parse(readFileSync(join(e.output, 'manifest.json'), 'utf8')); m.revision = 'b'.repeat(40); writeFileSync(join(e.output, 'manifest.json'), JSON.stringify(m)); return e } }), /EXPORT_REVISION_MISMATCH/)
   } finally { t.cleanup() }
 })
@@ -75,7 +83,7 @@ test('stageBundle default exportMain refuses dirty or non-HEAD revision (no BASE
   const t = fakeTree()
   try {
     const preflightImpl = () => ({ helperConfig: '4'.repeat(64) })
-    assert.throws(() => stageBundle({ repo: t.dir, destDir: join(t.dir, 'real-exp'), runtimeDir: t.runtimeDir, plusDir: t.plusDir, revision: REV, targetExe: writeTarget(t.dir), preflightImpl }))
+    assert.throws(() => stageBundle({ repo: t.dir, destDir: join(t.dir, 'real-exp'), runtimeDir: t.runtimeDir, plusDir: t.plusDir, revision: REV, preflightImpl }))
   } finally { t.cleanup() }
 })
 

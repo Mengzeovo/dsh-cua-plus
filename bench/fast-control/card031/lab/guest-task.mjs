@@ -1,30 +1,19 @@
 import assert from 'node:assert/strict'
 import { spawn as nodeSpawn } from 'node:child_process'
-import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync, renameSync, unlinkSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
 import { checkDoctor } from '../../../rc4/host/guard.mjs'
 import { createMcpStdioClient } from './mcp-stdio.mjs'
 import { createCardElicitMatcher } from './elicit.mjs'
-import { OUTER_SIGNAL_MS, RC4_ASAR_SHA256 } from './plan.mjs'
-
-const DEFAULT_HOST_ENTRY = 'bench/fast-control/card031/host/entry.mjs'
+import { offlineEnv } from '../../../rc4/host/plus.mjs'
+import { atomicWriteJson } from '../host/host.mjs'
+import { OUTER_SIGNAL_MS, RC4_ASAR_SHA256, assertHostEntryRel } from './plan.mjs'
 const PINS_PROBE_REL = 'bench/fast-control/card031/lab/pins-probe.mjs'
 const PRELAUNCH_READY_TIMEOUT_MS = 30000
 
-export function atomicWriteJson(filePath, value) {
-  const tmp = `${filePath}.tmp-${process.pid}`
-  try {
-    writeFileSync(tmp, JSON.stringify(value, null, 2) + '\n', { encoding: 'utf8', flag: 'w' })
-    renameSync(tmp, filePath)
-  } finally {
-    try { unlinkSync(tmp) } catch {}
-  }
-}
-
-export function cleanHostEnv(env, { root, home, side }) {
-  const out = { ...env }
-  for (const k of ['DSH_CUA_ALLOW_INPUT', 'DSH_CUA_ALLOW_LOCKED', 'CARD031_LAB_CONFIG', 'DSH_CUA_PATCH']) delete out[k]
+function cleanHostEnv(env, { root, home, side }) {
+  const out = { ...cleanPlainEnv(env), ...offlineEnv(home) }
   out.ELECTRON_RUN_AS_NODE = '1'
   out.DSH_HOME = home
   out.DSH_CUA_HOME = home
@@ -32,17 +21,19 @@ export function cleanHostEnv(env, { root, home, side }) {
   out.DSH_CUA_CONSENT = 'elicit'
   out.DSH_INSTALL_ROOT = root
   out.DSH_INSTALL_DIR = win32.join(root, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh')
-  if (side === 'P') out.DSH_CUA_PATCH = win32.join(root, 'plus/dev/cua-mcp.patch.yml')
+  if (side === 'P') {
+    out.DSH_CUA_PATCH = win32.join(root, 'plus/dev/cua-mcp.patch.yml')
+    out.DSH_CUA_PLUS_DIR = win32.join(root, 'plus')
+  }
   return out
 }
 
 function cleanPlainEnv(env) {
-  const out = { ...env }
-  for (const k of ['DSH_CUA_ALLOW_INPUT', 'DSH_CUA_ALLOW_LOCKED', 'DSH_CUA_CONSENT', 'DSH_CUA_PATCH']) delete out[k]
+  const out = Object.fromEntries(Object.entries(env).filter(([k]) => !/^(DSH_|NODE_OPTIONS|CARD031_|ELECTRON_)/i.test(k)))
   return out
 }
 
-export function validateGuestInput(raw) {
+function validateGuestInput(raw) {
   assert.ok(raw && typeof raw === 'object' && !Array.isArray(raw), 'INPUT_OBJECT')
   assert.match(raw.taskId, /^[a-zA-Z0-9_-]{1,64}$/, 'TASK_ID')
   assert.ok(raw.side === 'S' || raw.side === 'P', 'SIDE')
@@ -50,8 +41,7 @@ export function validateGuestInput(raw) {
   assert.ok(typeof raw.batchId === 'string' && /^[A-Za-z0-9][A-Za-z0-9-]{1,31}$/.test(raw.batchId), 'BATCH_ID')
   assert.match(raw.revision, /^[0-9a-f]{40}$/, 'REVISION')
   assert.equal(raw.signalTimeoutMs ?? OUTER_SIGNAL_MS, OUTER_SIGNAL_MS, 'OUTER_SIGNAL_MUST_BE_45000')
-  const hostEntryRel = raw.hostEntryRel ?? DEFAULT_HOST_ENTRY
-  assert.ok(typeof hostEntryRel === 'string' && !win32.isAbsolute(hostEntryRel) && !hostEntryRel.includes('..') && hostEntryRel.endsWith('.mjs'), 'HOST_ENTRY_REL')
+  const hostEntryRel = assertHostEntryRel(raw.hostEntryRel)
   checkDoctor(raw.doctor)
   assert.ok(raw.doctor.machine === 'DSH-CUA-WIN11', 'DOCTOR_MACHINE')
   return { ...raw, hostEntryRel, signalTimeoutMs: OUTER_SIGNAL_MS }
@@ -60,7 +50,7 @@ export function validateGuestInput(raw) {
 const psQuote = s => "'" + String(s).replace(/'/g, "''") + "'"
 
 // Never kills a child; on timeout marks timedOut and resolves so caller can do verification/cleanup only.
-export function runProcess(spawnImpl, exe, args, { env, cwd, timeoutMs = 60000, stdio = ['ignore', 'pipe', 'pipe'], windowsHide = true } = {}) {
+function runProcess(spawnImpl, exe, args, { env, cwd, timeoutMs = 60000, stdio = ['ignore', 'pipe', 'pipe'], windowsHide = true } = {}) {
   return new Promise((resolve, reject) => {
     let child
     try { child = spawnImpl(exe, args, { env, cwd, stdio, windowsHide }) } catch (e) { reject(e); return }
@@ -84,11 +74,11 @@ function runPs(spawnImpl, script, env) {
 }
 
 export function defaultSampleCardProcesses(spawnImpl, env) {
-  const script = "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='Card031.exe'\" | ForEach-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; @{ pid = $_.ProcessId; path = $_.ExecutablePath; start = $(if ($p) { [string]$p.StartTime.ToUniversalTime().Ticks } else { '' }); sessionId = $_.SessionId; title = $(if ($p) { $p.MainWindowTitle } else { '' }) } }); ConvertTo-Json -InputObject (,$rows) -Compress"
+  const script = "$rows = @(Get-CimInstance Win32_Process -Filter \"Name='Card031.exe'\" | ForEach-Object { $p = Get-Process -Id $_.ProcessId -ErrorAction SilentlyContinue; @{ pid = $_.ProcessId; path = $_.ExecutablePath; start = $(if ($p) { [string]$p.StartTime.ToUniversalTime().Ticks } else { '' }); sessionId = $_.SessionId; title = $(if ($p) { $p.MainWindowTitle } else { '' }) } }); ConvertTo-Json -InputObject $rows -Compress"
   return runPs(spawnImpl, script, env).then(v => (v == null ? [] : Array.isArray(v) ? v : [v]))
 }
 
-export function defaultMeasureWindow(spawnImpl, env, { cardExe, cardPid, taskId, timeoutMs = 5000 }) {
+function defaultMeasureWindow(spawnImpl, env, { cardExe, cardPid, taskId, timeoutMs = 5000 }) {
   const title = 'Card031-' + taskId
   const script = [
     `$deadline = [DateTime]::UtcNow.AddMilliseconds(${timeoutMs})`,
@@ -118,7 +108,7 @@ export function defaultVerifyNoRemainingProcesses(spawnImpl, env, { root, cardPi
     `$self = ${Number(selfPid)}`,
     `$pids = @(${list})`,
     "$rows = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $PID -and $_.ProcessId -ne $self -and (( $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root + '\\', [System.StringComparison]::Ordinal) ) -or ( ($pids -contains $_.ProcessId) -and @('DeepSeek Harness.exe','dsh-cua-windows.exe','Card031.exe') -contains $_.Name ) -or ( $_.Name -eq 'node.exe' -and $_.CommandLine -and $_.CommandLine.Contains($root) )) } | Select-Object @{n='pid';e={$_.ProcessId}}, @{n='name';e={$_.Name}}, @{n='path';e={$_.ExecutablePath}})",
-    'ConvertTo-Json -InputObject (,$rows) -Compress',
+    'ConvertTo-Json -InputObject $rows -Compress',
   ].join('\n')
   return runPs(spawnImpl, script, env).then(v => {
     const remaining = v == null ? [] : Array.isArray(v) ? v : [v]
@@ -126,7 +116,7 @@ export function defaultVerifyNoRemainingProcesses(spawnImpl, env, { root, cardPi
   })
 }
 
-export function defaultComputeFiles(spawnImpl, env, { root, side }) {
+function defaultComputeFiles(spawnImpl, env, { root, side }) {
   const exe = win32.join(root, 'DeepSeek Harness.exe')
   const probePath = win32.join(root, ...PINS_PROBE_REL.split('/'))
   return runProcess(spawnImpl, exe, ['--expose-internals', probePath, root, side], {
@@ -137,7 +127,7 @@ export function defaultComputeFiles(spawnImpl, env, { root, side }) {
   })
 }
 
-export function createDefaultDeps(overrides = {}) {
+function createDefaultDeps(overrides = {}) {
   const spawnImpl = overrides.spawn ?? nodeSpawn
   const env = overrides.env ?? process.env
   return {
@@ -218,6 +208,8 @@ export async function runGuestTask(rawInput, overrides = {}) {
     assert.ok(!io.exists(home), 'FRESH_HOME_NOT_ABSENT')
     deps.mkdirSync(home, { recursive: true })
     assert.equal(deps.readdirSync(home).length, 0, 'FRESH_HOME_EMPTY')
+    const isolated = offlineEnv(home)
+    for (const d of [isolated.TEMP, isolated.APPDATA, isolated.LOCALAPPDATA, isolated.PNPM_HOME]) deps.mkdirSync(d)
     mark('freshHomeCreated')
 
     const measured = await deps.computeFiles({ root, side: input.side })
@@ -239,7 +231,7 @@ export async function runGuestTask(rawInput, overrides = {}) {
     if (input.side === 'P') {
       const binJs = win32.join(root, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js')
       const linkSpec = 'link:' + win32.join(root, 'plus').replace(/\\/g, '/')
-      const plugEnv = { ...cleanPlainEnv(deps.env), ELECTRON_RUN_AS_NODE: '1', DSH_HOME: home, DSH_CUA_ENV: 'vm', DSH_CUA_CONSENT: 'elicit' }
+      const plugEnv = cleanHostEnv(deps.env, { root, home, side: 'S' })
       const plug = await runProcess(deps.spawn, exe, ['--expose-internals', binJs, 'plugin', '--profile', 'cua-mcp', 'add', linkSpec],
         { env: plugEnv, cwd: root, timeoutMs: 60000 })
       mark('pluginInstalled')
@@ -255,6 +247,7 @@ export async function runGuestTask(rawInput, overrides = {}) {
     hostEnv.CARD031_LAB_CONFIG = hostConfigPath
     const entryAbs = win32.join(root, ...input.hostEntryRel.split('/'))
     const hostArgs = ['--expose-internals', entryAbs, '--profile', 'cua-mcp', ...(input.side === 'P' ? ['--patch', patch] : [])]
+    const expires = now() + OUTER_SIGNAL_MS
     mark('hostSpawnCall')
     hostChild = deps.spawn(exe, hostArgs, { env: hostEnv, cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
     hostChild.once('spawn', () => mark('hostSpawnEvent'))
@@ -300,6 +293,9 @@ export async function runGuestTask(rawInput, overrides = {}) {
     receipt.readySource = hostStderrReady ? 'stderr' : 'file'
     mark('readyReceived')
     await initPromise
+    assert.equal(readyInfo.batchId, input.batchId)
+    assert.equal(readyInfo.taskId, input.taskId)
+    assert.ok(!hostClosed && !errors.length && now() < expires, 'MCP_NOT_READY')
 
     // Host is ready and has already called prepareGuest; now start Card031 independently.
     mark('cardSpawnCall')
@@ -320,15 +316,16 @@ export async function runGuestTask(rawInput, overrides = {}) {
     // Build strict single-use elicitation matcher bound to launch identity BEFORE host can observe launch file.
     elicitor = createCardElicitMatcher({ launch: currentLaunch, cardExe, taskId: input.taskId, sid: input.doctor.session.sid,
       preLaunchFixtures: receipt.preLaunchFixtures, liveSample: () => deps.sampleCardProcesses() })
+    assert.ok(!hostClosed && now() < expires, 'HOST_EXPIRED')
+    receipt.launch = { ...currentLaunch, sessionId: measuredWindow.sessionId, path: measuredWindow.path }
     atomicWriteJson(launchPath, { type: 'launch', launch: currentLaunch })
     receipt.launchWritten = true
     mark('launchWritten')
 
-    // Single outer 45000ms budget from launch handoff. On expiry: mark timeout, then only wait/verify/cleanup; never kill or retry.
-    const launchAgeNow = now() - t0 - marks.launchWritten
-    const remainingMs = Math.max(0, OUTER_SIGNAL_MS - launchAgeNow)
+    // Never renew the parent budget at the launch handoff.
+    const remainingMs = Math.max(0, expires - now())
     const outerRace = await graceWait(hostClosedPromise, remainingMs)
-    if (!outerRace.done) {
+    if (!outerRace.done || now() >= expires) {
       receipt.outerTimedOut = true
       mark('outerDeadlineFired')
       // Cleanup-only bounded grace for host's own 45s signal and dispose; never extends business work.
@@ -376,7 +373,7 @@ export async function runGuestTask(rawInput, overrides = {}) {
     }
     mark('cleanupCheckEnd')
     receipt.cleanup = { ...cleanupInfo, cardExitAt: marks.cardExit ?? null, cardCloseAt: marks.cardClose ?? null }
-    void hostCloseAt; void doneObservedAt
+    receipt.doneObservedAt = doneObservedAt
 
     const rep = receipt.report
     const reportOk = Boolean(rep && rep.verified === true && rep.cleanup?.verified === true &&
@@ -399,7 +396,8 @@ export async function runGuestTask(rawInput, overrides = {}) {
       hostExitObservedAtMs: hostExitAt === null ? null : hostExitAt,
       hostCloseObservedAtMs: hostCloseAt === null ? null : hostCloseAt,
     }
-    receipt.ok = errors.length === 0 && !receipt.outerTimedOut && receipt.readyReceived && receipt.launchWritten &&
+    const approved = receipt.elicitAudit.length === 1 && receipt.elicitAudit[0].allowed === true
+    receipt.ok = approved && receipt.hostResultMeta?.batchId === input?.batchId && errors.length === 0 && !receipt.outerTimedOut && receipt.readyReceived && receipt.launchWritten &&
       hostExitCode === 0 && receipt.hostResultMeta?.ok === true && reportOk && cleanupInfo.verified === true
     if (!receipt.ok && errors.length === 0) {
       errors.push({ stage: 'verdict', message: 'Task not verified: ' + JSON.stringify({ outerTimedOut: receipt.outerTimedOut, hostExitCode, reportOk, cleanupVerified: cleanupInfo.verified, reason: rep?.reason ?? null }) })

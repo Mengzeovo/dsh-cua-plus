@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url'
 import { runBatch } from './orchestrator.mjs'
 
-// Lead-only real-machine entry. Requires explicit side-by-side rc.4 runtimeDir and prebuilt plusDir.
+// Lead-only real-machine entry. Requires explicit side-by-side rc.4 runtimeDir; builds both components from the reviewed archive.
 export function parseArgs(argv) {
   const opts = {}
   for (let i = 0; i < argv.length; i += 2) {
@@ -9,11 +9,12 @@ export function parseArgs(argv) {
     if (!k?.startsWith('--') || v === undefined) throw new Error('bad CLI flag at ' + k)
     opts[k.slice(2)] = v
   }
+  const allowed = ['revision','runtime-dir','work-dir','evidence-dir','batch-id']
+  for (const k of Object.keys(opts)) if (!allowed.includes(k)) throw new Error('unsupported flag: ' + k)
   return {
-    revision: opts['revision'], runtimeDir: opts['runtime-dir'], plusDir: opts['plus-dir'],
-    mainRepo: opts['main-repo'] ?? process.cwd(), workDir: opts['work-dir'], evidenceDir: opts['evidence-dir'],
-    batchId: opts['batch-id'], targetExe: opts['target-exe'], hostEntryRel: opts['host-entry-rel'],
-    labDir: opts['lab-dir'], vmxPath: opts['vmx-path'],
+    revision: opts['revision'], runtimeDir: opts['runtime-dir'],
+    mainRepo: process.cwd(), workDir: opts['work-dir'], evidenceDir: opts['evidence-dir'],
+    batchId: opts['batch-id'],
   }
 }
 

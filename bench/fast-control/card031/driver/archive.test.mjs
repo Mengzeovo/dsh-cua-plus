@@ -11,7 +11,8 @@ test('export only a named current main commit descending from BASE; never build 
   const command = archivePlan(revision, state)
   assert.deepEqual(command.slice(0, 4), ['archive', '--format=tar', revision, '--'])
   for (const name of ['bench/fast-control/card031', 'fast-control', 'upstream/computer-use/cua-windows',
-    'bench/harness/desktop.mjs', 'bench/rc4/host/runtime.mjs', 'bench/fast-control/end-to-end031']) {
+    'bench/harness/desktop.mjs', 'bench/rc4/host/runtime.mjs', 'bench/rc4/host/plus.mjs', 'bench/rc4/host/scenarios.mjs', 'bench/rc4/abba/plan.mjs',
+    'bench/fast-control/end-to-end031']) {
     assert.ok(command.includes(name))
   }
   for (const wrong of [{ branch: 'dev' }, { head: 'f'.repeat(40) },
