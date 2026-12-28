@@ -11,8 +11,8 @@ export function split({ marks, wallMs }, { cancelledPtc = false } = {}) {
   let first, last, receiving = false
   for (const [i, { kind, at }] of marks.entries()) {
     assert.ok(Number.isFinite(at) && at >= (marks[i - 1]?.at ?? 0), 'unordered clock')
-    // Dedicated dispatch evaluates one retained child program per action. Its results precede
-    // the form result, unlike the outer PTC program, and must not close the outer span.
+    // A dedicated child program may contain both an edit and its readback. Its result
+    // precedes the form result and must not close the outer span, unlike an outer PTC result.
     // On PTC cancellation the enclosing program may settle while the form still cleans up.
     if (!cancelledPtc && anchors.has('form.start') && !anchors.has('form.result')) {
       if (kind === 'program.finish') {

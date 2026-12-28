@@ -31,12 +31,25 @@ test('dedicated small control runs cold / warm-up / warm, with neither model nor
 test('dedicated form pairs child program results before completing the outer call', { skip: skipHost }, () => {
   const result = capture({ arm: 'dedicated', group: 'clear', round: 1 }, 'inner001')
   assert.equal(result.error, null)
+  assert.deepEqual(result.rows.map(r => r.phase), ['cold', 'warmup', 'warm'])
+  const programs = [
+    ['getState'], ['getState'],
+    ['setValue', 'getState'], ['setValue', 'getState'], ['setValue', 'getState'],
+    ['invoke'], ['getState'],
+  ]
+  const boundaries = programs.flatMap(methods => [
+    ...methods.flatMap(() => ['receiver.start', 'receiver.end']),
+    'program.finish', 'program.result',
+  ])
+  const expected = ['form.start', ...boundaries, 'form.result']
   for (const row of result.rows) {
     assert.ok(row.ok, row.reason)
     assert.equal(row.receipt.verified, true)
     assert.equal(row.ms.toProgramFinish, null)
     assert.equal(row.ms.afterLedger, null)
-    assert.ok(row.ms.internalLedger >= 0)
-    assert.equal(row.sample.clock.marks.filter(m => m.kind === 'program.finish').length, 10)
+    assert.ok(Number.isFinite(row.ms.internalLedger) && row.ms.internalLedger >= 0)
+    assert.deepEqual(row.sample.calls.map(c => c.method), programs.flat(), row.phase)
+    const kinds = row.sample.clock.marks.map(m => m.kind)
+    assert.deepEqual(kinds.filter(kind => expected.includes(kind)), expected, row.phase)
   }
 })
