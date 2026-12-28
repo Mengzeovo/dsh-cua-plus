@@ -61,6 +61,69 @@ test('runBatch local preflight rejects missing/unverified runtimeDir with ZERO t
   }
 })
 
+test('local cleanup failure is reported once and cannot hide a stopped run or turn into success', async () => {
+  for (const mode of ['stopped', 'passed', 'threw']) {
+    const d = makeDirs()
+    const batchId = 'b04', original = new Error('PREFLIGHT_FAILED')
+    let attempts = 0, runs = 0
+    const transport = {
+      async preflightVm() {
+        if (mode === 'threw') throw original
+        return { machine: 'DSH-CUA-WIN11', localAppData: 'C:/Lab' }
+      },
+      async runGuestTask({ taskIndex }) {
+        runs++
+        const plan = JSON.parse(readFileSync(join(d.workDir, 'bundle', 'plan.json'), 'utf8'))
+        const result = resultFor(plan.tasks[taskIndex - 1], batchId)
+        if (mode === 'stopped') result.evidence.labReceipt.ok = false
+        return result
+      },
+    }
+    try {
+      const run = runBatch({ ...d, batchId, revision: REV, runtimeDir: 'mock' }, {
+        transport, preflightLocal() {}, stageBundle: ({ destDir, revision }) => mockStage(destDir, revision),
+        removeBundle() { attempts++; throw Object.assign(new Error('private-detail'), { code: 'EPERM' }) },
+      })
+      if (mode === 'threw') {
+        await assert.rejects(run, error => error === original)
+        assert.equal(runs, 0)
+      } else {
+        const report = await run
+        assert.equal(report.ok, false)
+        assert.equal(report.stoppedAtIndex, mode === 'stopped' ? 0 : null)
+        assert.equal(runs, mode === 'stopped' ? 1 : 4)
+        assert.deepEqual(report.rows.map(row => row.ok), mode === 'stopped' ? [false] : [true, true, true, true])
+        const saved = JSON.parse(readFileSync(join(d.evidenceDir, 'batch-summary.json'), 'utf8'))
+        assert.equal(saved.ok, false)
+        assert.equal(saved.localCleanup.reason, 'EPERM')
+      }
+      assert.equal(attempts, 1)
+      const local = JSON.parse(readFileSync(join(d.evidenceDir, 'local-cleanup.json'), 'utf8'))
+      assert.deepEqual(local, { batchId, removed: false, reason: 'EPERM' })
+      assert.ok(existsSync(join(d.workDir, 'bundle')))
+    } finally { d.cleanup() }
+  }
+})
+
+test('a refused local receipt cannot erase the first stopped row or overwrite the existing path', async () => {
+  const d = makeDirs()
+  const receipt = join(d.evidenceDir, 'local-cleanup.json')
+  try {
+    await assert.rejects(runBatch({ ...d, batchId: 'b05', revision: REV, runtimeDir: 'mock' }, {
+      preflightLocal() {}, stageBundle: ({ destDir, revision }) => mockStage(destDir, revision),
+      transport: {
+        async preflightVm() { return { machine: 'DSH-CUA-WIN11', localAppData: 'C:/Lab' } },
+        async runGuestTask() { mkdirSync(receipt); throw new Error('lost-transport') },
+      },
+    }), /refuse overwrite/)
+    const saved = JSON.parse(readFileSync(join(d.evidenceDir, 'batch-summary.json'), 'utf8'))
+    assert.equal(saved.ok, false)
+    assert.equal(saved.stoppedAtIndex, 0)
+    assert.equal(saved.localCleanup.removed, true)
+    assert.equal(existsSync(receipt), true)
+  } finally { d.cleanup() }
+})
+
 test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and records all evidence', async () => {
   const d = makeDirs()
   try {

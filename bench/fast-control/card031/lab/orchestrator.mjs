@@ -53,6 +53,23 @@ function checkReceipt(task, bundle, ev) {
   assert.equal(verdict.verified, true, verdict.reason ?? 'JUDGE_REJECTED')
 }
 
+// Never let a refusal in local teardown replace the task verdict or trigger a retry.
+function cleanStage({ batchId, bundleDir }, workDir, removeBundle = rmSync) {
+  try {
+    assert.equal(realpathSync(workDir), resolve(workDir))
+    if (existsSync(bundleDir)) {
+      assert.equal(realpathSync(bundleDir), bundleDir)
+      removeBundle(bundleDir, { recursive: true })
+    }
+    rmdirSync(workDir)
+    assert.ok(!existsSync(workDir))
+    return { batchId, removed: true }
+  } catch (error) {
+    const known = ['EPERM', 'EACCES', 'EBUSY', 'ENOTEMPTY', 'ENOENT', 'ERR_ASSERTION']
+    return { batchId, removed: false, reason: known.includes(error?.code) ? error.code : 'LOCAL_CLEANUP_FAILED' }
+  }
+}
+
 // Reject locally before creating anything or contacting the VM. Only own a previously absent staging path.
 export async function runBatch(rawOpts, overrides = {}) {
   const { revision, runtimeDir, mainRepo, workDir, evidenceDir } = rawOpts
@@ -68,22 +85,33 @@ export async function runBatch(rawOpts, overrides = {}) {
   mkdirSync(workDir, {recursive:true})
   assert.equal(realpathSync(workDir), resolve(workDir))
   const context = {revision,batchId,hostEntryRel,transport,shareBundleDir,bundleDir,evidenceDir}
+  let report
+  const errors = []
   try {
     const summary = stage({destDir:bundleDir, runtimeDir, revision})
     assert.equal(summary.revision, revision)
     writeExclusive(join(evidenceDir,'inputs.json'), JSON.stringify(summary,null,2))
-    return await runSerial(context, summary)
+    report = await runSerial(context, summary)
   } catch (err) {
-    writeExclusive(join(evidenceDir,'stopped.json'), JSON.stringify({batchId, revision, reason: err.code ?? err.name}))
-    throw err
-  } finally {
-    if (existsSync(bundleDir)) {
-      assert.equal(realpathSync(bundleDir), bundleDir)
-      rmSync(bundleDir,{recursive:true})
-    }
-    rmdirSync(workDir)
-    writeExclusive(join(evidenceDir,'local-cleanup.json'), JSON.stringify({batchId, removed:!existsSync(workDir)}))
+    errors.push(err)
   }
+  const localCleanup = cleanStage(context, workDir, overrides.removeBundle)
+  try {
+    writeExclusive(join(evidenceDir, 'local-cleanup.json'), JSON.stringify(localCleanup))
+  } catch (error) { errors.push(error) }
+  try {
+    if (report) {
+      report.localCleanup = localCleanup
+      report.ok = report.ok && localCleanup.removed && !errors.length
+      writeExclusive(join(evidenceDir, 'batch-summary.json'), JSON.stringify(report, null, 2) + '\n')
+    } else {
+      const reason = errors[0]?.code ?? errors[0]?.name ?? 'RUN_FAILED'
+      writeExclusive(join(evidenceDir, 'stopped.json'), JSON.stringify({ batchId, revision, reason, localCleanup }))
+    }
+  } catch (error) { errors.push(error) }
+  if (errors.length > 1) throw new AggregateError(errors, 'RUN_AND_REPORT_FAILED')
+  if (errors.length) throw errors[0]
+  return report
 }
 
 async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir,bundleDir,evidenceDir}, summary) {
@@ -141,7 +169,7 @@ async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir
     // First failure stops the batch immediately; never retry and never run later tasks.
     if (!taskOk) { stoppedAtIndex = task.index; break }
   }
-  const batchReport = {
+  return {
     ok: rows.length === 4 && rows.every(r => r.ok), schema: 'card031-lab-batch/1', batchId, revision,
     sourceArchive: summary.sourceArchive, targetSha256: summary.targetSha256, appAsarSha256: summary.appAsarSha256,
     guestBaseDir, shareBundleDir, bundleDir, evidenceDir,
@@ -151,6 +179,4 @@ async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir
     rows,
     note: 'Transport and cleanup verification only. Task-level end-to-end031 metrics and batchId accounting belong to lead/session.',
   }
-  writeExclusive(join(evidenceDir, 'batch-summary.json'), JSON.stringify(batchReport, null, 2) + '\n')
-  return batchReport
 }
