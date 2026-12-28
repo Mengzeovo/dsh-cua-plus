@@ -89,6 +89,25 @@ function offline(side, scenario = 'clear', mutate = () => {}) {
   } }
 }
 
+test('desktop sample window excludes later process checks and never adds a probe', async t => {
+  const { options } = offline('S')
+  const { observe } = options.probe
+  let clock = 0, reads = 0
+  t.mock.method(performance, 'now', () => clock)
+  options.probe.desktop = async () => { reads++; clock += 10; return desktop }
+  options.probe.observe = () => { clock += 100; return observe() }
+  const result = await runCard(options)
+  assert.equal(result.verified, true)
+  assert.equal(reads, 5)
+  const [, before, after] = result.samples
+  for (const { desktopWindow, at } of result.samples) {
+    assert.equal(desktopWindow.end - desktopWindow.start, 10)
+    assert.equal(at - desktopWindow.end, 100)
+  }
+  assert.ok(before.desktopWindow.end <= result.calls[1].at)
+  assert.ok(result.calls[1].end <= after.desktopWindow.start && after.at <= result.cleanup.at)
+})
+
 test('one real binding program and one business call per isolated card; require independent close and receipt', async () => {
   for (const scenario of ['clear', 'delayed']) for (const side of ['S', 'P']) {
     const trial = offline(side, scenario)

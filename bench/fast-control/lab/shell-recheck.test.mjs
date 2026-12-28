@@ -22,7 +22,7 @@ function mockProbes(t, onProbe) {
     if (kind === 'process') assert.equal(opts.maxBuffer, 16 * 1024 * 1024)
     else assert.match(args[3], /WTSQuerySessionInformationW.*GetLastInputInfo/)
     calls.push([kind, !!done])
-    const result = onProbe(kind) ?? (kind === 'process' ? JSON.stringify(inventory) : '1|False|3000')
+    const result = onProbe(kind) ?? (kind === 'process' ? JSON.stringify(inventory) : '1|False|True|3000|0')
     if (done) return setImmediate(() => result instanceof Error ? done(result) : done(null, result, ''))
     if (result instanceof Error) return { error: result }
     return { status: 0, stdout: result }
@@ -84,9 +84,9 @@ test('rechecks reject failed probes, invalid JSON, locked or busy desktops witho
     [{ process: new Error('probe timeout') }, /probe timeout/, 1],
     [{ process: 'not JSON' }, SyntaxError, 1],
     [{ desktop: new Error('probe failed') }, /probe failed/, 2],
-    [{ desktop: '1|unknown|5000' }, /invalid desktop/, 2],
-    [{ desktop: '0|True|5000' }, /locked or unknown/, 2],
-    [{ desktop: '1|False|1999' }, /active or idle unknown/, 2],
+    [{ desktop: '1|unknown|True|5000|0' }, /invalid desktop/, 2],
+    [{ desktop: '0|True|True|5000|0' }, /locked or unknown/, 2],
+    [{ desktop: '1|False|True|1999|0' }, /active or idle unknown/, 2],
   ]) {
     bad = input
     calls.length = 0

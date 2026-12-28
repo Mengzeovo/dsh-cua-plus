@@ -95,6 +95,7 @@ export async function runCard(options) {
   opened.add(agent)
   const capture = options.measurement && captureCard({ ...options, pins, launch })
   const started = performance.now()
+  if (capture) report.elapsedOriginMs = started // The timeline uses performance.now() without subtracting this origin.
   const elapsed = () => performance.now() - started
   function record({ name, id }) {
     const entry = { name, id, at: elapsed() }
@@ -102,11 +103,16 @@ export async function runCard(options) {
     report.calls.push(entry)
     return () => { entry.end = elapsed(); finish?.() }
   }
-  let initial, caps, desktop, stage = 'preflight'
-  function sample(phase) {
+  let initial, caps, preflight, stage = 'preflight'
+  async function measureDesktop() {
+    const start = elapsed()
+    const desktop = await probe.desktop()
+    return { desktop, desktopWindow: { start, end: elapsed() } }
+  }
+  function sample(phase, { desktop, desktopWindow }) {
     const closed = phase === 'cleanup'
     const snapshot = { ...probe.observe(), desktop, ...caps }
-    report.samples.push({ ...structuredClone(snapshot), stage: phase, at: elapsed() })
+    report.samples.push({ ...structuredClone(snapshot), desktopWindow, stage: phase, at: elapsed() })
     assert.equal(snapshot.sid, doctor.session.sid)
     assert.deepEqual(snapshot.card, closed ? null : { ...launch, path, title: 'Card031-' + taskId })
     const identity = verifyProvider(pins, launch, snapshot, { closed })
@@ -118,8 +124,8 @@ export async function runCard(options) {
     checkDoctor(doctor)
     checkRegistration(ctx, agent, side)
     assert.ok(['clear', 'delayed'].includes(scenario) && /^[1-9][0-9]*$/.test(start))
-    desktop = await probe.desktop()
-    checkDesktop(desktop)
+    preflight = await measureDesktop()
+    checkDesktop(preflight.desktop)
   } catch {
     report.reason = stage
     capture?.finish(report, signal)
@@ -130,11 +136,11 @@ export async function runCard(options) {
   try {
     stage = 'binding'
     report.target = await bind(options, launch, path, { record, progress,
-      beforeGrant(value) { caps = value; sample('binding') } })
+      beforeGrant(value) { caps = value; sample('binding', preflight) } })
     stage = 'business'
     await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, onCall: record, progress: business,
       onObservation(frame) { report.observations.push(frame); capture?.observe(frame) },
-      sample: async phase => { desktop = await probe.desktop(); return sample(phase) } })
+      sample: async phase => sample(phase, await measureDesktop()) })
   } catch {
     report.reason = stage
     if (stage === 'binding') report.bindingFailure = { ...progress }
@@ -159,8 +165,7 @@ export async function runCard(options) {
       assert.equal(rows.pop(), '') // require a final newline, preserve every other line
       report.events = rows.map(line => JSON.parse(line))
       stage = 'cleanup'
-      desktop = await probe.desktop()
-      sample('cleanup')
+      sample('cleanup', await measureDesktop())
       report.cleanup.verified = true
     } catch { report.reason ??= stage; report.cleanup.reason = stage }
   }

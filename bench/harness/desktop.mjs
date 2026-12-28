@@ -15,22 +15,28 @@ export function desktopState() {
 
 function desktopCommand() {
   const script = [
-    "Add-Type -Namespace W5 -Name S -MemberDefinition '[DllImport(\"wtsapi32.dll\", SetLastError=true)] public static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes); [DllImport(\"wtsapi32.dll\")] public static extern void WTSFreeMemory(IntPtr p); [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; } [DllImport(\"user32.dll\")] public static extern bool GetLastInputInfo(ref LII p);'",
+    "Add-Type -Namespace W5 -Name S -MemberDefinition '[DllImport(\"wtsapi32.dll\", SetLastError=true)] public static extern bool WTSQuerySessionInformationW(IntPtr server, int sessionId, int infoClass, out IntPtr buffer, out int bytes); [DllImport(\"wtsapi32.dll\")] public static extern void WTSFreeMemory(IntPtr p); [StructLayout(LayoutKind.Sequential)] public struct LII { public uint cbSize; public uint dwTime; } [DllImport(\"user32.dll\")] public static extern bool GetLastInputInfo(ref LII p); [DllImport(\"kernel32.dll\")] public static extern ulong GetTickCount64();'",
     '$sid = (Get-Process -Id $PID).SessionId; $buf = [IntPtr]::Zero; $n = 0; $flags = -1',
     'if ([W5.S]::WTSQuerySessionInformationW([IntPtr]::Zero, $sid, 25, [ref]$buf, [ref]$n)) { $flags = [Runtime.InteropServices.Marshal]::ReadInt32($buf, 16); [W5.S]::WTSFreeMemory($buf) }',
     '$logonUI = [bool](Get-Process -Name LogonUI -ErrorAction SilentlyContinue)',
-    '$l = New-Object W5.S+LII; $l.cbSize = 8; [void][W5.S]::GetLastInputInfo([ref]$l); $idle = [Environment]::TickCount - [int]$l.dwTime',
-    "'{0}|{1}|{2}' -f $flags, $logonUI, $idle",
+    '$l = New-Object W5.S+LII; $l.cbSize = 8; $sampled = [W5.S]::GetLastInputInfo([ref]$l); $tick = [W5.S]::GetTickCount64()',
+    "'{0}|{1}|{2}|{3}|{4}' -f $flags, $logonUI, $sampled, $tick, $l.dwTime",
   ].join('; ')
   return ['powershell.exe', ['-NoProfile', '-NonInteractive', '-Command', script], { encoding: 'utf8', timeout: 30_000, windowsHide: true }]
 }
 
-function parseDesktop(stdout, strict = false) {
-  const line = (stdout ?? '').trim().split(/\r?\n/).at(-1)
-  if (strict && !/^(?:-1|0|1)\|(?:True|False)\|-?[0-9]+$/.test(line)) throw new Error('invalid desktop sample')
-  const [flags, logonUI, idle] = line.split('|')
-  const sessionFlags = Number(flags)
-  return { locked: sessionFlags === 0 || logonUI === 'True', sessionFlags, logonUI: logonUI === 'True', idleMs: Number(idle) }
+function parseDesktop(stdout) {
+  const row = /^(-1|0|1)\|(True|False)\|(True|False)\|([0-9]+)\|([0-9]+)$/.exec((stdout ?? '').trim())
+  if (!row) throw new Error('invalid desktop sample')
+  const [, flags, logon, sampled, tick, last] = row
+  const sessionFlags = Number(flags), logonUI = logon === 'True'
+  const uptimeMs = Number(tick), raw = Number(last)
+  if (!Number.isSafeInteger(uptimeMs) || raw > 0xffffffff) throw new Error('invalid desktop sample')
+  // dwTime 是 32 位无符号计数。只接受可判定方向的差，避免把失败或未来时间当成长时间空闲。
+  const lastInputTick = sampled === 'True' ? raw : null
+  const age = (uptimeMs - raw) >>> 0
+  const idleMs = lastInputTick !== null && raw <= uptimeMs && age < 0x80000000 ? age : null
+  return { locked: sessionFlags === 0 || logonUI, sessionFlags, logonUI, idleMs, uptimeMs, lastInputTick }
 }
 
 function sampleDesktop() {
@@ -39,7 +45,7 @@ function sampleDesktop() {
 
 // No memoisation: the guest must keep reading fixture output while this check runs.
 export async function sampleDesktopAsync(run) {
-  return parseDesktop(await run(...desktopCommand()), true)
+  return parseDesktop(await run(...desktopCommand()))
 }
 
 /**

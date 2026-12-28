@@ -80,6 +80,16 @@ async function trial(side, scenario, fault) {
   const { writes, confirmations } = memory.sample.received
   assert.equal(report.verified, !fault, report.reason ?? fault)
   assert.ok(report.calls.length <= 2 && confirmations.length <= 1)
+  if (!fault || confirmationFault) {
+    const events = report.timeline.events
+    const start = events.filter(e => e.kind === 'tool-start')[1].at
+    const end = events.filter(e => e.kind === 'tool-end')[1].at
+    const cleanup = events.find(e => e.kind === 'cleanup-start').at
+    const [, before, after] = report.samples
+    assert.ok(report.elapsedOriginMs + before.desktopWindow.end <= start, 'desktop before business')
+    assert.ok(end <= report.elapsedOriginMs + after.desktopWindow.start, 'desktop after business')
+    assert.ok(report.elapsedOriginMs + after.desktopWindow.end <= cleanup, 'desktop before cleanup')
+  }
   if (!fault) {
     assert.ok(summary.validation.ok, JSON.stringify(summary.validation.issues))
     assert.equal(report.cleanup.verified, true)

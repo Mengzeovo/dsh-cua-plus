@@ -3,6 +3,8 @@ import { createHash } from 'node:crypto'
 import { win32 } from 'node:path'
 import test from 'node:test'
 import { checkGuest, guestFiles, prepareGuest } from './guest.mjs'
+import { sampleDesktopAsync } from '../../../harness/desktop.mjs'
+import { checkDesktop } from '../../../rc4/host/guard.mjs'
 
 const root = 'C:\\Lab\\card031-ea123'
 const home = win32.join(root, 'home')
@@ -11,6 +13,30 @@ const patch = win32.join(root, 'plus/dev/cua-mcp.patch.yml')
 const env = { COMPUTERNAME: 'DSH-CUA-WIN11', DSH_CUA_ENV: 'vm', DSH_HOME: home, DSH_CUA_HOME: home }
 const args = ['--profile', 'cua-mcp']
 const host = { platform: 'win32', execPath: exe, argv: [exe, 'cli', ...args], env }
+
+test('desktop sample rejects unverifiable idle instead of treating a failed read as a long idle', async () => {
+  const sample = row => sampleDesktopAsync(async () => row)
+  for (const value of ['1|False|False|500000|0', '1|False|True|5000|5001',
+    '1|False|True|4294967297|2', '1|False|True|2147483648|0']) {
+    const d = await sample(value)
+    assert.equal(d.idleMs, null)
+    assert.throws(() => checkDesktop(d), /idle unknown/)
+  }
+  for (const value of ['1|False|500000', '1|False|True|500000|4294967296',
+    '1|False|True|9007199254740992|1', '1|False|True|5000|-1', '1|False|unknown|5000|0']) {
+    await assert.rejects(sample(value), /invalid desktop sample/)
+  }
+})
+
+test('desktop sample preserves the 2000 ms gate across both tick boundaries', async () => {
+  for (const edge of [2 ** 31, 2 ** 32, 2 ** 33]) for (const idleMs of [1999, 2000]) {
+    const uptimeMs = edge + 100, lastInputTick = (uptimeMs - idleMs) >>> 0
+    const d = await sampleDesktopAsync(async () => `1|False|True|${uptimeMs}|${lastInputTick}`)
+    assert.deepEqual([d.uptimeMs, d.lastInputTick, d.idleMs], [uptimeMs, lastInputTick, idleMs])
+    if (idleMs === 2000) checkDesktop(d)
+    else assert.throws(() => checkDesktop(d), /idle unknown/)
+  }
+})
 
 test('the guest entry cannot be armed by an ordinary Node test or daily installation', () => {
   assert.throws(() => prepareGuest({ pins: { root }, doctor: {} }), /WRONG_GUEST/)
