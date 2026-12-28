@@ -4,7 +4,7 @@
 
 dsh-cua-plus 是 DeepSeek Harness（DSH）的 Windows 自动电脑操作后端插件。它替换内置 Windows 后端，沿用原有的操作接口、应用授权和偏好设置。停用或卸载插件即可恢复内置后端。
 
-当前版本基于 DSH `dsh-v0.3.0-rc.4`（`22a53e17f6`）的 `packages/computer-use`，适配 `>=0.3.0-rc.4 <0.3.1`。预构建包无需安装 .NET SDK。
+已发布的 v0.3.0 基于 DSH `dsh-v0.3.0-rc.4`（`22a53e17f6`）的 `packages/computer-use`，适配 `>=0.3.0-rc.4 <0.3.1`。预构建包无需安装 .NET SDK。当前开发版另支持 DSH `0.4.0-rc.1`，此变更不在上面的已发布包中。
 
 ## v0.3.1-rc.1 · 快速表单（候选，未发布）
 
@@ -186,11 +186,11 @@ Get-FileHash .\dsh-cua-plus-0.3.0.tgz -Algorithm SHA256
 
 ## 上游同步
 
-`upstream` 分支只放上游原样导入的代码。上游出新版时：切到 `upstream`，替换 `upstream/computer-use/` 并提交，再合并到 `main`。
+`upstream` 分支只放上游原样导入的代码。上游出新版时：切到 `upstream`，替换 `upstream/computer-use/` 并提交，再合并到 `main`。合并时保留 `main` 侧增量，尤其是 Windows 入口、表单桥接和 `native-build.ts` 的新旧辅助程序接口适配；不要在 `main` 整体覆盖该目录。
 
 ## 版本与兼容
 
-`engines.dsh` 限定支持的 DSH 版本（目前 `>=0.3.0-rc.4 <0.3.1`），版本不符时 DSH 会拒绝加载，自带后端照常工作。
+`engines.dsh` 限定支持的 DSH 版本（本开发版为 `>=0.3.0-rc.4 <0.3.1 || 0.4.0-rc.1`），版本不符时 DSH 会拒绝加载，自带后端照常工作。
 
 ## 许可
 

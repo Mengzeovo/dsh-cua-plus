@@ -1,7 +1,7 @@
 import { pathToFileURL } from 'node:url'
 import { runBatch } from './orchestrator.mjs'
 
-// Lead-only real-machine entry. Requires explicit side-by-side rc.4 runtimeDir; builds both components from the reviewed archive.
+// Lead-only real-machine entry. Requires explicit pinned side-by-side Desktop runtimeDir; builds both components from the reviewed archive.
 export function parseArgs(argv) {
   const opts = {}
   for (let i = 0; i < argv.length; i += 2) {

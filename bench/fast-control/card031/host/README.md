@@ -9,7 +9,7 @@ No real model, no custom answerer, no `DSH_CUA_CONSENT=allow`, no version spoofi
 - `entry.mjs`: `runEntry` (testable) and top-level `main` (`CARD031_LAB_CONFIG` env pointing to JSON file path or inline JSON; calls `process.exit(exitCode)`).
 - `host.test.mjs`, `electron-offline.test.mjs`: unit and real-Electron offline tests.
 
-## Wire contract with lab (`lab/guest-entry.mjs` / controller)
+## Wire contract with lab (`lab/guest-task.mjs` / controller)
 1. Lab spawns `<root>\DeepSeek Harness.exe` directly from node.exe (not via cmd), env `ELECTRON_RUN_AS_NODE=1`, `DSH_HOME`=`DSH_CUA_HOME`=`root\home`, `DSH_CUA_ENV=vm`, `DSH_INSTALL_ROOT=root`, `DSH_INSTALL_DIR=root\resources\app.asar\dsh\node_modules\@deepseek-ai\dsh`; P sets `DSH_CUA_PATCH=<root>\plus\dev\cua-mcp.patch.yml` (S must NOT set it). Do NOT set `DSH_CUA_CONSENT=allow`. Keep `stdin` piped and open until child exits (`dsh-cua-mcp` unloads Agent on stdin end).
 2. argv ends with `--profile`, `cua-mcp`, and for P `--patch`, `<root>\plus\dev\cua-mcp.patch.yml`. Pass the host entry path (`<root>/bench/fast-control/card031/host/entry.mjs`) via `--expose-internals`.
 3. `CARD031_LAB_CONFIG` JSON: `{ taskId, side, scenario, root, pins: { root, side, revision, batchId, files }, doctor, resultPath?, launchPath?, readyPath?, signalTimeoutMs: 45000 }`. Default paths: `<root>/host-result.json`, `<root>/host-launch.json`, `<root>/host-ready.json`.
@@ -20,7 +20,7 @@ No real model, no custom answerer, no `DSH_CUA_CONSENT=allow`, no version spoofi
    Exit codes: `0` = `ok` (`report.verified === true` and no thrown error); `1` = ran or launch phase failed (`!ok` or launch timeout); `2` = pre-ready failure (`stage` in `entry-config|boot|agent|registration|prepare`). `hostClock` uses host-process `performance.now()` and is NOT external process exit/completion time.
 7. **MCP client (lab controlled client on stdin/stdout)** must:
    - Send `initialize` with `capabilities: { elicitation: { form: {} } }` (the `form` key is mandatory; `{ elicitation: {} }` is rejected with `ELICITATION_UNSUPPORTED`), then `notifications/initialized`. Handle server `elicitation/create` requests.
-   - On `elicitation/create` with `params.mode === "form"`: match whitelist ONLY on first line of `params.message` against app-access template, e.g. `/^Allow computer use to launch if needed, read, capture, and control .*\bCard031\b.*\?$/`. Accept with `{ action: "accept", content: { decision: labels.find(l => /session/i.test(l)) } }` from `params.requestedSchema.properties.decision.enum`. DECLINE everything else (including system input permission `display.question` and `Always allow`), so `systemInput` stays `false` per `guard.mjs`.
+   - On `elicitation/create` the controller uses `lab/elicit.mjs`. Accept the first request only if `mode` is `form`, the **entire** two-paragraph Card031 message, decision schema and options match, and a fresh process sample matches the independently recorded target. Return only `Allow for this session`. Decline all other requests, including system input, permanent grants, wrong targets and replays. A first-line regex is not sufficient.
 
 ## Unverified / environmental boundaries (offline only)
 - Use a read-only copy of the current Desktop 0.4.0-rc.1 installation, pinned by `lab/plan.mjs` and `lab/runtime.mjs`. Do not update or run the guest’s original installation. Verify all three package versions before the task.
