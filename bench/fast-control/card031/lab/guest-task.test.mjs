@@ -166,6 +166,14 @@ function setup(options = {}) {
     }
     if (exe.endsWith('Card031.exe')) {
       const c = fakeChild(8801); card = c; children.push(c)
+      if (options.spawnDenied) {
+        c.pid = undefined
+        queueMicrotask(() => {
+          c.emit('error', Object.assign(new Error('test-only private detail'), { code: 'EACCES' }))
+          c.exitNow(1); host.exitNow(2)
+        })
+        return c
+      }
       liveFixtureRows = [{ pid: c.pid, path: exe, start: '640000000001', sessionId: 7, title: 'Card031-' + taskId }]
       queueMicrotask(() => c.emit('spawn'))
       c.once('exit', () => { liveFixtureRows = [] })
@@ -319,4 +327,18 @@ test('PowerShell 5.1 empty process lists stay flat, without enumerating a real d
   assert.deepEqual(await defaultSampleCardProcesses(isolated, process.env), [])
   const result = await defaultVerifyNoRemainingProcesses(isolated, process.env, {root:'test',selfPid:1})
   assert.equal(result.verified,true)
+})
+test('target spawn error still records first failure, checks cleanup and never writes launch', async () => {
+  const s = setup({ spawnDenied: true })
+  try {
+    const receipt = await runGuestTask(s.input, s.overrides)
+    assert.equal(receipt.ok, false)
+    assert.equal(receipt.launchWritten, false)
+    assert.equal(receipt.cleanup.verified, true)
+    assert.equal(s.children.some(c => c.killCalls), false)
+    assert.equal(s.spawnLog.filter(c => c.exe.endsWith('Card031.exe')).length, 1)
+    const disk = JSON.parse(readFileSync(win32.join(s.root, 'lab-receipt.json'), 'utf8'))
+    assert.match(disk.errors[0].message, /CARD_SPAWN_FAILED:EACCES/)
+    assert.doesNotMatch(JSON.stringify(disk), /private detail/)
+  } finally { s.cleanup() }
 })

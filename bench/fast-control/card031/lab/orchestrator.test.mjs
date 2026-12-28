@@ -94,7 +94,7 @@ test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and 
   } finally { d.cleanup() }
 })
 
-for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', 'missing-hash', 'stale-events', 'wrong-start', 'outer-code']) {
+for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', 'missing-hash', 'stale-events', 'wrong-start', 'outer-code', 'judge-failure', 'lost-transport']) {
   test('runBatch stops immediately without retry on failure mode: ' + mode, async () => {
     const d = makeDirs()
     try {
@@ -116,6 +116,12 @@ for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', '
             if(mode==='stale-events') result.evidence.eventsText='{}'
             if(mode==='wrong-start') result.evidence.hostResult.report.target.start='999'
             if(mode==='outer-code') result.outerCode=1
+            if (mode === 'lost-transport') throw new Error('private-detail')
+            if (mode === 'judge-failure') {
+              result.evidence.labReceipt.report.observations.length = 0
+              result.evidence.stdoutTail = 'private-detail'
+              result.evidence.stderrTail = 'Error: spawn failed EACCES private-detail'
+            }
           }
           return result
         },
@@ -128,6 +134,15 @@ for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', '
       assert.equal(r.stoppedAtIndex, 1)
       assert.deepEqual(r.notRun, ['c031-b03-3', 'c031-b03-4'])
       if (mode === 'outer-timeout') assert.equal(r.rows[1].outerTimedOut, true)
+      const diag = JSON.parse(readFileSync(join(d.evidenceDir, r.rows[1].taskId, 'transport.json'), 'utf8'))
+      assert.doesNotMatch(JSON.stringify(diag), /private-detail/)
+      if (mode === 'stale-events') assert.equal(diag.receiptError, 'EVENT_COPY_MISMATCH')
+      if (mode === 'lost-transport') assert.deepEqual(diag.errors, ['TRANSPORT_FAILURE'])
+      if (mode === 'judge-failure') {
+        assert.equal(diag.receiptError, 'MISSING_EVIDENCE')
+        assert.deepEqual(diag.guestStderr.codes, ['EACCES'])
+        assert.ok(diag.guestStdout.chars > 0)
+      }
     } finally { d.cleanup() }
   })
 }

@@ -13,11 +13,27 @@ function writeExclusive(filePath, data) {
   writeFileSync(filePath, data, { flag: 'wx', encoding: 'utf8' })
 }
 
+// Keep diagnostic categories, never the arbitrary stream text or a stack with its contents.
+function streamInfo(text) {
+  if (typeof text !== 'string') return null
+  const codes = text.match(/\b(?:ENOENT|EACCES|EPERM|EINVAL|ENOMEM|ERR_MODULE_NOT_FOUND|ERR_ASSERTION|ETIMEDOUT|SyntaxError|TypeError|ReferenceError)\b/g) ?? []
+  return { chars: text.length, codes: [...new Set(codes)] }
+}
+
+function transportInfo(res, ev, receiptError) {
+  return {
+    code: res.outerCode, errors: res.runnerErrors, receiptError,
+    guestStdout: streamInfo(ev.stdoutTail), guestStderr: streamInfo(ev.stderrTail),
+    controllerStdout: streamInfo(res.stdoutTail), controllerStderr: streamInfo(res.stderrTail),
+  }
+}
+
 function checkReceipt(task, bundle, ev) {
   const lab = ev.labReceipt, host = ev.hostResult
   const { taskId, scenario, side, revision, batchId } = task
-  assert.equal(ev.taskId, taskId)
-  assert.ok(lab.ok && host.ok && lab.outerTimedOut === false && lab.cleanup.verified)
+  assert.ok(lab && host, 'MISSING_REPORT')
+  assert.equal(ev.taskId, taskId, 'TASK_MISMATCH')
+  assert.ok(lab.ok && host.ok && lab.outerTimedOut === false && lab.cleanup.verified, 'GUEST_REJECTED')
   assert.equal(lab.timings.hostExitCode, 0)
   assert.equal(host.batchId, batchId)
   assert.equal(lab.batchId, batchId)
@@ -32,9 +48,9 @@ function checkReceipt(task, bundle, ev) {
   assert.match(launch.start, /^[1-9][0-9]*$/)
   assert.deepEqual(report.calls.map(c => c.name), ['cua_run_code', side === 'P' ? 'cua_fast_form' : 'cua_run_code'])
   const events = ev.eventsText.trim().split(/\r?\n/).map(line => JSON.parse(line))
-  assert.deepEqual(events, report.events)
+  assert.deepEqual(events, report.events, 'EVENT_COPY_MISMATCH')
   const verdict = judgeReceipt({ ...launch, taskId, scenario, appHandle: report.target.appHandle, events, observations: report.observations })
-  assert.equal(verdict.verified, true)
+  assert.equal(verdict.verified, true, verdict.reason ?? 'JUDGE_REJECTED')
 }
 
 // Reject locally before creating anything or contacting the VM. Only own a previously absent staging path.
@@ -86,16 +102,26 @@ async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir
   for (const task of tasks) {
     const taskEvDir = join(evidenceDir, task.taskId)
     mkdirSync(taskEvDir, { recursive: true })
-    const res = await transport.runGuestTask({ taskIndex: task.index + 1, shareBundleDir, guestBaseDir })
+    let res
+    try {
+      res = await transport.runGuestTask({ taskIndex: task.index + 1, shareBundleDir, guestBaseDir })
+    } catch (error) {
+      res = { outerCode: null, runnerErrors: ['TRANSPORT_FAILURE'], stderrTail: error?.code }
+    }
     const ev = res.evidence ?? {}, cl = res.cleanup ?? {}
-    let receiptOk = false
-    try { checkReceipt(task, summary, ev); receiptOk = true } catch { /* Save failed raw evidence before stopping. */ }
+    let receiptError = null
+    try { checkReceipt(task, summary, ev) } catch (error) {
+      const code = String(error.message).split('\n', 1)[0]
+      receiptError = error instanceof SyntaxError ? 'INVALID_EVENTS_JSON' :
+        error.code === 'ERR_ASSERTION' && /^[A-Z][A-Z0-9_]{1,63}$/.test(code) ? code : 'INVALID_RECEIPT'
+    }
+    const receiptOk = receiptError === null
     const hostResultOk = ev.hostResult?.ok === true
     const remaining = Array.isArray(cl.remaining) ? cl.remaining : ['UNKNOWN_REMAINING']
     const cleanupOk = cl.taskId === task.taskId && cl.batchId === batchId && cl.cleaned === true &&
       remaining.length === 0 && cl.dailyUntouched === true && cl.baseCleaned === true
     const taskOk = receiptOk && hostResultOk && cleanupOk && res.outerCode === 0 && cl.guestExitCode === 0 && !res.runnerErrors.length
-    writeExclusive(join(taskEvDir, 'transport.json'), JSON.stringify({code:res.outerCode, errors:res.runnerErrors}))
+    writeExclusive(join(taskEvDir, 'transport.json'), JSON.stringify(transportInfo(res, ev, receiptError), null, 2))
     writeExclusive(join(taskEvDir, 'lab-receipt.json'), JSON.stringify(ev.labReceipt ?? null, null, 2) + '\n')
     writeExclusive(join(taskEvDir, 'host-result.json'), JSON.stringify(ev.hostResult ?? null, null, 2) + '\n')
     writeExclusive(join(taskEvDir, 'events.jsonl'), ev.eventsText ?? '')

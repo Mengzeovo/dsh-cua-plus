@@ -12,6 +12,8 @@ import { OUTER_SIGNAL_MS, DSH_ASAR_SHA256, assertHostEntryRel } from './plan.mjs
 const PINS_PROBE_REL = 'bench/fast-control/card031/lab/pins-probe.mjs'
 const PRELAUNCH_READY_TIMEOUT_MS = 30000
 
+const spawnCode = e => ['ENOENT', 'EACCES', 'EPERM', 'EINVAL', 'ENOMEM'].includes(e?.code) ? e.code : 'OTHER'
+
 function cleanHostEnv(env, { root, home, side }) {
   const out = { ...cleanPlainEnv(env), ...offlineEnv(home) }
   out.ELECTRON_RUN_AS_NODE = '1'
@@ -250,6 +252,7 @@ export async function runGuestTask(rawInput, overrides = {}) {
     const expires = now() + OUTER_SIGNAL_MS
     mark('hostSpawnCall')
     hostChild = deps.spawn(exe, hostArgs, { env: hostEnv, cwd: root, stdio: ['pipe', 'pipe', 'pipe'], windowsHide: true })
+    hostChild.once('error', e => fail('host-spawn', new Error('HOST_SPAWN_FAILED:' + spawnCode(e))))
     hostChild.once('spawn', () => mark('hostSpawnEvent'))
     hostChild.once('exit', code => { hostExitCode = code; hostExitAt = now() - t0; mark('hostExit') })
     hostChild.once('close', code => {
@@ -301,9 +304,13 @@ export async function runGuestTask(rawInput, overrides = {}) {
     mark('cardSpawnCall')
     const cardEnv = cleanPlainEnv(deps.env)
     cardChild = deps.spawn(cardExe, [input.taskId, input.scenario, eventsPath], { cwd: root, env: cardEnv, stdio: 'ignore', windowsHide: false })
-    cardChild.once('spawn', () => mark('cardSpawnEvent'))
+    const started = new Promise((resolve, reject) => {
+      cardChild.once('error', e => reject(new Error('CARD_SPAWN_FAILED:' + spawnCode(e))))
+      cardChild.once('spawn', () => { mark('cardSpawnEvent'); resolve() })
+    })
     cardChild.once('exit', () => { cardExitAt = now() - t0; mark('cardExit') })
     cardChild.once('close', () => { mark('cardClose') })
+    await started
     assert.ok(cardChild.pid, 'CARD_SPAWN_NO_PID')
 
     const measuredWindow = await deps.measureWindow({ cardExe, cardPid: cardChild.pid, taskId: input.taskId })
