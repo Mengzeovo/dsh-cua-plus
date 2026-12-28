@@ -4,6 +4,7 @@ import { spawn } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
+import { offlineVersions } from '../forms-host/offline-version.mjs'
 
 const benchDir = path.dirname(fileURLToPath(import.meta.url))
 const worktree = path.resolve(benchDir, '..', '..', '..')
@@ -22,7 +23,7 @@ function runProcess(exe, args, env = {}, timeoutMs = 30000) {
   })
 }
 
-test('隔离真实 DSH 0.3.0-rc.4 Host：实际挂载插件与 LlmRuntime、宿主策略、无网测试模型全链路验收', async (t) => {
+test('隔离真实 DSH Host：实际挂载插件与 LlmRuntime、宿主策略、无网测试模型全链路验收', async (t) => {
   if (!electronExe || !dshInstall) return t.skip('缺少 DSH_NODE_EXECUTABLE 或 DSH_INSTALL_DIR 锚点，拒绝用无关 node 代替')
   if (!fs.existsSync(electronExe)) return t.skip('DSH_NODE_EXECUTABLE 路径不存在：' + electronExe)
   const res = await runProcess(electronExe, ['--expose-internals', path.join(benchDir, 'isolated-host-worker.mjs')], {
@@ -35,7 +36,7 @@ test('隔离真实 DSH 0.3.0-rc.4 Host：实际挂载插件与 LlmRuntime、宿�
   assert.ok(line, '缺少证据输出:\n' + res.stdout + '\n' + res.stderr)
   const ev = JSON.parse(line.slice('T02_EVIDENCE='.length))
   assert.equal(ev.ok, true)
-  assert.equal(ev.dshVersion, '0.3.0-rc.4')
+  assert.ok(offlineVersions.includes(ev.dshVersion))
   assert.equal(ev.electronProcessType, undefined, '必须是 ELECTRON_RUN_AS_NODE 纯 Node 模式，不得启动 GUI')
   assert.equal(ev.desktopServicesPresent, false)
   assert.equal(ev.mainRoutePromptDispatches, 0)
@@ -59,6 +60,6 @@ test('最小无权限试用入口：普通 node 直接离线运行并输出中�
     DSH_NODE_EXECUTABLE: electronExe, DSH_INSTALL_DIR: dshInstall,
   }, 30000)
   assert.equal(hosted.code, 0, hosted.stderr + '\n' + hosted.stdout)
-  assert.match(hosted.stdout, /0\.3\.0-rc\.4/)
+  assert.ok(offlineVersions.some(version => hosted.stdout.includes(version)))
   assert.match(hosted.stdout, /隔离宿主运行：通过/)
 })

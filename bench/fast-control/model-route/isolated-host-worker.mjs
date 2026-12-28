@@ -1,10 +1,11 @@
-// 在 ELECTRON_RUN_AS_NODE=1 纯 Node 子进程中运行：实际加载已安装 DSH 0.3.0-rc.4 的 Cordis、LlmRuntime、
+// 在 ELECTRON_RUN_AS_NODE=1 纯 Node 子进程中运行：实际加载已安装 DSH 的 Cordis、LlmRuntime、
 // SubagentModelSelectionConfig 与插件 plugin.mjs。模型为进程内离线 LlmAdapter（无网络、无桌面、非真实获准模型）。
 import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { createRequire } from 'node:module'
 import { pathToFileURL } from 'node:url'
+import { offlineVersion } from '../forms-host/offline-version.mjs'
 
 const dshInstall = process.env.T02_DSH_INSTALL_DIR || process.env.DSH_INSTALL_DIR
 const pluginUrl = process.env.T02_PLUGIN_URL
@@ -17,7 +18,7 @@ const main = async () => {
   if (!dshInstall) throw new Error('缺少 DSH_INSTALL_DIR 锚点')
   const dshManifest = JSON.parse(fs.readFileSync(path.join(dshInstall, 'package.json'), 'utf8'))
   assert.equal(dshManifest.name, '@deepseek-ai/dsh', 'DSH_INSTALL_DIR 须指向宿主 @deepseek-ai/dsh CLI 包目录（dsh-doc 规则）')
-  assert.equal(dshManifest.version, '0.3.0-rc.4')
+  assert.equal(dshManifest.version, offlineVersion(requireFromDsh))
 
   const { Context } = await importDsh('@deepseek-ai/cordis')
   const llmMod = await importDsh('@deepseek-ai/dsh-llm')

@@ -2,7 +2,7 @@ import assert from 'node:assert/strict'
 import { randomUUID } from 'node:crypto'
 import { readFileSync } from 'node:fs'
 import { windowFixture } from './window.mjs'
-import { openHost } from './harness.mjs'
+import { hostVersion, openHost } from './harness.mjs'
 import { countSessions, installOfflineRoute } from './offline-route.mjs'
 
 const bytes = value => Buffer.byteLength(JSON.stringify(value))
@@ -63,6 +63,7 @@ async function run(host, cases, options, clock) {
     current.admitted04 = entry.admitted04
     current.record = record
     const { sample } = current
+    sample.hostVersion = hostVersion
     if (entry.captureReadback) Object.assign(sample, { taskId: entry.args.taskId, toolId: id })
     if (options.deliveryTiming) sample.deliveryOffsetsMs = []
     const json = JSON.stringify(entry.args)

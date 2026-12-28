@@ -1,5 +1,5 @@
 // 最小无权限试用入口：默认普通 node 离线运行（不读 app.asar、不联网、不碰桌面/profile）；
-// 加 --host 时在 ELECTRON_RUN_AS_NODE 隔离子进程里加载真实 DSH 0.3.0-rc.4 Host。
+// 加 --host 时在 ELECTRON_RUN_AS_NODE 隔离子进程里加载已核验版本的 DSH Host。
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
 import path from 'node:path'

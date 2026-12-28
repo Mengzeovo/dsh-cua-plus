@@ -29,12 +29,19 @@ function fingerprint(...dirs) {
 const candidateId = () => fingerprint(...['forms', 'guard', 'model-route', 'sequence', 'context'].map(d => `../../../fast-control/${d}`))
 const harnessId = () => fingerprint('.', '../forms-host', '../forms')
 const candidate = candidateId(), harness = harnessId()
+let hostVersion = null
+function measuredHost(...args) {
+  const samples = runHost(...args)
+  hostVersion ??= samples[0]?.hostVersion
+  if (!hostVersion || samples.some(s => s.hostVersion !== hostVersion)) throw new Error('Missing or mixed DSH build')
+  return samples
+}
 const report = runBatch({ runId: randomBytes(4).toString('hex'), mode, candidate,
-  compactContext: format === 'compact', smoke: flag === '--smoke' }, runHost)
+  compactContext: format === 'compact', smoke: flag === '--smoke' }, measuredHost)
 if (candidate !== candidateId() || harness !== harnessId()) throw new Error('Measurement invalid: local source changed during batch')
 report.harness = harness
 report.environment = { node: process.versions.node, platform: process.platform, arch: process.arch,
-  host: report.batchError ? null : '0.3.0-rc.4', receiver: 'synthetic', transport: 'in-memory' }
+  host: report.batchError ? null : hostVersion, receiver: 'synthetic', transport: 'in-memory' }
 report.comparison = comparisonV1
 process.stdout.write(JSON.stringify(report) + '\n')
 if (report.batchError || report.pairs.some(p => !p.base.ok || !p.candidate.ok)) process.exitCode = 1

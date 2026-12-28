@@ -5,6 +5,12 @@ import { ToolExecutionPipeline } from '@deepseek-ai/dsh-tools/pipeline'
 
 function requireBound(ok) { if (!ok) throw new Error('FAST_CUA_UNAVAILABLE') }
 
+// The scoped lookup was renamed after rc.4. Never fall back on a missing registration:
+// the model-facing root and the SDK bindings do not have the same visibility.
+function registration(tools, name, agent) {
+  return (tools.getRegistration ?? tools.registered).call(tools, name, agent)
+}
+
 function notDispatched() {
   throw Object.assign(new Error('FAST_CUA_DENIED'), { dispatched: false })
 }
@@ -15,7 +21,7 @@ async function nested(ctx, exec, raw, args, signal) {
   const pipeline = new ToolExecutionPipeline(ctx, {
     get(name, scope, step) {
       if (scope !== agent || step !== toolStep || name !== 'cua') return
-      if (ctx.tools.registered(name, agent) !== raw) return
+      if (registration(ctx.tools, name, agent) !== raw) return
       const registry = ctx.tools.selectBaseRoot(agent)
       if (!registry.bindings(agent, toolStep).includes(raw)) return
       return raw
@@ -113,10 +119,10 @@ function dedicated(ctx, exec, program) {
 export function bindCua(ctx, exec) {
   const { agent, toolStep } = exec
   requireBound(agent && exec.token && exec.rootCallId && (!toolStep || toolStep.agent === agent))
-  const raw = ctx.tools.registered('cua', agent)
+  const raw = registration(ctx.tools, 'cua', agent)
   const program = ctx.tools.get('cua_run_code', agent)
   if (raw) requireBound(exec.parent && ctx.tools.get('run_code', agent))
-  else requireBound(program && !exec.parent && program === ctx.tools.registered('cua_run_code', agent))
+  else requireBound(program && !exec.parent && program === registration(ctx.tools, 'cua_run_code', agent))
   let target, snapshot
   const scope = raw ? undefined : dedicated(ctx, exec, program)
   const call = async (method, params, signal) => {

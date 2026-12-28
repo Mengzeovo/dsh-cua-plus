@@ -4,7 +4,7 @@ import { test } from 'node:test'
 import { fileURLToPath } from 'node:url'
 
 for (const mode of ['ptc', 'dedicated']) {
-  test(`offline rc.4: cua_fast_form via ${mode} preserves scoped CUA and returns no tree`, t => {
+  test(`offline DSH: cua_fast_form via ${mode} preserves scoped CUA and returns no tree`, t => {
     const electron = process.env.DSH_NODE_EXECUTABLE || process.env.DSH_ELECTRON_EXECUTABLE
     if (!electron || !process.env.DSH_INSTALL_DIR) return t.skip('DSH installation anchors unavailable')
     const run = spawnSync(electron, ['--expose-internals', fileURLToPath(new URL('worker.mjs', import.meta.url)), mode], {

@@ -4,6 +4,7 @@ import { createHash } from 'node:crypto'
 import { createRequire, registerHooks } from 'node:module'
 import { join } from 'node:path'
 import { pathToFileURL } from 'node:url'
+import { offlineVersion } from '../forms-host/offline-version.mjs'
 
 let active
 export function mark(kind, at = performance.now() - active?.start) {
@@ -40,7 +41,7 @@ const task = [after('} finally {', 'cleanup.start'), after('busy.delete(windowId
 export function installProbes() {
   assert.ok(process.versions.electron && !process.type && !active)
   const host = createRequire(join(process.env.DSH_INSTALL_DIR, 'package.json'))
-  assert.equal(host('./package.json').version, '0.3.0-rc.4')
+  offlineVersion(host)
   const modules = new Map([
     [pathToFileURL(host.resolve('@deepseek-ai/dsh-ptc-runtime-node')).href, ['runtime', runtime]],
     [new URL('../../../fast-control/forms/plugin.mjs', import.meta.url).href, ['plugin', plugin]],
