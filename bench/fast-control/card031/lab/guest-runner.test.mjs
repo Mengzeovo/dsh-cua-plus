@@ -1,0 +1,132 @@
+import assert from 'node:assert/strict'
+import test from 'node:test'
+import { spawnSync } from 'node:child_process'
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { createHash } from 'node:crypto'
+import { tmpdir, hostname } from 'node:os'
+import { dirname, join, resolve } from 'node:path'
+import { parseGuestOutput } from './transport.mjs'
+
+const REV = 'd'.repeat(40)
+const sha = p => createHash('sha256').update(readFileSync(p)).digest('hex')
+
+function resolveNodeExe() {
+  const r = spawnSync('node', ['-p', 'process.execPath'], { encoding: 'utf8' })
+  assert.equal(r.status, 0)
+  return r.stdout.trim()
+}
+
+const FAKE_DOCTOR = [
+  "import { writeFileSync } from 'node:fs'",
+  "const d = { machine: process.env.COMPUTERNAME, feature: 'doctor', ready: true, desktop: { sessionFlags: 1, locked: false, logonUI: false, idleMs: 3000 }, session: { vm: 'VMware', sid: 1, shell: true, busy: [] } }",
+  "writeFileSync(process.argv[2], JSON.stringify(d))",
+  "console.log('DOCTOR_OK')",
+].join('\n')
+
+const FAKE_GUEST = [
+  "import { existsSync, mkdirSync, readFileSync, writeFileSync } from 'node:fs'",
+  "import { join } from 'node:path'",
+  "const idx = process.argv.indexOf('--input')",
+  "const raw = readFileSync(process.argv[idx + 1], 'utf8')",
+  "if (raw.charCodeAt(0) === 0xFEFF) throw new Error('BOM found in lab-input.json')",
+  "const input = JSON.parse(raw)",
+  "if (input.signalTimeoutMs !== 45000 || 'launch' in input) throw new Error('bad input contract')",
+  "if (!input.expectedFiles || !input.expectedFiles.archive || !input.doctor) throw new Error('missing fields')",
+  "if (existsSync(join(input.root, 'events.jsonl'))) throw new Error('stale events')",
+  "mkdirSync(input.root + '/home')",
+  "writeFileSync(join(input.root, 'home/state.txt'), 'fresh')",
+  "const mode = process.env.FAKE_GUEST_MODE || 'ok'",
+  "const ok = mode === 'ok'",
+  "writeFileSync(join(input.root, 'events.jsonl'), JSON.stringify({ ev: 'ready' }) + String.fromCharCode(10) + JSON.stringify({ ev: 'done' }) + String.fromCharCode(10))",
+  "writeFileSync(join(input.root, 'lab-receipt.json'), JSON.stringify({ ok, outerTimedOut: false, report: { verified: ok, elapsedMs: 77 } }))",
+  "writeFileSync(join(input.root, 'host-result.json'), JSON.stringify({ ok, report: { verified: ok }, error: ok ? null : 'simulated' }))",
+  "process.exit(ok ? 0 : 1)",
+].join('\n')
+
+function execTar(args) {
+  const r = spawnSync('tar.exe', args, { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+}
+
+function makeLocalBundle() {
+  const base = mkdtempSync(join(tmpdir(), 'c031-gr-'))
+  const share = join(base, 'share')
+  const guestBase = join(base, 'guest-lab')
+  mkdirSync(join(share, 'src/lab-test'), { recursive: true })
+  writeFileSync(join(share, 'src/lab-test/fake-guest.mjs'), FAKE_GUEST)
+  writeFileSync(join(share, 'src/lab-test/fake-doctor.mjs'), FAKE_DOCTOR)
+  execTar(['-cf', join(share, 'source.tar'), '-C', join(share, 'src'), '.'])
+  const archiveSha = sha(join(share, 'source.tar'))
+  writeFileSync(join(share, 'manifest.json'), JSON.stringify({ revision: REV, base: REV, archive: archiveSha }))
+  writeFileSync(join(share, 'Card031.exe'), 'MZ-card031')
+  writeFileSync(join(share, 'bundle-manifest.json'), JSON.stringify({ revision: REV, sourceArchive: archiveSha, targetSha256: sha(join(share, 'Card031.exe')), appAsarSha256: 'x', electronExeSha256: 'y' }))
+  mkdirSync(join(share, 'plus/dev'), { recursive: true })
+  writeFileSync(join(share, 'plus/dev/cua-mcp.patch.yml'), 'patch')
+  mkdirSync(join(share, 'runtime/resources'), { recursive: true })
+  writeFileSync(join(share, 'runtime/resources/app.asar'), 'fake-asar-payload')
+  writeFileSync(join(share, 'runtime-manifest.json'), JSON.stringify({ 'resources/app.asar': sha(join(share, 'runtime/resources/app.asar')) }))
+  const tasks = [
+    { index: 0, taskId: 'c031-bt1-1', scenario: 'clear', side: 'S' },
+    { index: 1, taskId: 'c031-bt1-2', scenario: 'clear', side: 'P' },
+    { index: 2, taskId: 'c031-bt1-3', scenario: 'delayed', side: 'P' },
+    { index: 3, taskId: 'c031-bt1-4', scenario: 'delayed', side: 'S' },
+  ]
+  writeFileSync(join(share, 'plan.json'), JSON.stringify({ batchId: 'bt1', revision: REV, tasks }))
+  return { base, share, guestBase, tasks, cleanup: () => rmSync(base, { recursive: true, force: true }) }
+}
+
+function runPs1(bundle, taskIndex, mode) {
+  const script = resolve('bench/fast-control/card031/lab/guest-runner.ps1')
+  const nodeExe = resolveNodeExe()
+  const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === k.toUpperCase()))
+  env.FAKE_GUEST_MODE = mode
+  const expectedMachine = hostname()
+  const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
+    '-BundleShare', bundle.share, '-GuestBaseDir', bundle.guestBase, '-TaskIndex', String(taskIndex),
+    '-NodeExe', nodeExe, '-ExpectedMachine', expectedMachine,
+    '-GuestScriptRel', 'lab-test/fake-guest.mjs', '-DoctorScriptRel', 'lab-test/fake-doctor.mjs']
+  assert.ok(args.every(a => typeof a === 'string' && a.length > 0))
+  const r = spawnSync('powershell.exe', args, { encoding: 'utf8', timeout: 60000, env })
+  assert.equal(r.error, undefined)
+  try { return { status: r.status, stdout: r.stdout, stderr: r.stderr, ...parseGuestOutput(r.stdout) } }
+  catch (e) { throw new Error(e.message + ' status=' + r.status + ' stdout=' + r.stdout + ' stderr=' + r.stderr) }
+}
+
+test('guest-runner.ps1 on PowerShell 5.1: success path verifies hashes, uses BOM-free input, cleans root & base dir', () => {
+  const b = makeLocalBundle()
+  try {
+    const r = runPs1(b, 1, 'ok')
+    assert.equal(r.runnerErrors.length, 0, JSON.stringify(r.runnerErrors) + ' stderr=' + r.stderr.slice(-500))
+    assert.equal(r.evidence.labReceipt.ok, true)
+    assert.ok(r.evidence.eventsText.includes('"ready"'))
+    assert.equal(r.cleanup.cleaned, true)
+    assert.equal(r.cleanup.baseCleaned, true)
+    assert.equal(r.cleanup.dailyUntouched, true)
+    assert.deepEqual(r.cleanup.remaining, [])
+    assert.equal(existsSync(join(b.guestBase, 'card031-c031-bt1-1')), false)
+    assert.equal(existsSync(b.guestBase), false)
+  } finally { b.cleanup() }
+})
+
+test('guest-runner.ps1 on PowerShell 5.1: task failure (exit 1) still emits evidence and cleans guest root', () => {
+  const b = makeLocalBundle()
+  try {
+    const r = runPs1(b, 2, 'fail')
+    assert.equal(r.evidence.labReceipt.ok, false)
+    assert.equal(r.cleanup.guestExitCode, 1)
+    assert.equal(r.cleanup.cleaned, true)
+    assert.equal(r.cleanup.dailyUntouched, true)
+    assert.equal(existsSync(join(b.guestBase, 'card031-c031-bt1-2')), false)
+  } finally { b.cleanup() }
+})
+
+test('guest-runner.ps1 on PowerShell 5.1: tampered source.tar rejected before guest script and root cleaned', () => {
+  const b = makeLocalBundle()
+  try {
+    appendFileSync(join(b.share, 'source.tar'), 'tamper')
+    const r = runPs1(b, 1, 'ok')
+    assert.equal(r.evidence.labReceipt, null)
+    assert.ok(r.runnerErrors.some(e => e.includes('source.tar sha mismatch')), JSON.stringify(r.runnerErrors))
+    assert.equal(r.cleanup.cleaned, true)
+  } finally { b.cleanup() }
+})

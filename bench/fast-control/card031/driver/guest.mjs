@@ -77,7 +77,7 @@ export function prepareGuest(input) {
       '-Sid', String(doctor.session.sid), '-TaskId', taskId, '-Scenario', scenario, '-CardPid', String(pid),
       '-Started', start, '-Window', windowId, ...(close ? ['-Close'] : [])], { timeout: 30000 }))
     const desktop = () => sampleDesktopAsync(run)
-    return runCard({ ctx, agent, signal, pins, doctor, launch, probe: {
+    return runCard({ ctx, agent, signal, pins, doctor, launch, measurement: 'zero-model', probe: {
       desktop,
       observe() {
         assert.equal(checkGuest(root, process), side)

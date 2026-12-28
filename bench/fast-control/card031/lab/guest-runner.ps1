@@ -1,0 +1,161 @@
+[CmdletBinding()]
+param(
+  [Parameter(Mandatory=$true)][string]$BundleShare,
+  [Parameter(Mandatory=$true)][string]$GuestBaseDir,
+  [Parameter(Mandatory=$true)][int]$TaskIndex,
+  [string]$NodeExe = 'C:\tools\nodejs\node.exe',
+  [string]$ExpectedMachine = 'DSH-CUA-WIN11',
+  [string]$GuestScriptRel = 'bench/fast-control/card031/lab/guest-task.mjs',
+  [string]$DoctorScriptRel = 'bench/fast-control/card031/lab/doctor.mjs'
+)
+
+$ErrorActionPreference = 'Stop'
+function Write-Utf8NoBom([string]$Path, [string]$Text) {
+  $enc = New-Object System.Text.UTF8Encoding($false)
+  [System.IO.File]::WriteAllText($Path, $Text, $enc)
+}
+function Get-Sha([string]$Path) { (Get-FileHash -LiteralPath $Path -Algorithm SHA256).Hash.ToLowerInvariant() }
+function Original-Hashes {
+  $base = 'C:\DeepseekHarness'
+  $h = @{}
+  foreach ($rel in @('DeepSeek Harness.exe', 'resources\app.asar', 'resources\app.asar.unpacked\dsh\node_modules\@deepseek-ai\dsh-cua-windows\native\bin\win-x64\dsh-cua-windows.exe')) {
+    $p = Join-Path $base $rel
+    $h[$rel] = $(if (Test-Path -LiteralPath $p) { Get-Sha $p } else { $null })
+  }
+  return $h
+}
+function Quote-Arg([string]$s) {
+  if ($null -eq $s) { return '""' }
+  return '"' + $s.Replace('"', '\"') + '"'
+}
+function Invoke-Native([string]$Exe, [string[]]$Arguments, [string]$WorkDir, [string]$OutFile = $null, [string]$ErrFile = $null) {
+  $psi = New-Object System.Diagnostics.ProcessStartInfo
+  $psi.FileName = $Exe
+  $psi.Arguments = ($Arguments | ForEach-Object { Quote-Arg ([string]$_) }) -join ' '
+  $psi.UseShellExecute = $false
+  $psi.CreateNoWindow = $true
+  $psi.WorkingDirectory = $WorkDir
+  $psi.RedirectStandardOutput = $true
+  $psi.RedirectStandardError = $true
+  $p = [System.Diagnostics.Process]::Start($psi)
+  $ot = $p.StandardOutput.ReadToEndAsync()
+  $et = $p.StandardError.ReadToEndAsync()
+  $p.WaitForExit()
+  $code = $p.ExitCode
+  if ($OutFile) { Write-Utf8NoBom $OutFile $ot.Result }
+  if ($ErrFile) { Write-Utf8NoBom $ErrFile $et.Result }
+  return [int]$code
+}
+function Emit-Base64Chunks([string]$Text) {
+  $b64 = [Convert]::ToBase64String([System.Text.Encoding]::UTF8.GetBytes($Text))
+  for ($i = 0; $i -lt $b64.Length; $i += 60000) {
+    $len = [Math]::Min(60000, $b64.Length - $i)
+    Write-Output ('CUA:' + $b64.Substring($i, $len))
+  }
+}
+
+if ($TaskIndex -lt 1 -or $TaskIndex -gt 4) { throw "TaskIndex out of range: $TaskIndex" }
+$expectedOrder = @(@('clear','S'), @('clear','P'), @('delayed','P'), @('delayed','S'))
+$plan = Get-Content -LiteralPath (Join-Path $BundleShare 'plan.json') -Raw | ConvertFrom-Json
+if (@($plan.tasks).Count -ne 4) { throw "Plan must have exactly 4 tasks" }
+$task = @($plan.tasks)[$TaskIndex - 1]
+if ($task.scenario -ne $expectedOrder[$TaskIndex - 1][0] -or $task.side -ne $expectedOrder[$TaskIndex - 1][1]) { throw "Plan order mismatch at index $TaskIndex" }
+if ($task.taskId -notmatch '^[a-zA-Z0-9_-]{1,64}$') { throw "Bad taskId" }
+$root = Join-Path $GuestBaseDir ('card031-' + $task.taskId)
+if (Test-Path -LiteralPath $root) { throw "Fresh root already exists: $root" }
+$before = Original-Hashes
+$sw = [System.Diagnostics.Stopwatch]::StartNew()
+$guestExit = $null
+$emitted = $false
+$cleaned = $false
+$remainingIds = @()
+try {
+  $machineName = if ($env:COMPUTERNAME) { $env:COMPUTERNAME } else { (Get-CimInstance Win32_ComputerSystem).Name }
+  if ($machineName -ne $ExpectedMachine) { throw "Unexpected machine: $machineName" }
+  New-Item -ItemType Directory -Path $GuestBaseDir -Force | Out-Null
+  New-Item -ItemType Directory -Path $root | Out-Null
+  $root = (Resolve-Path -LiteralPath $root).ProviderPath
+  foreach ($f in @('source.tar', 'manifest.json')) { Copy-Item -LiteralPath (Join-Path $BundleShare $f) -Destination (Join-Path $root $f) }
+  $srcManifest = Get-Content -LiteralPath (Join-Path $root 'manifest.json') -Raw | ConvertFrom-Json
+  if ((Get-Sha (Join-Path $root 'source.tar')) -ne $srcManifest.archive) { throw "source.tar sha mismatch" }
+  if ($srcManifest.revision -ne $plan.revision) { throw "source manifest revision mismatch" }
+  $tarExe = Join-Path $env:SystemRoot 'System32\tar.exe'
+  if (-not (Test-Path -LiteralPath $tarExe)) { $tarExe = 'tar.exe' }
+  $tarCode = Invoke-Native $tarExe @('-xf', (Join-Path $root 'source.tar'), '-C', $root) $root
+  if ($tarCode -ne 0) { throw "tar extract failed: $tarCode" }
+  Copy-Item -LiteralPath (Join-Path $BundleShare 'Card031.exe') -Destination (Join-Path $root 'Card031.exe')
+  $bm = Get-Content -LiteralPath (Join-Path $BundleShare 'bundle-manifest.json') -Raw | ConvertFrom-Json
+  if ((Get-Sha (Join-Path $root 'Card031.exe')) -ne $bm.targetSha256) { throw "Card031.exe sha mismatch" }
+  if ($bm.revision -ne $plan.revision) { throw "bundle revision mismatch" }
+  Copy-Item -LiteralPath (Join-Path $BundleShare 'plus') -Destination (Join-Path $root 'plus') -Recurse
+  $rtManifest = Get-Content -LiteralPath (Join-Path $BundleShare 'runtime-manifest.json') -Raw | ConvertFrom-Json
+  $rtProps = $rtManifest.PSObject.Properties
+  foreach ($prop in $rtProps) {
+    $rel = [string]$prop.Name -replace '/', '\'
+    if ($rel.StartsWith('bench\') -or $rel.StartsWith('plus\') -or $rel -eq 'source.tar' -or $rel -eq 'Card031.exe') { throw "Runtime whitelist overlaps source: $rel" }
+    $dst = Join-Path $root $rel
+    $dstDir = Split-Path -Parent $dst
+    if (-not (Test-Path -LiteralPath $dstDir)) { New-Item -ItemType Directory -Path $dstDir -Force | Out-Null }
+    Copy-Item -LiteralPath (Join-Path (Join-Path $BundleShare 'runtime') $rel) -Destination $dst
+    if ((Get-Sha $dst) -ne ([string]$prop.Value).ToLowerInvariant()) { throw "Runtime file sha mismatch: $rel" }
+  }
+  if (Test-Path -LiteralPath (Join-Path $root 'home')) { throw "Fresh home must not pre-exist" }
+  if (Test-Path -LiteralPath (Join-Path $root 'events.jsonl')) { throw "Stale events.jsonl" }
+  $docCode = Invoke-Native $NodeExe @((Join-Path $root ($DoctorScriptRel -replace '/','\')), (Join-Path $root 'doctor.json')) $root (Join-Path $root 'doctor-stdout.log') (Join-Path $root 'doctor-stderr.log')
+  if ($docCode -ne 0) { throw "Guest doctor failed: $docCode" }
+  $cardPre = @(Get-CimInstance Win32_Process -Filter "Name='Card031.exe'")
+  if ($cardPre.Count -ne 0) { throw "Pre-launch Card031.exe present" }
+  $inputObj = @{
+    taskId = $task.taskId; side = $task.side; scenario = $task.scenario;
+    batchId = $plan.batchId; revision = $plan.revision; root = $root;
+    doctor = (Get-Content -LiteralPath (Join-Path $root 'doctor.json') -Raw | ConvertFrom-Json);
+    expectedFiles = @{ archive = $bm.sourceArchive; target = $bm.targetSha256; electronExe = $bm.electronExeSha256; asar = $bm.appAsarSha256 };
+    signalTimeoutMs = 45000;
+    hostEntryRel = 'bench/fast-control/card031/host/entry.mjs'
+  }
+  Write-Utf8NoBom (Join-Path $root 'lab-input.json') ($inputObj | ConvertTo-Json -Depth 12)
+  $guestExit = Invoke-Native $NodeExe @((Join-Path $root ($GuestScriptRel -replace '/','\')), '--input', (Join-Path $root 'lab-input.json')) $root (Join-Path $root 'guest-stdout.log') (Join-Path $root 'guest-stderr.log')
+} catch {
+  Write-Output ('RUNNER-ERROR:' + ($_.Exception.Message -replace '[\r\n]+', ' '))
+} finally {
+  $evRoot = Join-Path $root 'lab-receipt.json'
+  $evHost = Join-Path $root 'host-result.json'
+  $evEvents = Join-Path $root 'events.jsonl'
+  $ev = @{
+    taskId = $task.taskId;
+    labReceipt = $(if (Test-Path -LiteralPath $evRoot) { Get-Content -LiteralPath $evRoot -Raw | ConvertFrom-Json } else { $null });
+    hostResult = $(if (Test-Path -LiteralPath $evHost) { Get-Content -LiteralPath $evHost -Raw | ConvertFrom-Json } else { $null });
+    eventsText = $(if (Test-Path -LiteralPath $evEvents) { [System.IO.File]::ReadAllText($evEvents) } else { $null });
+  }
+  $stPath = Join-Path $root 'guest-stdout.log'
+  $stText = ''
+  if (Test-Path -LiteralPath $stPath) { $tmpSt = [System.IO.File]::ReadAllText($stPath); if ($null -ne $tmpSt) { $stText = $tmpSt } }
+  $stdoutTail = if ($stText.Length -gt 4000) { $stText.Substring(0, 4000) } else { $stText }
+  $ev['stdoutTail'] = $stdoutTail
+  $sePath = Join-Path $root 'guest-stderr.log'
+  $seText = ''
+  if (Test-Path -LiteralPath $sePath) { $tmpSe = [System.IO.File]::ReadAllText($sePath); if ($null -ne $tmpSe) { $seText = $tmpSe } }
+  $ev['stderrTail'] = if ($seText.Length -gt 4000) { $seText.Substring(0, 4000) } else { $seText }
+  Emit-Base64Chunks ($ev | ConvertTo-Json -Depth 30 -Compress)
+  $self = $PID
+  $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
+  $running = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $self -and $_.ProcessId -ne $parentId -and (( $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase) ) -or ( $_.CommandLine -and $_.CommandLine.Contains($root) ) -or $_.Name -eq 'Card031.exe' ) })
+  $remainingIds = @($running | ForEach-Object { [int]$_.ProcessId })
+  if ($remainingIds.Count -eq 0 -and (Test-Path -LiteralPath $root)) {
+    $rp = (Resolve-Path -LiteralPath $root).ProviderPath
+    if ($rp -eq $root -and (Split-Path -Leaf $rp) -eq ('card031-' + $task.taskId) -and (Split-Path -Parent $rp) -eq $GuestBaseDir.TrimEnd('\')) {
+      Remove-Item -LiteralPath $root -Recurse -Force
+    }
+  }
+  $cleaned = -not (Test-Path -LiteralPath $root)
+  $baseCleaned = $false
+  if ($cleaned -and (Test-Path -LiteralPath $GuestBaseDir) -and @((Get-ChildItem -LiteralPath $GuestBaseDir -Force)).Count -eq 0) {
+    Remove-Item -LiteralPath $GuestBaseDir -Force
+  }
+  if (-not (Test-Path -LiteralPath $GuestBaseDir)) { $baseCleaned = $true }
+  $after = Original-Hashes
+  $dailyUntouched = (($before | ConvertTo-Json -Compress) -eq ($after | ConvertTo-Json -Compress))
+  $end = @{ taskId = $task.taskId; batchId = $plan.batchId; remaining = @($remainingIds); cleaned = $cleaned; baseCleaned = $baseCleaned; dailyUntouched = $dailyUntouched; guestExitCode = $guestExit; guestDurationMs = [int64]$sw.ElapsedMilliseconds }
+  Write-Output ('END:' + ($end | ConvertTo-Json -Compress))
+}
+exit 0

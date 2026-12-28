@@ -7,7 +7,8 @@ import { tmpdir } from 'node:os'
 import { join, resolve } from 'node:path'
 import { pathToFileURL } from 'node:url'
 
-const base = '04b91fe1e4a2c9a15717e666e2e009f4da69fcf5'
+export const BASE = 'bff7c33cbc2b4c9ec2b13863939ba22319e03798'
+const base = BASE
 const card = 'bench/fast-control/card031'
 
 export function archivePlan(revision, { repo, commonDir, branch, head, mergeBase }) {
@@ -20,10 +21,11 @@ export function archivePlan(revision, { repo, commonDir, branch, head, mergeBase
     'cordis.patch.yml', 'icon.svg', 'dev/cua-mcp.patch.yml', 'locale', 'scripts', 'fast-control',
     'upstream/computer-use/cua-windows', card, 'bench/rc4/host/guard.mjs',
     'bench/harness/desktop.mjs', 'bench/rc4/host/runtime.mjs',
-    'bench/fast-control/forms-host/window.mjs', 'bench/fast-control/forms/receipt.mjs']
+    'bench/fast-control/forms-host/window.mjs', 'bench/fast-control/forms/receipt.mjs',
+    'bench/fast-control/end-to-end031']
 }
 
-function exportMain(revision) {
+export function exportMain(revision) {
   const repo = realpathSync(resolve(import.meta.dirname, '../../../..'))
   assert.equal(realpathSync(process.cwd()), repo)
   const git = (...args) => execFileSync('git', args, { cwd: repo, windowsHide: true, encoding: 'utf8' }).trim()
@@ -32,7 +34,7 @@ function exportMain(revision) {
   const command = archivePlan(revision, { repo, head, branch: git('branch', '--show-current'),
     commonDir: git('rev-parse', '--path-format=absolute', '--git-common-dir'), mergeBase: git('merge-base', base, head) })
   for (const file of ['driver/archive.mjs', 'driver/driver.mjs', 'driver/program.mjs', 'driver/session.mjs',
-    'driver/guest.mjs', 'driver/probe.ps1', 'target/Card031.cs', 'receipt.mjs']) {
+    'driver/guest.mjs', 'driver/probe.ps1', 'target/Card031.cs', 'receipt.mjs', 'host/entry.mjs']) {
     git('cat-file', '-e', `${revision}:${card}/${file}`)
   }
   git('diff', '--quiet', revision, '--', card)

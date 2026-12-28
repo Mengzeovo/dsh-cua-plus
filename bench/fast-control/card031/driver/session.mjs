@@ -5,6 +5,7 @@ import { checkDoctor, checkDesktop } from '../../../rc4/host/guard.mjs'
 import { judgeReceipt } from '../receipt.mjs'
 import { checkRegistration, driveCard, executeCardCall, verifyProvider } from './driver.mjs'
 import { bindingCall } from './program.mjs'
+import { captureCard } from '../integration/capture.mjs'
 
 // Capture the raw results rather than parsing evaluator display text. In rc.4 getApp
 // refreshes capabilities and getWindow returns a local wrapper after listWindows.
@@ -74,12 +75,14 @@ export async function runCard(options) {
     calls: [], samples: [], observations: [], events: [], cleanup: { verified: false } }
   if (opened.has(agent)) return { ...report, reason: 'TASK_REPLAY' }
   opened.add(agent)
+  const capture = options.measurement && captureCard({ ...options, pins, launch })
   const started = performance.now()
   const elapsed = () => performance.now() - started
   function record({ name, id }) {
     const entry = { name, id, at: elapsed() }
+    const finish = capture?.call(id, name, !report.calls.length)
     report.calls.push(entry)
-    return () => { entry.end = elapsed() }
+    return () => { entry.end = elapsed(); finish?.() }
   }
   let initial, caps, desktop, stage = 'preflight'
   function sample(phase) {
@@ -100,17 +103,20 @@ export async function runCard(options) {
     desktop = await probe.desktop()
     checkDesktop(desktop)
   } catch {
-    return { ...report, reason: stage, elapsedMs: elapsed() }
+    report.reason = stage
+    capture?.finish(report, signal)
+    return { ...report, elapsedMs: elapsed() }
   }
   try {
     stage = 'binding'
     report.target = await bind(options, launch, path, value => { caps = value; sample('binding') }, record)
     stage = 'business'
     await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, onCall: record,
-      onObservation: frame => report.observations.push(frame),
+      onObservation(frame) { report.observations.push(frame); capture?.observe(frame) },
       sample: async phase => { desktop = await probe.desktop(); return sample(phase) } })
   } catch { report.reason = stage } finally {
     report.cleanup.at = elapsed()
+    capture?.cleaning()
     try {
       stage = 'close'
       checkDesktop(await probe.desktop())
@@ -129,6 +135,7 @@ export async function runCard(options) {
   }
   if (signal.aborted) report.reason = 'CANCELLED'
   if (!report.reason) Object.assign(report, judgeReceipt({ ...report.target, events: report.events, observations: report.observations }))
+  capture?.finish(report, signal)
   report.elapsedMs = elapsed()
   return report
 }

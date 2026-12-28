@@ -1,35 +1,11 @@
 import assert from 'node:assert/strict'
-import { win32 } from 'node:path'
 import test from 'node:test'
-import { helper } from '../../../rc4/host/guard.mjs'
+import { desktop, doctor, fixture, target, virtualCard } from '../integration/fixture.mjs'
 import { runInNewContext } from 'node:vm'
 import { createFormRunner } from '../../../../fast-control/forms/task.mjs'
-import { windowFixture } from '../../forms-host/window.mjs'
 import { judgeReceipt } from '../receipt.mjs'
 import { driveCard, verifyProvider } from './driver.mjs'
 import { runCard } from './session.mjs'
-
-const target = { taskId: 'ea123', pid: 705, scenario: 'clear', appHandle: 'app031', windowId: '123' }
-const root = 'C:\\Lab\\card031-ea123'
-const desktop = { sessionFlags: 1, locked: false, logonUI: false, idleMs: 2100 }
-const doctor = { machine: 'DSH-CUA-WIN11', feature: 'doctor', ready: true, desktop,
-  session: { vm: 'VMware', sid: 1, shell: true, busy: [] } }
-
-function fixture(side) {
-  const plus = side === 'P'
-  const patch = plus ? win32.join(root, 'plus/dev/cua-mcp.patch.yml') : null
-  const server = { path: win32.join(root, plus ? 'plus/native/bin/win-x64/dsh-cua-windows.exe' : helper),
-    server: true, pid: 506, start: '666001' }
-  const host = { path: win32.join(root, 'DeepSeek Harness.exe'), pid: 404, start: '555000', profile: true,
-    patch: plus, patchMatched: plus }
-  const files = { archive: '1'.repeat(64), target: '2'.repeat(64), exe: '3'.repeat(64), js: '4'.repeat(64),
-    protocol: '5'.repeat(64), patch: plus ? '6'.repeat(64) : null }
-  const pins = { root, side, revision: 'a'.repeat(40), files }
-  const sample = { ...structuredClone(pins), dsh: '0.3.0-rc.4', patch, desktop, platform: 'windows', sessionLocked: false,
-    methods: ['getState', 'setValue', 'invoke', 'screenshot'], systemInput: false, foreign: [], hosts: [host],
-    helpers: [server], home: win32.join(root, 'home'), fixtures: [{ ProcessId: 705, ExecutablePath: win32.join(root, 'Card031.exe') }] }
-  return { pins, sample, host, server }
-}
 
 test('exactly one pinned provider, isolated host and fixture; reject policy or identity drift', () => {
   for (const side of ['S', 'P']) {
@@ -46,35 +22,16 @@ test('exactly one pinned provider, isolated host and fixture; reject policy or i
 
 // A fake dedicated host. P executes the real task entry. S gets a facade over the same memory receiver.
 function offline(side, scenario = 'clear', mutate = () => {}) {
-  const { sample, pins } = fixture(side)
-  const agent = {}, calls = [], controller = new AbortController()
-  const card = { ...target, scenario }
-  const events = [], state = { 编号: '', 备注: '', 标题: '' }
-  const done = 'OK-R031-ea123'
-  function event(kind, extra = {}) {
-    events.push({ ...card, kind, seq: events.length + 1, at: events.length * 3000, fields: { ...state }, receipt: null, ...extra })
-  }
-  event('shown', scenario === 'clear' ? {} : { fields: { ...state, 标题: null } })
-  event('ready')
-  let listener, guard, snapshot, reads = 0
-  const memory = windowFixture({ args: { ...card, extraFields: true, receipt: done } }, (kind, data) => {
-    if (kind === 'write') { state[data.field] = data.value; event(kind, data) }
-    if (kind === 'confirm') event(kind, data)
-    if (kind === 'receipt') event(kind, { ...data, receipt: data.value })
-  })
-  const lease = memory.bridge.arm()
+  const rig = virtualCard(side, scenario)
+  const { sample, pins, card, launch, probe, events, event, done, memory, live, receive, appId, caps } = rig
+  const agent = {}, calls = [], controller = new AbortController(), sessions = []
+  let listener, guard, snapshot
   async function dispatch(method, params) {
     const exec = { name: 'cua', agent, arguments: { method, params } }
     if (guard(exec)) throw new Error('denied')
-    const raw = method === 'getState' || side === 'P' ? params : { ...params, snapshotId: `fast:${lease.guardId}:${snapshot}` }
-    const value = memory.receive({ method, params: raw })
-    if (method === 'getState') {
-      snapshot = value.snapshotId; reads++
-      value.windows[0].title = 'Card031-ea123'
-      value.tree = value.tree.replace('PRIVATE_TREE', 'Card031-ea123')
-      if (scenario === 'delayed' && reads <= 2) value.tree = value.tree.split('\n').filter(l => !l.includes('标题')).join('\n')
-    }
-    mutate(exec, value, reads)
+    const value = receive(method, params)
+    if (method === 'getState') snapshot = value.snapshotId
+    mutate(exec, value, rig.reads)
     listener(exec, { value, isError: false })
     return value
   }
@@ -85,15 +42,11 @@ function offline(side, scenario = 'clear', mutate = () => {}) {
     invoke: elementId => dispatch('invoke', { ...bound, elementId, snapshotId: snapshot }),
   }
   // rc.4 public API: getApp refreshes capabilities, getWindow is a local wrapper.
-  const appId = win32.join(root, 'Card031.exe')
-  const launch = { taskId: card.taskId, scenario, pid: card.pid, start: '501234', windowId: card.windowId }
-  const caps = { platform: 'windows', sessionLocked: false, systemInput: false, methods: sample.methods }
-  const sessions = [], live = { ...sample, card: { ...launch, title: 'Card031-ea123', path: appId }, sid: 1 }
   const raw = (method, params, value) => {
     const exec = { name: 'cua', agent, arguments: { method, params } }
     if (guard(exec)) throw new Error('denied')
     sessions.push(method)
-    mutate(exec, value, reads)
+    mutate(exec, value, rig.reads)
     listener(exec, { value, isError: false })
     return value
   }
@@ -109,15 +62,6 @@ function offline(side, scenario = 'clear', mutate = () => {}) {
     },
   }
   const context = { cua, setTimeout, performance, inspect() {} }
-  const probe = {
-    desktop: async () => desktop, observe: () => structuredClone(live),
-    close() {
-      event('closed', { receipt: memory.sample.received.receipt })
-      live.fixtures = []; live.card = null
-      return { pid: card.pid, start: launch.start, windowId: card.windowId, exitCode: 0 }
-    },
-    read: () => events.map(e => JSON.stringify(e) + '\r\n').join(''),
-  }
   const ctx = {
     on(name, callback) { assert.equal(name, 'tools/result'); listener = callback; return () => { listener = null } },
     tools: {
