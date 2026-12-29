@@ -122,7 +122,7 @@ test('desktop sample window excludes later process checks and never adds a probe
   assert.ok(result.calls[1].end <= after.desktopWindow.start && after.at <= result.cleanup.at)
 })
 
-test('only a delayed business call starts the target clock, after the verified binding and before its first read', async () => {
+test('only a delayed business call signals the field delay, after the verified binding and before its first read', async () => {
   for (const side of ['S', 'P']) for (const scenario of ['delayed', 'clear']) {
     const order = []
     const trial = offline(side, scenario, (exec, value, count) => {
@@ -134,8 +134,8 @@ test('only a delayed business call starts the target clock, after the verified b
     probe.startDelay = () => { order.push('start'); startDelay() }
     const report = await runCard(trial.options)
     assert.equal(report.verified, true)
-    const start = scenario === 'delayed' ? ['start'] : []
-    assert.deepEqual(order, ['sample', 'sample', ...start, 'first read', 'sample', 'sample'])
+    const expectedDelayEvents = scenario === 'delayed' ? ['start'] : []
+    assert.deepEqual(order, ['sample', 'sample', ...expectedDelayEvents, 'first read', 'sample', 'sample'])
   }
 })
 

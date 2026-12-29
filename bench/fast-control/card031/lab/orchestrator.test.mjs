@@ -20,7 +20,9 @@ function resultFor(task, batchId) {
     if(writes!=null) observations.push({...target,fields:{...fields},writes,receipt})
   }
   if(scenario==='delayed')fields.标题=null
-  event('shown',scenario==='delayed'?0:null); fields.标题='';event('ready',0)
+  event('shown', scenario === 'delayed' ? 0 : null)
+  fields.标题 = ''
+  event('ready', 0, scenario === 'delayed' ? { delayStartedAt: 0 } : {})
   for(const [i,field] of Object.keys(fields).entries()){
     const value=fields[field]=['R031-01-','N031-02-','T031-03-'][i]+taskId
     event('write',i+1,{field,value})

@@ -100,9 +100,11 @@ test('do not trust a successful outcome or a final-only tree; require ordered fu
 function delayedSample(start) {
   const row = sample()
   row.scenario = 'delayed'
+  const delayMs = 3000
+  const shift = start + delayMs - row.events[1].at
   for (const event of row.events) {
     event.scenario = 'delayed'
-    if (event.seq > 1) event.at += start + 2999 // sample() was ready at 1 ms
+    if (event.seq > 1) event.at += shift
   }
   row.events[1].delayStartedAt = start
   row.events[0].fields.标题 = null
@@ -123,13 +125,14 @@ test('delayed means the third field is initially absent for 3000ms and was obser
 })
 
 test('delayed loading must last three seconds on the target clock even after a long cold bind', () => {
-  const row = delayedSample(6649)
-  const ready = row.events[1] // 9649 on the target's clock
-  for (const start of [undefined, null, NaN, -1, '6649', 6650, 9650]) {
+  const startAt = 6649
+  const row = delayedSample(startAt)
+  const ready = row.events[1]
+  for (const start of [undefined, null, NaN, -1, String(startAt), startAt + 1, ready.at + 1]) {
     ready.delayStartedAt = start
     assert.equal(judgeReceipt(row).verified, false, String(start))
   }
-  ready.delayStartedAt = 6649
+  ready.delayStartedAt = startAt
   assert.equal(judgeReceipt(row).verified, true)
 })
 
