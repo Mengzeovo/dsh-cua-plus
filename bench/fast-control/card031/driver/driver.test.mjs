@@ -94,7 +94,8 @@ function offline(side, scenario = 'clear', mutate = () => {}) {
   const options = { ctx, agent, signal: controller.signal, pins, doctor, launch, probe }
   const run = () => {
     context.card031 = { app: bound, win }
-    return driveCard({ ...options, target: card, sample: async () => structuredClone(sample) })
+    return driveCard({ ...options, target: card, sample: async () => structuredClone(sample),
+      onCall: scenario === 'delayed' ? probe.startDelay : undefined })
   }
   return { calls, run, sample, memory, ctx, controller, live, options, sessions, events, finish(observations) {
     event('closed', { receipt: done })
@@ -119,6 +120,36 @@ test('desktop sample window excludes later process checks and never adds a probe
   }
   assert.ok(before.desktopWindow.end <= result.calls[1].at)
   assert.ok(result.calls[1].end <= after.desktopWindow.start && after.at <= result.cleanup.at)
+})
+
+test('only a delayed business call starts the target clock, after the verified binding and before its first read', async () => {
+  for (const side of ['S', 'P']) for (const scenario of ['delayed', 'clear']) {
+    const order = []
+    const trial = offline(side, scenario, (exec, value, count) => {
+      if (exec.arguments.method === 'getState' && count === 1) order.push('first read')
+    })
+    const { probe } = trial.options
+    const { observe, startDelay } = probe
+    probe.observe = () => { order.push('sample'); return observe() }
+    probe.startDelay = () => { order.push('start'); startDelay() }
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, true)
+    const start = scenario === 'delayed' ? ['start'] : []
+    assert.deepEqual(order, ['sample', 'sample', ...start, 'first read', 'sample', 'sample'])
+  }
+})
+
+test('a failed clock start never submits the business tool, but still closes the target', async () => {
+  for (const side of ['S', 'P']) {
+    const trial = offline(side, 'delayed')
+    trial.options.probe.startDelay = () => { throw new Error('already exists') }
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, false)
+    assert.equal(report.reason, 'business')
+    assert.equal(trial.calls.length, 1)
+    assert.equal(report.cleanup.verified, true)
+    assert.deepEqual(report.events.map(e => e.kind), ['shown', 'closed'])
+  }
 })
 
 test('one real binding program and one business call per isolated card; require independent close and receipt', async () => {

@@ -63,7 +63,8 @@ export function prepareGuest(input) {
   assert.equal(manifest.archive, measured.files.archive)
   assert.equal(manifest.revision, pins.revision)
   const events = join(root, 'events.jsonl')
-  assert.ok(!original.existsSync(events))
+  const delaySignal = events + '.start'
+  assert.ok(!original.existsSync(events) && !original.existsSync(delaySignal))
   let used = false
   return async ({ ctx, agent, signal, launch }) => {
     assert.ok(!used, 'TASK_REPLAY')
@@ -80,6 +81,8 @@ export function prepareGuest(input) {
     const desktop = () => sampleDesktopAsync(run)
     return runCard({ ctx, agent, signal, pins, doctor, launch, measurement: 'zero-model', probe: {
       desktop,
+      // Only the trusted controller creates this empty, one-shot clock edge in the fresh task root.
+      startDelay() { original.writeFileSync(delaySignal, '', { flag: 'wx' }) },
       observe() {
         assert.equal(checkGuest(root, process), side)
         const live = probe(false)

@@ -140,7 +140,11 @@ export async function runCard(options) {
     report.target = await bind(options, launch, path, { record, progress,
       beforeGrant(value) { caps = value; sample('binding', preflight) } })
     stage = 'business'
-    await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, onCall: record, progress: business,
+    await driveCard({ ctx, agent, signal, doctor, pins, target: report.target, progress: business,
+      onCall(call) {
+        if (scenario === 'delayed') probe.startDelay()
+        return record(call)
+      },
       onObservation(frame) { report.observations.push(frame); capture?.observe(frame) },
       sample: async phase => sample(phase, await measureDesktop()) })
   } catch {

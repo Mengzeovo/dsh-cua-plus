@@ -97,15 +97,21 @@ test('do not trust a successful outcome or a final-only tree; require ordered fu
   assert.equal(judgeReceipt(row).verified, true)
 })
 
-test('delayed means the third field is initially absent for 3000ms and was observed missing', () => {
+function delayedSample(start) {
   const row = sample()
   row.scenario = 'delayed'
   for (const event of row.events) {
     event.scenario = 'delayed'
-    if (event.seq > 1) event.at += 2999
+    if (event.seq > 1) event.at += start + 2999 // sample() was ready at 1 ms
   }
+  row.events[1].delayStartedAt = start
   row.events[0].fields.标题 = null
   row.observations.unshift({ ...row.observations[0], fields: { 编号: '', 备注: '', 标题: null } })
+  return row
+}
+
+test('delayed means the third field is initially absent for 3000ms and was observed missing', () => {
+  const row = delayedSample(0)
   assert.deepEqual(judgeReceipt(row), { verified: true, reason: null, receiptAt: 3039 })
   row.events[1].at--
   assert.equal(judgeReceipt(row).verified, false)
@@ -114,6 +120,17 @@ test('delayed means the third field is initially absent for 3000ms and was obser
   assert.equal(judgeReceipt(row).verified, false)
   row.events[0].fields.标题 = ''
   assert.equal(judgeReceipt(row).verified, false)
+})
+
+test('delayed loading must last three seconds on the target clock even after a long cold bind', () => {
+  const row = delayedSample(6649)
+  const ready = row.events[1] // 9649 on the target's clock
+  for (const start of [undefined, null, NaN, -1, '6649', 6650, 9650]) {
+    ready.delayStartedAt = start
+    assert.equal(judgeReceipt(row).verified, false, String(start))
+  }
+  ready.delayStartedAt = 6649
+  assert.equal(judgeReceipt(row).verified, true)
 })
 
 test('a post-click frame without the receipt cannot replace a pre-click readback', () => {

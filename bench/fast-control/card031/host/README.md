@@ -15,6 +15,10 @@ This experiment measures **function only**, not safety acceptance. Reports, task
 
 The driver records foreground and idle observations without grading them. This changes neither provider, the Plus tool’s own checks, nor other benchmarks. A protocol error, lost result, wrong target, revoked grant or cancellation still fails. Offline tests and local preflight do not authorize a live run.
 
+For `delayed` only, cold binding is not part of the three-second field delay. After binding and the verified pre-business sample, immediately before the sole business tool, the trusted lab host exclusively creates an empty `events.jsonl.start` in the fresh guest task directory. Neither tool supplies data or gets a new API. A pre-existing marker or creation failure stops the task. The marker is removed with the task directory.
+
+The target polls for existence only. It records `delayStartedAt` on its own monotonic clock when it sees the marker and adds the third edit at least 3000 ms later. `ready.at` and `delayStartedAt` are both relative to `shown`, not the host clock. No marker means no third field. A missing timing anchor, a first frame already containing the third field, or less than three seconds of actual target delay cannot pass. The 6000 ms / 80-frame business budget and 45000 ms outer timeout do not change.
+
 `lab/run-stock-once.mjs` requires an explicit new `--batch-id`, full `--revision`, pinned `--runtime-dir`, and fresh `--work-dir` / `--evidence-dir`. It dispatches only clear S, once. The guest requires both `-StockOnce` and the matching one-task plan. No side, count, mode, or retry flags. The separate `lab/run-batch.mjs` remains a four-task entry, not a substitute.
 
 `completedCount` counts recorded attempts, not passes. A failed task row in a singleton has `stoppedAtIndex: 0` and no unattempted rows. A local-cleanup-only failure leaves the successful row and its null stop index intact but fails the batch. Inspect `local-cleanup.json` for `stage` (path check, bundle removal, parent removal or absence check), bounded `reason` and optional allowlisted `syscall`. Never retry a denied removal.

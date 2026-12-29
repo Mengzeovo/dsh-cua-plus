@@ -9,11 +9,12 @@ using System.Text.RegularExpressions;
 using System.Web.Script.Serialization;
 using System.Windows.Forms;
 
-// One process, one window, one fresh JSONL file. There is no test input channel.
+// One process, one window, one fresh JSONL file. The clock edge carries no form data.
 sealed class Card031 : Form
 {
     const int DelayMs = 3000;
-    readonly string taskId, scenario;
+    readonly string taskId, scenario, delaySignal;
+    double? delayStartedAt;
     readonly int pid = Process.GetCurrentProcess().Id;
     readonly TextWriter log;
     readonly JavaScriptSerializer json = new JavaScriptSerializer();
@@ -36,7 +37,7 @@ sealed class Card031 : Form
         {
             using (var file = new FileStream(args[2], FileMode.CreateNew, FileAccess.Write, FileShare.Read))
             using (var writer = new StreamWriter(file, new UTF8Encoding(false)) { AutoFlush = true })
-            using (var card = new Card031(args[0], args[1], writer))
+            using (var card = new Card031(args[0], args[1], writer, args[2] + ".start"))
                 Application.Run(card);
             return 0;
         }
@@ -44,10 +45,11 @@ sealed class Card031 : Form
         catch (UnauthorizedAccessException) { return 3; }
     }
 
-    Card031(string id, string mode, TextWriter writer)
+    Card031(string id, string mode, TextWriter writer, string signal)
     {
         taskId = id;
         scenario = mode;
+        delaySignal = signal;
         log = writer;
         Text = AccessibleName = "Card031-" + taskId;
         FormBorderStyle = FormBorderStyle.None;
@@ -86,13 +88,18 @@ sealed class Card031 : Form
         Emit("shown");
         if (scenario == "clear") { Emit("ready"); return; }
 
-        // Do not put a hidden Edit in the initial UIA tree. The other controls stay in place.
-        var timer = new Timer { Interval = DelayMs };
+        // Cold binding can exceed three seconds. Wait for the common business boundary,
+        // then measure the entire delay here, never against a timestamp from the driver.
+        var timer = new Timer { Interval = 25 };
         FormClosed += delegate { timer.Dispose(); };
         timer.Tick += delegate {
+            if (!delayStartedAt.HasValue) {
+                if (!File.Exists(delaySignal)) return;
+                delayStartedAt = clock.Elapsed.TotalMilliseconds;
+            }
             timer.Stop();
-            long remaining = DelayMs - clock.ElapsedMilliseconds;
-            if (remaining > 0) { timer.Interval = (int)remaining; timer.Start(); return; }
+            double remaining = DelayMs - (clock.Elapsed.TotalMilliseconds - delayStartedAt.Value);
+            if (remaining > 0) { timer.Interval = (int)Math.Ceiling(remaining); timer.Start(); return; }
             title = AddEdit("标题", 94);
             Emit("ready");
         };
@@ -118,6 +125,7 @@ sealed class Card031 : Form
             { "fields", new { 编号 = number.Text, 备注 = note.Text, 标题 = title == null ? null : title.Text } },
             { "receipt", result.Text.Length == 0 ? null : result.Text }
         };
+        if (kind == "ready" && delayStartedAt.HasValue) row.Add("delayStartedAt", delayStartedAt.Value);
         if (field != null) row.Add("field", field);
         if (value != null) row.Add("value", value);
         if (button != null) row.Add("button", button);

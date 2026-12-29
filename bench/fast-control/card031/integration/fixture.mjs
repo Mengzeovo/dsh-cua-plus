@@ -38,7 +38,7 @@ export function virtualCard(side, scenario, taskId = target.taskId, revision) {
     events.push({ ...card, kind, seq: events.length + 1, at: events.length * 3000, fields: { ...state }, receipt: null, ...extra })
   }
   event('shown', scenario === 'clear' ? {} : { fields: { ...state, 标题: null } })
-  event('ready')
+  if (scenario === 'clear') event('ready')
   let snapshot, reads = 0
   const memory = windowFixture({ args: { ...card, extraFields: true, receipt: done } }, (kind, data) => {
     if (kind === 'write') { state[data.field] = data.value; event(kind, data) }
@@ -52,6 +52,8 @@ export function virtualCard(side, scenario, taskId = target.taskId, revision) {
   const live = { ...sample, card: { ...launch, title, path: appId }, sid: 1 }
   const probe = {
     desktop: async () => desktop, observe: () => structuredClone(live),
+    // Synthetic clock: 0 at the business edge, 3000 at ready. Reads still model visibility, not elapsed time.
+    startDelay() { event('ready', { delayStartedAt: 0 }) },
     close() {
       event('closed', { receipt: memory.sample.received.receipt })
       live.fixtures = []; live.card = null

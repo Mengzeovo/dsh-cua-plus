@@ -27,7 +27,11 @@ export function judgeReceipt(run) {
   const marker = `OK-R031-${taskId}`
   const delayed = scenario === 'delayed'
   if (!matches(shown, delayed ? { ...fields, 标题: null } : fields) || !matches(ready, fields)) return fail('NOT_EMPTY')
-  if (delayed && ready.at < 3000) return fail('EARLY_READY')
+  if (delayed) {
+    const start = ready.delayStartedAt
+    if (!Number.isFinite(start) || start < shown.at || start > ready.at) return fail('INVALID_TIME')
+    if (ready.at - start < 3000) return fail('EARLY_READY')
+  }
   const writes = [
     [first, '编号', `R031-01-${taskId}`],
     [second, '备注', `N031-02-${taskId}`],
