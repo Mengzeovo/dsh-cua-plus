@@ -1,6 +1,6 @@
 {
   "meta": {
     "title": "Computer use plus",
-    "description": "dsh-cua-plus 0.3.0 replaces the built-in Windows Computer use provider without changing its object API, app consent or preferences. Eligible WinForms edits and buttons in separate background windows get recipient checks and a single native button invocation, with no retry on timeout. Other controls retain their usual behavior. Includes Windows 11 lock detection, optimized accessibility reads, input recipient protection and high-DPI capture fixes. Enable Computer use in built-in plugin settings. Disabling or removing this bundle restores the built-in Windows provider. Windows only. The helper is not signed by DeepSeek."
+    "description": "dsh-cua-plus replaces the built-in Windows Computer use provider while retaining its API, app consent and preferences. It supports background WinForms edits and a single confirmation. Opt in per task to fill one or three non-sensitive fields, read back each value and check for a new receipt. No retry on timeout. Includes Windows 11 lock detection, faster accessibility reads, input recipient checks and high-DPI capture fixes. Enable Computer use in built-in plugin settings. Disabling or removing this bundle restores the built-in provider. Windows x64 only. The helper is not signed by DeepSeek."
   }
 }

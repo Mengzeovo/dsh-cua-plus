@@ -1,18 +1,23 @@
 # dsh-cua-plus
 
-**Windows x64 · v0.3.0**　[下载安装包](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz) · [SHA-256](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz.sha256) · [更新说明](https://github.com/Mengzeovo/dsh-cua-plus/releases/tag/v0.3.0) · [安装方法](#安装)
+**Windows x64** · [安装与校验](#安装)
 
 dsh-cua-plus 是 DeepSeek Harness（DSH）的 Windows 自动电脑操作后端插件。它替换内置 Windows 后端，沿用原有的操作接口、应用授权和偏好设置。停用或卸载插件即可恢复内置后端。
 
-已发布的 v0.3.0 基于 DSH `dsh-v0.3.0-rc.4`（`22a53e17f6`）的 `packages/computer-use`，适配 `>=0.3.0-rc.4 <0.3.1`。预构建包无需安装 .NET SDK。
+| 插件版本 | 支持的 DSH 版本 | 下载 |
+| --- | --- | --- |
+| [v0.3.1-rc.1 预发布版](https://github.com/Mengzeovo/dsh-cua-plus/releases/tag/v0.3.1-rc.1) | `0.4.0-rc.1` 或 `>=0.3.0-rc.4 <0.3.1` | [安装包](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.1-rc.1/dsh-cua-plus-0.3.1-rc.1.tgz) · [SHA-256](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.1-rc.1/dsh-cua-plus-0.3.1-rc.1.tgz.sha256) |
+| [v0.3.0 稳定版](https://github.com/Mengzeovo/dsh-cua-plus/releases/tag/v0.3.0) | `>=0.3.0-rc.4 <0.3.1` | [安装包](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz) · [SHA-256](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz.sha256) |
 
-**当前开发版（未发布）** 已完整合入 [DSH `dsh-v0.4.0-rc.1` 的 `packages/computer-use`](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/computer-use)，保留 Plus 的 COM 读树、资源释放、`showDiff`、键鼠投递和快速表单改动。上面的 v0.3.0 安装包不包含这次同步。
+**使用 DSH `0.4.0-rc.1` 时请选择预发布版。** 稳定版 v0.3.0 基于 DSH `dsh-v0.3.0-rc.4`（`22a53e17f6`），不支持该宿主。两种安装包均已包含辅助程序，无需安装 .NET SDK。
 
-## v0.3.1-rc.1 · 快速表单（候选，未发布）
+## v0.3.1-rc.1 · 快速表单与 DSH 0.4.0-rc.1 支持
 
-稳定版下载仍为 v0.3.0。候选版为 Windows 增加一个按任务显式启用的 `cua_fast_form` 工具。原有 `cua` 对象及单步方法不变。候选包只用于隔离评估，不表示模型选型、真人接管或性能验收已通过。
+本版同步了 [DSH `dsh-v0.4.0-rc.1` 的 `packages/computer-use`](https://github.com/deepseek-ai/deepseek-harness/tree/a27af8b2726eccfcbdbffc1c79b5100248bb81bc/packages/computer-use)，保留 Plus 的 COM 读树、资源释放、`showDiff` 和键鼠投递优化。原有 `cua` 对象与单步方法仍可使用。
 
-先按原流程取得应用授权，确认独立、可见、非前台的 WinForms 窗口及其控件。仅适用已授权的非敏感任务，**不要**用于付款、登录、发送、删除、签署、外部提交或不可撤回事务。普通表单要求一个空白可写 Edit、一个已明确许可的低风险原生 Button 和一个操作后才出现的独立 Text 回执。示例（PTC 的 `app` 和 `win` 来自本次已获授权的选择，参数应按实际合成靶子替换）：
+新增的 `cua_fast_form` 工具需要**逐任务显式启用**。它在一个已授权、可见且不在前台的独立 WinForms 窗口里，按顺序填写一个或三个空白可写文本框，逐项回读，执行一次获准的低风险按钮操作，再核对新出现的独立文本回执。
+
+仅限非敏感任务。**不要用于付款、登录、发送、删除、签署、外部提交或不可撤回事务。** 先按原流程取得应用授权并核对窗口与控件。以下示例用于合成测试表单，`app` 和 `win` 来自本次已授权的选择，字段名、按钮名和预期回执须与实际表单一致：
 
 ```js
 const id = 'trial-' + Date.now()
@@ -23,10 +28,13 @@ const report = await tools.cua_fast_form({
 inspect(report)
 ```
 
+- 上例填写一个字段。填写三个字段时，在同一请求中增加 `extraFields: [{ field: 'textC', value: 'C1' }, { field: 'textD', value: 'D1' }]`。必须恰好增加两个不同的字段，且都不能和首字段重名。三个字段都就绪后才开始填写。
 - 只允许 1–30 秒、最多 80 次完整观察，每次限 256 个元素、16 层。字段按可访问名称匹配；确认按钮名称仅支持 `确定`、`确认`、`校验`、`验证`、`OK`、`Confirm`、`Verify`、`submitB`、`button1`。不接受坐标、程序、路径、任意操作序列或权限参数。中止当前工具调用即可取消。
 - 只使用现有授权 CUA 通道，原生写入另绑定当前窗口、连接、租约与完整快照；不使用系统输入、剪贴板或前台回退。`writes` 是尝试次数，不是收件证明。`verified` 要求写入证据、值回读、新回执、守卫解除；`unknown` 表示副作用不确定，只核对现场；`handoff` 或 `cancelled` 也不自动续跑。不能换 ID 重试。防重记录限本次代理生命周期，不是跨会话的交易幂等保证。
-- 确定性命中不问模型。可选 `fieldChoices`、`confirmChoices` 各只接受两个不同的受限短标签，只有精确目标缺失才使用；语义字段词表见源码 `fast-control/forms/task.mjs`。未提供 `route` 时交回主模型，绝不代批。只支持 `huoshan/deepseek-v4.1-flash-1214` 或 `kimi-coding/k3.2-flash` 的 Low。两次判断共享一次任务上下文，不向模型提供值、窗口树、句柄或可执行工具。
-- 语义路径额外要求独立受信宿主挂载 `cuaSubscription`、宿主模型白名单、逐任务许可与真实 04 入围结论。没有这些条件就不发请求，单独安装候选包不会开启真实模型。订阅锁定与离线测试说明见源码 `bench/fast-control/model-route/README.md`。浏览器批量下载、跨应用流程及自动执行任意建议不在支持范围内。
+- 精确匹配不调用辅助模型。仅当首字段或确认按钮的精确目标缺失时，才考虑 `fieldChoices` 或 `confirmChoices` 中的两个受限候选标签。没有指定 `route` 时交回主模型，不会自动选择模型。
+- 辅助判断只支持用户选择的 `huoshan/deepseek-v4.1-flash-1214` 或 `kimi-coding/k3.2-flash`（Low），还需受信宿主提供 `cuaSubscription`、允许该模型并逐任务核准。**安装插件不会自动启用辅助模型。** 每任务至多两次判断，不向辅助模型提供字段值、窗口树、句柄或可执行工具。详见源码 `fast-control/forms/task.mjs` 和 `bench/fast-control/model-route/README.md`。
+
+**验证范围：** 发布前的功能基线 `4c896a3` 通过了 996 项离线回归。在隔离的 Windows 11、DSH `0.4.0-rc.1` 环境中，三字段合成表单的无模型复测 4/4 通过；另一次真实主模型对照中，内置后端与 Plus 各通过 2/2，均未调用辅助模型。字段齐备和第三个字段延迟出现时，耗时对比方向相反，两侧主模型请求数相同。样本不足以证明稳定提速或减少请求，也不能推断真人接管或其他应用的表现。
 
 ## v0.3.0：WinForms 后台填写与单次确认
 
@@ -43,7 +51,7 @@ inspect(report)
 - **超时不补发。** 发送后如遇超时、前台或指针变化，动作可能已生效。请先观察结果，不要直接重试。应用自身仍可能打开对话框或改变焦点。
 - **适用范围。** 前台操作、其他框架和不适用的控件保留原有 UIA 行为。本版没有启用自动批量提交，也不保证真人接管、WPF 或浏览器场景下的焦点行为。
 
-**同步前的快速表单验证：** 2,914 项原生检查和 537 项离线回归通过，覆盖控件身份、超时、防重试和安装包清单。隔离 Win11 中的实验后端已完成一次跨进程填写、读回和确认，期间系统桌面保持前台。该实验不等于正式包的桌面验收；下方性能数据属于各节标注的历史版本。
+**历史数据（同步前的快速表单验证）：** 2,914 项原生检查和 537 项离线回归通过，覆盖控件身份、超时、防重试和安装包清单。隔离 Win11 中的实验后端已完成一次跨进程填写、读回和确认，期间系统桌面保持前台。该实验不等于正式包的桌面验收；下方性能数据属于各节标注的历史版本。
 
 ## 相对原版的优化
 
@@ -153,7 +161,7 @@ inspect(report)
 ```text
 upstream/computer-use/   上游 deepseek-harness 的 packages/computer-use，原样导入（upstream 分支）
 scripts/build.mjs        构建：TS 打包 + dotnet publish 辅助程序
-fast-control/            任务级模型选择（默认关闭）与独立保护实验；批量保护接口不随正式包发布
+fast-control/            快速表单、字段顺序、写入保护和可选的辅助判断
 dev/cua-mcp.patch.yml    测试用：让 dsh --profile cua-mcp 改用本插件
 cordis.patch.yml         插件补丁（桌面版 / web 配置）
 locale/、icon.svg        插件页显示的名称、说明和图标
@@ -171,19 +179,21 @@ npm run build
 
 ## 安装
 
-**推荐：** 下载 [v0.3.0 Windows x64 安装包](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz)，在 DSH 的 **插件 > 添加插件** 中选择下载的 `.tgz` 文件。请勿选择 GitHub 自动生成的 Source code 压缩包。
+1. 按页首的兼容表下载对应版本的 `.tgz` 和 `.tgz.sha256`，不要选择 GitHub 自动生成的 Source code 压缩包。辅助程序由本项目构建，未经 DeepSeek 数字签名。
+2. 在下载目录核对 SHA-256。以下命令以预发布版为例；若使用稳定版，把文件名中的 `0.3.1-rc.1` 换成 `0.3.0`。摘要不一致时请勿安装。
 
-也可以用 DSH CLI 直接安装，将 `<你的profile>` 替换为目标配置名称：
+   ```powershell
+   Get-FileHash .\dsh-cua-plus-0.3.1-rc.1.tgz -Algorithm SHA256
+   ```
 
-```powershell
-dsh plugin --profile <你的profile> add https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz
-```
+3. 在 DSH 的 **插件 > 添加插件** 中选中核验过的 `.tgz`。也可通过 CLI 安装，将 `<你的profile>` 替换为目标配置名：
 
-安装后，在 **插件 > 内置插件配置** 中开启「自动电脑操作」。辅助程序由本项目构建，未经 DeepSeek 数字签名。可在下载目录运行以下命令，与 [SHA-256 校验文件](https://github.com/Mengzeovo/dsh-cua-plus/releases/download/v0.3.0/dsh-cua-plus-0.3.0.tgz.sha256) 中的摘要比对：
+   ```powershell
+   dsh plugin --profile <你的profile> add .\dsh-cua-plus-0.3.1-rc.1.tgz
+   ```
 
-```powershell
-Get-FileHash .\dsh-cua-plus-0.3.0.tgz -Algorithm SHA256
-```
+4. 按宿主提示完成安装，在 **插件 > 内置插件配置** 中开启「自动电脑操作」。如需回退，停用或移除本插件即可恢复内置 Windows 后端；不要在不兼容的宿主上强制加载旧版。
+5. 在插件列表核对版本和加载状态。若宿主提示不兼容或需要重启，请按提示处理。仅开启「自动电脑操作」不能证明 Plus 已加载。
 
 **本地开发：** 完成[构建](#构建)后，选择源码目录即可链接安装；若需可分发的本地安装包，运行 `npm pack`。
 
@@ -193,7 +203,7 @@ Get-FileHash .\dsh-cua-plus-0.3.0.tgz -Algorithm SHA256
 
 ## 版本与兼容
 
-`engines.dsh` 限定支持的 DSH 版本（本开发版为 `>=0.3.0-rc.4 <0.3.1 || 0.4.0-rc.1`），版本不符时 DSH 会拒绝加载，自带后端照常工作。
+`engines.dsh` 限定支持的 DSH 版本（v0.3.1-rc.1 为 `>=0.3.0-rc.4 <0.3.1 || 0.4.0-rc.1`），版本不符时 DSH 会拒绝加载，自带后端照常工作。
 
 在 DSH `0.4.0-rc.1` 中，`mouseMove` 支持 `moveBy: true`：窗口消息从客户区中心计算物理像素偏移，系统输入则按相对量投递。千分比坐标请用 `normalized: true`，不能与 `moveBy` 同用。测试用的 `simulateUserInput` 默认关闭。系统输入请求和批准仍遵循宿主设置。旧版宿主沿用自己的公共接口，不会因更新插件获得新版 API。
 
