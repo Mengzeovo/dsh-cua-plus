@@ -71,11 +71,13 @@ function setup(options = {}) {
 
   const spawnMock = (exe, args, opts) => {
     spawnLog.push({ exe, args, env: { ...opts.env } })
-    // P plugin install via bin.js
     if (args.includes('plugin')) {
       const c = fakeChild(4001)
       children.push(c)
-      queueMicrotask(() => { c.exitNow(0) })
+      queueMicrotask(() => {
+        if (options.installExit) c.stderr.write('private-install-detail')
+        c.exitNow(options.installExit ?? 0)
+      })
       return c
     }
     if (args.includes('--profile') && args.includes('cua-mcp')) {
@@ -223,8 +225,15 @@ test('success S and P (stderr or file ready): true MCP handshake + strict elicit
           const plugIdx = s.spawnLog.findIndex(x => x.args.includes('plugin'))
           const hostIdx = s.spawnLog.indexOf(hostSpawn)
           assert.ok(plugIdx !== -1 && plugIdx < hostIdx, 'P plugin link install before host spawn')
-          assert.ok(s.spawnLog[plugIdx].args.at(-1).startsWith('link:') && !s.spawnLog[plugIdx].args.at(-1).includes('\\'))
-        }
+          const install = s.spawnLog[plugIdx]
+          assert.equal(install.exe, win32.join(s.root, 'DeepSeek Harness.exe'))
+          assert.deepEqual(install.args, ['--expose-internals',
+            win32.join(s.root, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js'),
+            'plugin', '--profile', 'cua-mcp', 'add', 'link:' + win32.join(s.root, 'plus').replaceAll('\\', '/')])
+          assert.equal(install.env.DSH_HOME, win32.join(s.root, 'home'))
+          assert.equal(install.env.PNPM_CONFIG_OFFLINE, 'true')
+          assert.equal(install.env.PNPM_CONFIG_IGNORE_SCRIPTS, 'true')
+        } else assert.ok(!s.spawnLog.some(c => c.args.includes('plugin')))
         for (const k of ['hostSpawnToReadyMs', 'readyToCardSpawnMs', 'launchWrittenToHostCloseMs', 'guestCleanupCheckMs']) {
           assert.equal(typeof r.timings.durations[k], 'number', k + ' missing')
           assert.ok(r.timings.durations[k] >= 0)
@@ -235,6 +244,21 @@ test('success S and P (stderr or file ready): true MCP handshake + strict elicit
       } finally { s.cleanup() }
     })
   }
+})
+
+test('Plus install failure stops before host or target launch and keeps no installer output', async () => {
+  const s = setup({ side: 'P', installExit: 1 })
+  try {
+    const r = await runGuestTask(s.input, s.overrides)
+    assert.equal(r.ok, false)
+    assert.deepEqual(s.spawnLog.map(c => c.args[2]), ['plugin'])
+    assert.equal(r.readyReceived, false)
+    assert.equal(r.launchWritten, false)
+    assert.equal(r.timings.marks.pluginInstalled, undefined)
+    assert.equal(r.cleanup.verified, true)
+    assert.match(r.errors[0].message, /PLUGIN_INSTALL_EXIT:1/)
+    assert.doesNotMatch(JSON.stringify(r), /private-install-detail/)
+  } finally { s.cleanup() }
 })
 
 test('stops before host spawn when wrong 0.4.0-rc.1 asar fingerprint or pre-existing Card031 fixture or stale events', async () => {

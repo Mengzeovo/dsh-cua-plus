@@ -231,14 +231,15 @@ export async function runGuestTask(rawInput, overrides = {}) {
     mark('preLaunchSampled')
 
     if (input.side === 'P') {
-      const binJs = win32.join(root, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh/lib/bin.js')
+      // Desktop supplies the pinned pnpm launcher. The generic CLI looks for pnpm on PATH.
+      const desktopCli = win32.join(root, 'resources/app.asar/dsh/node_modules/@deepseek-ai/dsh-desktop-host/lib/cli.js')
       const linkSpec = 'link:' + win32.join(root, 'plus').replace(/\\/g, '/')
       const plugEnv = cleanHostEnv(deps.env, { root, home, side: 'S' })
-      const plug = await runProcess(deps.spawn, exe, ['--expose-internals', binJs, 'plugin', '--profile', 'cua-mcp', 'add', linkSpec],
+      const plug = await runProcess(deps.spawn, exe, ['--expose-internals', desktopCli, 'plugin', '--profile', 'cua-mcp', 'add', linkSpec],
         { env: plugEnv, cwd: root, timeoutMs: 60000 })
-      mark('pluginInstalled')
       assert.equal(plug.timedOut, false, 'PLUGIN_INSTALL_TIMEOUT')
-      assert.equal(plug.code, 0, 'PLUGIN_INSTALL_EXIT:' + plug.code + ':' + plug.stderr.slice(-400))
+      assert.equal(plug.code, 0, 'PLUGIN_INSTALL_EXIT:' + plug.code)
+      mark('pluginInstalled')
     }
 
     const hostConfig = { taskId: input.taskId, side: input.side, scenario: input.scenario, root, pins,
