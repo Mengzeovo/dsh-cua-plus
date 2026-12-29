@@ -3,7 +3,7 @@ import { mkdirSync, writeFileSync, existsSync, realpathSync, rmSync, rmdirSync }
 import { join, win32, resolve } from 'node:path'
 import { judgeReceipt } from '../receipt.mjs'
 import { preflightLocal, stageBundle } from './bundle.mjs'
-import { createTaskPlan, validateBatchId, assertHostEntryRel } from './plan.mjs'
+import { createTaskPlan, validateBatchId, assertHostEntryRel, VERIFICATION_SCOPE } from './plan.mjs'
 import { createVmTransport, mapToReadOnlyShare } from './transport.mjs'
 
 const AUTHORIZED_SEQUENCE = Object.freeze(['clear:S', 'clear:P', 'delayed:P', 'delayed:S'])
@@ -39,6 +39,7 @@ function checkReceipt(task, bundle, ev) {
   assert.equal(lab.batchId, batchId)
   assert.deepEqual(lab.report, host.report)
   const { report } = host, { launch } = lab
+  assert.equal(report.verificationScope, VERIFICATION_SCOPE, 'WRONG_VERIFICATION_SCOPE')
   assert.ok(report.verified === true && report.cleanup.verified === true)
   assert.equal(lab.pins.files.archive, bundle.sourceArchive)
   assert.equal(lab.pins.files.target, bundle.targetSha256)
@@ -92,8 +93,8 @@ async function runPlan(rawOpts, overrides, stockOnce) {
   const { revision, runtimeDir, mainRepo, workDir, evidenceDir } = rawOpts
   const batchId = validateBatchId(stockOnce ? rawOpts.batchId : rawOpts.batchId ?? 'c031-batch-1')
   const hostEntryRel = assertHostEntryRel(rawOpts.hostEntryRel)
-  // Both real plans contain S. Never discover an unsampled invoke after an irreversible submit.
-  ;(overrides.preflightLocal ?? preflightLocal)({ runtimeDir, revision, requireStockInvoke: true })
+  const preflight = overrides.preflightLocal ?? preflightLocal
+  preflight({ runtimeDir, revision })
   const stage = overrides.stageBundle ?? stageBundle
   const transport = overrides.transport ?? createVmTransport({ mainRepo })
   const bundleDir = resolve(workDir, 'bundle')
@@ -179,6 +180,7 @@ async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir
     writeExclusive(join(taskEvDir, 'guest-cleanup.json'), JSON.stringify(cl, null, 2) + '\n')
     const row = {
       index: task.index, taskId: task.taskId, scenario: task.scenario, side: task.side,
+      verificationScope: VERIFICATION_SCOPE,
       ok: taskOk, receiptOk, hostResultOk, cleanupOk,
       outerTimedOut: ev.labReceipt?.outerTimedOut ?? null,
       hostExitCode: ev.labReceipt?.timings?.hostExitCode ?? null,
@@ -194,6 +196,7 @@ async function runSerial({revision,batchId,hostEntryRel,transport,shareBundleDir
   }
   return {
     ok: rows.length === tasks.length && rows.every(r => r.ok), schema: 'card031-lab-batch/1', batchId, revision, ...scope,
+    verificationScope: VERIFICATION_SCOPE,
     sourceArchive: summary.sourceArchive, targetSha256: summary.targetSha256, appAsarSha256: summary.appAsarSha256,
     guestBaseDir, shareBundleDir, bundleDir, evidenceDir,
     expectedSequence, completedCount: rows.length,

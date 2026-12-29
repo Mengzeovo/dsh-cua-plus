@@ -82,12 +82,13 @@ async function stock({ app, win }, args, scenario, reader) {
   for (const [i, field] of [args, ...args.extraFields].entries()) {
     check()
     const sent = await win.setValue(frame.ids[field.field], field.value)
-    if (sent?.dispatched !== true || sent.foregroundChanged !== false) throw new Error('UNCONFIRMED_WRITE')
+    if (sent?.dispatched !== true) throw new Error('UNCONFIRMED_WRITE')
     frame = await observe(i + 1)
   }
   check()
   const sent = await win.invoke(frame.ids[args.confirm])
-  if (sent?.dispatched !== true || sent.foregroundChanged !== false) throw new Error('UNCONFIRMED_INVOKE')
+  // The stock helper acknowledges dispatch only. Verify the result by reading this card, never by resubmitting.
+  if (sent?.dispatched !== true) throw new Error('UNCONFIRMED_INVOKE')
   await wait(await observe(4), 4, view => view.receipt === args.receipt)
 }
 

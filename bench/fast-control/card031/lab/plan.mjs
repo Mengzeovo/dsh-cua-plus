@@ -1,10 +1,11 @@
 import assert from 'node:assert/strict'
 import { win32 } from 'node:path'
-import { checkDoctor } from '../../../rc4/host/guard.mjs'
+import { checkInteractiveDoctor } from '../../../rc4/host/guard.mjs'
 
 export const OUTER_SIGNAL_MS = 45000
 export const BUSINESS_TIMEOUT_MS = 6000
 export const MAX_OBSERVATIONS = 80
+export const VERIFICATION_SCOPE = 'functional'
 export const DSH_VERSION = '0.4.0-rc.1'
 export const DSH_ASAR_SHA256 = 'b641e38981f3dd26b1bc872d364df14f9958c06f31cde0dd9c8165cdb5108b29'
 export const DEFAULT_HOST_ENTRY = 'bench/fast-control/card031/host/entry.mjs'
@@ -67,7 +68,7 @@ export function assertPinsForTask(task, pins) {
 }
 
 export function buildTaskConfig(task, { pins, doctor, resultPath, launchPath, readyPath, hostEntryRel } = {}) {
-  checkDoctor(doctor)
+  checkInteractiveDoctor(doctor)
   assertPinsForTask(task, pins)
   assert.equal(task.signalTimeoutMs, OUTER_SIGNAL_MS)
   const entryRel = assertHostEntryRel(hostEntryRel ?? task.hostEntryRel ?? DEFAULT_HOST_ENTRY)

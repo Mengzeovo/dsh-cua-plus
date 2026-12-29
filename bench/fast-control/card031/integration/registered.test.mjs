@@ -10,29 +10,32 @@ test('registered Card031: both arms use real scoped tools, measure independent n
     const run = spawnSync(process.execPath, [file], { encoding: 'utf8', windowsHide: true, timeout: 90000 })
     assert.equal(run.status, 0, run.error?.message || run.stderr)
     const rows = run.stdout.trim().split(/\r?\n/).map(line => JSON.parse(line))
-    assert.equal(rows.length, 15)
-    assert.equal(new Set(rows.map(row => row.timeline.taskId)).size, 15)
+    assert.equal(rows.length, 18)
+    assert.equal(new Set(rows.map(row => row.timeline.taskId)).size, rows.length)
     assert.equal(new Set(rows.map(row => row.timeline.batchId)).size, 1)
-    assert.equal(rows.filter(row => row.verified).length, 4)
-    const cases = rows.filter(row => row.side === 'S' && row.fault)
-    assert.deepEqual(cases.map(row => [row.fault, row.writes, row.confirms, row.methods.at(-1), row.cleanup]), [
-      ['invoke-foreground', 3, 1, 'invoke', true],
-      ['invoke-absent', 3, 1, 'invoke', true],
-      ['invoke-invalid', 3, 1, 'invoke', true],
-      ['after-idle', 3, 1, 'getState', true],
+    assert.ok(rows.every(row => row.verificationScope === 'functional'))
+    assert.equal(rows.filter(row => row.verified).length, 9)
+    assert.deepEqual(rows.filter(row => row.fault === 'stale').map(row => [row.side, row.confirms, row.verified]),
+      [['P', 1, false], ['S', 1, false]])
+    const cases = rows.filter(row => row.fault?.startsWith('invoke-') || row.fault === 'after-idle')
+    assert.deepEqual(cases.map(row => [row.side, row.fault, row.afterIdleMs, row.confirmation.foregroundChanged,
+      row.confirmation.foregroundField, row.verified]), [
+      ['S', 'invoke-foreground', 1219, true, undefined, true],
+      ['S', 'invoke-absent', 1234, 'unknown', 'absent', true],
+      ['S', 'invoke-null', 1219, null, undefined, true],
+      ['S', 'invoke-invalid', 1219, 'unknown', 'invalid', false],
+      ['S', 'after-idle', 1219, false, undefined, true],
+      ['P', 'after-idle', 1219, false, undefined, true],
     ])
     for (const row of cases) {
+      const invalid = row.fault === 'invoke-invalid'
       const tools = row.timeline.events.filter(e => e.kind === 'tool-end')
-      assert.deepEqual(tools.map(e => e.isError), [false, row.fault !== 'after-idle'])
+      assert.deepEqual(tools.map(e => e.isError), [false, invalid])
+      assert.deepEqual([row.writes, row.confirms, row.cleanup], [3, 1, true])
+      assert.equal(row.methods.at(-1), invalid ? 'invoke' : 'getState')
+      assert.equal(row.confirmation.readback, invalid ? 'not-started' : 'receipt-seen')
+      assert.deepEqual(row.businessFailure, invalid ? {
+        stage: 'program', reason: 'call-failed', confirmation: row.confirmation, after: 'passed',
+      } : undefined)
     }
-    assert.deepEqual(cases.map(row => row.businessFailure), [
-      { stage: 'invoke', reason: 'unconfirmed', after: 'idle-below-minimum',
-        confirmation: { resultObserved: true, dispatched: true, foregroundChanged: true, readback: 'not-started' } },
-      ...['absent', 'invalid'].map(foregroundField => ({
-        stage: 'invoke', reason: 'unconfirmed', after: 'idle-below-minimum',
-        confirmation: { resultObserved: true, dispatched: true, foregroundChanged: 'unknown', foregroundField, readback: 'not-started' },
-      })),
-      { stage: 'after', reason: 'check-failed', after: 'idle-below-minimum',
-        confirmation: { resultObserved: true, dispatched: true, foregroundChanged: false, readback: 'receipt-seen' } },
-    ])
   })

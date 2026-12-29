@@ -3,6 +3,7 @@ import test from 'node:test'
 import { desktop, doctor, fixture, target, virtualCard } from '../integration/fixture.mjs'
 import { runInNewContext } from 'node:vm'
 import { createFormRunner } from '../../../../fast-control/forms/task.mjs'
+import { checkDesktop, checkDoctor, checkProvider } from '../../../rc4/host/guard.mjs'
 import { judgeReceipt } from '../receipt.mjs'
 import { driveCard, verifyProvider } from './driver.mjs'
 import { runCard } from './session.mjs'
@@ -15,9 +16,21 @@ test('exactly one pinned provider, isolated host and fixture; reject policy or i
       { dsh: '0.3.0-rc.4' }, { helpers: [] }, { helpers: [server, { ...server, pid: 507 }] }, { hosts: [] }, { foreign: [7] },
       { helpers: fixture(side === 'S' ? 'P' : 'S').sample.helpers }, { files: { ...pins.files, exe: '0'.repeat(64) } },
       { fixtures: [] }, { home: 'C:\\Daily' }, { revision: 'b'.repeat(40) }, { sessionLocked: null },
-      { patch: side === 'S' ? 'plus' : null }, { desktop: { ...desktop, idleMs: 0 } },
+      { patch: side === 'S' ? 'plus' : null }, { desktop: { ...desktop, locked: true } },
     ]) assert.throws(() => verifyProvider(pins, target, { ...sample, ...bad }))
   }
+})
+
+test('the original desktop, doctor and provider checks still require idle outside Card031', () => {
+  const { sample, server } = fixture('S')
+  for (const idleMs of [null, 0, 1999]) {
+    const active = { ...desktop, idleMs }
+    assert.throws(() => checkDesktop(active), /desktop active or idle unknown/)
+    assert.throws(() => checkDoctor({ ...doctor, desktop: active }), /desktop active or idle unknown/)
+    assert.throws(() => checkProvider({ ...sample, desktop: active }, server.path, null, sample.dsh),
+      /desktop active or idle unknown/)
+  }
+  assert.equal(checkProvider(sample, server.path, null, sample.dsh), server)
 })
 
 // A fake dedicated host. P executes the real task entry. S gets a facade over the same memory receiver.
@@ -129,33 +142,68 @@ test('one real binding program and one business call per isolated card; require 
   }
 })
 
+test('stock dispatch-only invoke reaches the fifth read and independent receipt without a second submit', async () => {
+  const trial = offline('S', 'clear', (exec, value) => {
+    if (exec.arguments.method === 'invoke') delete value.foregroundChanged
+  })
+  const report = await runCard(trial.options)
+  assert.equal(trial.memory.sample.received.confirmations.length, 1)
+  assert.equal(report.events.filter(e => e.kind === 'receipt').length, 1)
+  assert.deepEqual(report.observations.map(o => o.writes), [0, 1, 2, 3, 4])
+  assert.equal(report.observations.at(-1).receipt, 'OK-R031-ea123')
+  assert.equal(report.verified, true)
+  assert.equal(report.verificationScope, 'functional')
+  assert.deepEqual(report.confirmation, { resultObserved: true, dispatched: true,
+    foregroundChanged: 'unknown', foregroundField: 'absent', readback: 'receipt-seen' })
+})
+
 // Desktop samples are preflight, before, after, then closing/cleanup.
 function lowIdleAfter(trial) {
   let samples = 0
   trial.options.probe.desktop = async () => ++samples === 3 ? { ...desktop, idleMs: 1219 } : desktop
 }
 
-test('preserve unconfirmed invoke before a separate idle rejection without replaying the receipt', async () => {
+test('foreground changes and low post-call idle are recorded, not substituted for actual readback', async () => {
+  const flags = [true, null, undefined]
   const trial = offline('S', 'clear', (exec, value) => {
+    if (exec.arguments.method === 'setValue') {
+      const flag = flags.shift()
+      if (flag === undefined) delete value.foregroundChanged
+      else value.foregroundChanged = flag
+    }
     if (exec.arguments.method === 'invoke') value.foregroundChanged = true
   })
   lowIdleAfter(trial)
   const result = await runCard(trial.options)
-  assert.equal(result.reason, 'business')
-  assert.equal(result.verified, false)
+  assert.equal(result.verified, true)
   assert.equal(result.cleanup.verified, true)
   assert.equal(trial.calls.length, 2)
   assert.deepEqual(result.events.map(e => e.kind), ['shown', 'ready', 'write', 'write', 'write', 'confirm', 'receipt', 'closed'])
-  assert.deepEqual(result.observations.map(o => o.writes), [0, 1, 2, 3])
+  assert.deepEqual(result.observations.map(o => o.writes), [0, 1, 2, 3, 4])
   assert.equal(result.samples.find(s => s.stage === 'after').desktop.idleMs, 1219)
-  assert.deepEqual(result.businessFailure, { stage: 'invoke', reason: 'unconfirmed', after: 'idle-below-minimum',
-    confirmation: { resultObserved: true, dispatched: true, foregroundChanged: true, readback: 'not-started' } })
+  assert.deepEqual(result.writeForegroundChanges, [true, null, 'unknown'])
+  assert.equal(result.after, 'passed')
+  assert.deepEqual(result.confirmation, { resultObserved: true, dispatched: true,
+    foregroundChanged: true, readback: 'receipt-seen' })
 })
 
-test('distinguish unsafe or absent confirmation flags from a failed readback and redact values', async () => {
+test('unavailable foreground does not invalidate a fresh receipt, or leak arbitrary values', async () => {
+  for (const field of [null, 'private-flag']) {
+    const trial = offline('S', 'clear', (exec, value) => {
+      if (exec.arguments.method === 'invoke') value.foregroundChanged = field
+    })
+    const report = await runCard(trial.options)
+    assert.equal(report.verified, true)
+    assert.equal(report.confirmation.foregroundChanged, field === null ? null : 'unknown')
+    assert.equal(report.confirmation.foregroundField, field === null ? undefined : 'invalid')
+    assert.doesNotMatch(JSON.stringify(report), /private-/)
+  }
+})
+
+test('distinguish unconfirmed dispatch from failed readback and redact values', async () => {
   for (const [patch, dispatched, foregroundChanged] of [
-    [{ foregroundChanged: null }, true, null],
     [{ dispatched: false }, false, false],
+    [{ dispatched: undefined }, 'unknown', false],
     [{ dispatched: 'private-dispatch', foregroundChanged: { secret: 'private-extra' } }, 'unknown', 'unknown'],
   ]) {
     const trial = offline('S', 'clear', (exec, value) => {
@@ -224,18 +272,33 @@ test('a confirmation timeout preserves whether a matching result was observed, w
   }
 })
 
-test('an after-only failure preserves the completed readback but never passes the task', async () => {
-  for (const side of ['S', 'P']) {
+test('functional cards on both arms keep low or unknown idle through preflight and cleanup', async () => {
+  for (const side of ['S', 'P']) for (const idleMs of [0, 1234, null]) {
     const trial = offline(side)
-    lowIdleAfter(trial)
+    const active = { ...desktop, idleMs }
+    trial.options.doctor = { ...doctor, desktop: active }
+    trial.options.probe.desktop = async () => active
     const result = await runCard(trial.options)
-    assert.equal(result.reason, 'business')
-    assert.equal(result.verified, false)
+    assert.equal(result.verified, true, side + String(idleMs))
+    assert.equal(result.businessFailure, undefined)
     assert.equal(result.observations.at(-1).writes, 4)
-    assert.deepEqual(result.businessFailure, { stage: 'after', reason: 'check-failed', after: 'idle-below-minimum',
-      confirmation: { resultObserved: true, dispatched: true, foregroundChanged: false, readback: 'receipt-seen' } })
+    assert.deepEqual(result.samples.map(s => s.desktop.idleMs), Array(4).fill(idleMs))
     assert.equal(trial.memory.sample.received.confirmations.length, 1)
   }
+})
+
+test('an actual provider mismatch after readback is not mislabelled as low idle', async () => {
+  const trial = offline('S', 'clear', (exec, value, reads) => {
+    if (exec.arguments.method === 'getState' && reads === 5) trial.live.helpers[0].pid++
+  })
+  lowIdleAfter(trial)
+  const report = await runCard(trial.options)
+  assert.equal(report.verified, false)
+  assert.equal(report.businessFailure.stage, 'after')
+  assert.equal(report.after, 'check-failed')
+  assert.equal(report.businessFailure.after, 'check-failed')
+  assert.equal(report.businessFailure.confirmation.readback, 'receipt-seen')
+  assert.equal(trial.memory.sample.received.confirmations.length, 1)
 })
 
 test('post-check cannot replace the original exception or be suppressed by diagnostic state', async () => {

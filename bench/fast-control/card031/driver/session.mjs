@@ -1,8 +1,9 @@
 // Trusted isolated host only: never launches an app, supplies consent or retries a card.
 import assert from 'node:assert/strict'
 import { win32 } from 'node:path'
-import { checkDoctor, checkDesktop } from '../../../rc4/host/guard.mjs'
+import { checkInteractiveDoctor, checkUnlockedDesktop } from '../../../rc4/host/guard.mjs'
 import { judgeReceipt } from '../receipt.mjs'
+import { VERIFICATION_SCOPE } from '../lab/plan.mjs'
 import { checkRegistration, driveCard, executeCardCall, verifyProvider } from './driver.mjs'
 import { bindingCall } from './program.mjs'
 import { captureCard } from '../integration/capture.mjs'
@@ -90,6 +91,7 @@ export async function runCard(options) {
   const { taskId, scenario, pid, start, windowId } = launch
   const path = win32.join(root, 'Card031.exe')
   const report = { side, revision, taskId, scenario, verified: false, reason: null, receiptAt: null,
+    verificationScope: VERIFICATION_SCOPE, writeForegroundChanges: [], confirmation: null, after: 'not-run',
     calls: [], samples: [], observations: [], events: [], cleanup: { verified: false } }
   if (opened.has(agent)) return { ...report, reason: 'TASK_REPLAY' }
   opened.add(agent)
@@ -121,18 +123,18 @@ export async function runCard(options) {
     return snapshot
   }
   try {
-    checkDoctor(doctor)
+    checkInteractiveDoctor(doctor)
     checkRegistration(ctx, agent, side)
     assert.ok(['clear', 'delayed'].includes(scenario) && /^[1-9][0-9]*$/.test(start))
     preflight = await measureDesktop()
-    checkDesktop(preflight.desktop)
+    checkUnlockedDesktop(preflight.desktop)
   } catch {
     report.reason = stage
     capture?.finish(report, signal)
     return { ...report, elapsedMs: elapsed() }
   }
   const progress = { step: 'cua_run_code', reason: 'before-first-call' }
-  const business = {}
+  const business = { writeForegroundChanges: report.writeForegroundChanges }
   try {
     stage = 'binding'
     report.target = await bind(options, launch, path, { record, progress,
@@ -146,17 +148,16 @@ export async function runCard(options) {
     if (stage === 'binding') report.bindingFailure = { ...progress }
     if (stage === 'business') {
       const { first = { stage: 'before', reason: 'check-failed' }, confirmation = null, after = 'not-run' } = business
-      const last = report.samples.at(-1)
-      const idle = last?.stage === 'after' && last.desktop?.idleMs
-      const lowIdle = after === 'check-failed' && Number.isSafeInteger(idle) && idle >= 0 && idle < 2000
-      report.businessFailure = { ...first, confirmation, after: lowIdle ? 'idle-below-minimum' : after }
+      report.businessFailure = { ...first, confirmation, after }
     }
   } finally {
+    report.confirmation = business.confirmation ?? null
+    report.after = business.after ?? 'not-run'
     report.cleanup.at = elapsed()
     capture?.cleaning()
     try {
       stage = 'close'
-      checkDesktop(await probe.desktop())
+      checkUnlockedDesktop(await probe.desktop())
       const exit = report.cleanup.exit = await probe.close()
       assert.deepEqual(exit, { pid, start, windowId, exitCode: 0 })
       stage = 'read'

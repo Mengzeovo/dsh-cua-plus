@@ -45,6 +45,8 @@ test('task config never embeds launch, pins carry batchId, signal fixed 45s and 
     exe: hex(4), js: hex(5), protocol: hex(6), patch: null }
   const pins = { root: task.root, side: task.side, revision: task.revision, batchId: task.batchId, files }
   const cfg = buildTaskConfig(task, { pins, doctor })
+  const active = { ...doctor, desktop: { ...doctor.desktop, idleMs: 0 } }
+  assert.equal(buildTaskConfig(task, { pins, doctor: active }).doctor.desktop.idleMs, 0)
   assert.equal(cfg.signalTimeoutMs, 45000)
   assert.equal(cfg.pins.batchId, 'batch-031')
   assert.equal('launch' in cfg, false)

@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict'
 import { win32 } from 'node:path'
-import { checkDoctor, checkProvider, helper } from '../../../rc4/host/guard.mjs'
+import { checkInteractiveDoctor, checkInteractiveProvider, helper } from '../../../rc4/host/guard.mjs'
 import { DSH_VERSION } from '../lab/plan.mjs'
 import { cardCall, cardReader, formArgs } from './program.mjs'
 
@@ -23,7 +23,7 @@ export function verifyProvider({ root, side, revision, files }, target, sample, 
   assert.deepEqual(sample.fixtures, closed ? [] : [{ ProcessId: target.pid, ExecutablePath: win32.join(root, 'Card031.exe') }])
   const patch = plus ? win32.join(root, 'plus/dev/cua-mcp.patch.yml') : null
   const path = win32.join(root, plus ? 'plus/native/bin/win-x64/dsh-cua-windows.exe' : helper)
-  const server = checkProvider(sample, path, patch, DSH_VERSION)
+  const server = checkInteractiveProvider(sample, path, patch, DSH_VERSION)
   const profiles = sample.hosts.filter(h => h.profile)
   assert.equal(profiles.length, 1)
   const [host] = profiles
@@ -63,7 +63,7 @@ export async function executeCardCall({ ctx, agent, signal, call, onCall, guard,
 // Caller supplies a fresh, already authorized dedicated Agent. Save the target's JSONL separately.
 // This does not grant consent, launch anything, close windows, or decide receipt success.
 export async function driveCard({ ctx, agent, signal, target, pins, doctor, sample, onCall, onObservation, progress = {} }) {
-  checkDoctor(doctor)
+  checkInteractiveDoctor(doctor)
   checkRegistration(ctx, agent, pins.side)
   used.add(agent)
   const before = structuredClone(verifyProvider(pins, target, await sample('before')))
@@ -135,9 +135,11 @@ export async function driveCard({ ctx, agent, signal, target, pins, doctor, samp
           if (dispatched === true && progress.confirmation.foregroundChanged === 'unknown') {
             progress.confirmation.foregroundField = Object.hasOwn(v, 'foregroundChanged') ? 'invalid' : 'absent'
           }
+        } else {
+          progress.writeForegroundChanges?.push(flag(foregroundChanged))
         }
         reason = 'unconfirmed'
-        assert.ok(dispatched === true && foregroundChanged === false)
+        assert.equal(dispatched, true) // Foreground is telemetry, not the functional verdict.
         writes++
         return
       }

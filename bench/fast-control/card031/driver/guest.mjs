@@ -5,7 +5,7 @@ import { readFileSync, realpathSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { win32 } from 'node:path'
 import { sampleDesktopAsync } from '../../../harness/desktop.mjs'
-import { checkDoctor, helper } from '../../../rc4/host/guard.mjs'
+import { checkInteractiveDoctor, helper } from '../../../rc4/host/guard.mjs'
 import { DSH_VERSION as version } from '../lab/plan.mjs'
 import { run } from '../../../rc4/host/runtime.mjs'
 import { runCard } from './session.mjs'
@@ -51,7 +51,7 @@ export function prepareGuest(input) {
   const { pins, doctor } = structuredClone(input)
   const { root } = pins
   assert.ok(process.versions.electron && root === win32.resolve(import.meta.dirname, '../../../..'), 'WRONG_GUEST')
-  checkDoctor(doctor)
+  checkInteractiveDoctor(doctor)
   const side = checkGuest(root, process)
   assert.equal(side, pins.side)
   assert.equal(realpathSync(root), root)

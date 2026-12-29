@@ -94,6 +94,15 @@ test('fail closed on field drift, replacement and ambiguous action outcomes, wit
   }
 })
 
+test('S requires confirmed dispatch even if the receiver already produced a receipt', async () => {
+  for (const dispatched of [false, undefined, 'true']) {
+    const { result, actions } = stock({ invoke: () => ({ dispatched }) })
+    await assert.rejects(result, /UNCONFIRMED_INVOKE/)
+    assert.deepEqual(actions.at(-1), ['invoke', '42/5'])
+    assert.equal(actions.filter(a => a[0] === 'invoke').length, 1)
+  }
+})
+
 test('timeouts stop writes and the 80-frame budget is never exceeded, even without a receipt', async () => {
   const expired = stock({ advance: 6000 })
   await assert.rejects(expired.result, /TIMEOUT/)

@@ -28,7 +28,7 @@ function resultFor(task, batchId) {
   event('confirm',null,{button:'确认'});receipt='OK-R031-'+taskId
   event('receipt',4,{value:receipt}); event('closed')
   const calls=[{name:'cua_run_code'},{name:side==='S'?'cua_run_code':'cua_fast_form'}]
-  const report={...task,revision:REV,verified:true,cleanup:{verified:true},target,observations,events,calls}
+  const report={...task,revision:REV,verificationScope:'functional',verified:true,cleanup:{verified:true},target,observations,events,calls}
   const files={archive:'1'.repeat(64),target:'2'.repeat(64),asar:DSH_ASAR_SHA256}
   const labReceipt={ok:true,batchId,pins:{files},outerTimedOut:false,report,launch,cleanup:{verified:true},timings:{hostExitCode:0}}
   return {outerCode:0,runnerErrors:[],evidence:{taskId,labReceipt,hostResult:{batchId,ok:true,report},eventsText:events.map(e=>JSON.stringify(e)).join('\n')},
@@ -195,6 +195,8 @@ test('stock-only entry dispatches just clear S once, even on failure, and accoun
       assert.deepEqual(calls, [{ taskIndex: 1, stockOnce: true, plan: { batchId, revision: REV, mode: 'stock-once', tasks: [expected] } }])
       assert.deepEqual(r.expectedSequence, ['clear:S'])
       assert.equal(r.mode, 'stock-once')
+      assert.equal(r.verificationScope, 'functional')
+      assert.equal(r.rows[0].verificationScope, 'functional')
       assert.equal(r.completedCount, 1)
       assert.equal(r.ok, mode === 'passed')
       assert.equal(r.stoppedAtIndex, mode === 'passed' ? null : 0)
@@ -227,9 +229,11 @@ test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and 
     assert.equal(r.ok, true)
     assert.equal(existsSync(d.workDir), false)
     assert.equal(r.completedCount, 4)
+    assert.equal(r.verificationScope, 'functional')
     assert.equal(r.stoppedEarly, false)
     assert.deepEqual(r.notRun, [])
     for (const row of r.rows) {
+      assert.equal(row.verificationScope, 'functional')
       assert.ok(existsSync(join(d.evidenceDir, row.taskId, 'lab-receipt.json')))
       assert.ok(existsSync(join(d.evidenceDir, row.taskId, 'host-result.json')))
       assert.ok(existsSync(join(d.evidenceDir, row.taskId, 'events.jsonl')))
@@ -239,7 +243,7 @@ test('runBatch runs exactly clear S, clear P, delayed P, delayed S serially and 
   } finally { d.cleanup() }
 })
 
-for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', 'missing-hash', 'stale-events', 'wrong-start', 'outer-code', 'judge-failure', 'lost-transport']) {
+for (const mode of ['unverified-receipt', 'wrong-scope', 'leftover-process', 'outer-timeout', 'missing-hash', 'stale-events', 'wrong-start', 'outer-code', 'judge-failure', 'lost-transport']) {
   test('runBatch stops immediately without retry on failure mode: ' + mode, async () => {
     const d = makeDirs()
     try {
@@ -255,6 +259,7 @@ for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', '
           const result = resultFor({taskId:id,side:fail?'P':'S',scenario:'clear'}, 'b03')
           if (fail) {
             if(mode==='unverified-receipt') result.evidence.hostResult.report.verified=false
+            if (mode === 'wrong-scope') delete result.evidence.hostResult.report.verificationScope
             if(mode==='leftover-process') result.cleanup.remaining=[1234]
             if(mode==='outer-timeout') result.evidence.labReceipt.outerTimedOut=true
             if(mode==='missing-hash') delete result.cleanup.dailyUntouched
@@ -282,6 +287,7 @@ for (const mode of ['unverified-receipt', 'leftover-process', 'outer-timeout', '
       const diag = JSON.parse(readFileSync(join(d.evidenceDir, r.rows[1].taskId, 'transport.json'), 'utf8'))
       assert.doesNotMatch(JSON.stringify(diag), /private-detail/)
       if (mode === 'stale-events') assert.equal(diag.receiptError, 'EVENT_COPY_MISMATCH')
+      if (mode === 'wrong-scope') assert.equal(diag.receiptError, 'WRONG_VERIFICATION_SCOPE')
       if (mode === 'lost-transport') assert.deepEqual(diag.errors, ['TRANSPORT_FAILURE'])
       if (mode === 'judge-failure') {
         assert.equal(diag.receiptError, 'MISSING_EVIDENCE')

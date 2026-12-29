@@ -7,7 +7,7 @@ import test from 'node:test'
 import { helper, winBin } from '../../../rc4/host/guard.mjs'
 import { linkTools } from '../../../rc4/host/plus.mjs'
 import { DSH_ASAR_SHA256 } from './plan.mjs'
-import { DESKTOP_SHA256, NATIVE_SHA256, HELPER_CONFIG_SHA256, listRuntimeFiles, checkStockInvoke, verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
+import { DESKTOP_SHA256, NATIVE_SHA256, HELPER_CONFIG_SHA256, listRuntimeFiles, verifyRuntimeSource, copyRuntimeToRoot, assemblePlusFromBuild } from './runtime.mjs'
 import { createMcpStdioClient } from './mcp-stdio.mjs'
 import { computeGuestPins } from './pins-probe.mjs'
 import { preflightLocal } from './bundle.mjs'
@@ -67,23 +67,22 @@ test('verifyRuntimeSource enforces 0.4.0-rc.1 asar hash, helper config hash, and
   assert.throws(() => verifyRuntimeSource(src, { sha: p => p.endsWith('.exe.config') ? '0'.repeat(64) : fakeSha(p) }))
 })
 
-test('a replacement fingerprint does not inherit a stock invoke contract', () => {
-  assert.throws(() => checkStockInvoke('f'.repeat(64)), /STOCK_INVOKE_FOREGROUND_UNVERIFIED/)
-})
-
 for (const run of [runStockOnce, runBatch]) {
-  test(`${run.name} refuses the dispatch-only stock helper locally before staging or transport`, async t => {
+  test(`${run.name} functional entry admits the pinned helper but rejects a changed binary before transport`, async t => {
     const { base, src, fakeSha } = makeFakeRuntime(t)
     const opts = { mainRepo: base, revision: 'a'.repeat(40), runtimeDir: src, batchId: 'c031-test',
       workDir: join(base, 'stage'), evidenceDir: join(base, 'evidence') }
-    const local = args => preflightLocal({ ...args, sha: fakeSha })
-    assert.equal(local(opts).appAsar, DSH_ASAR_SHA256) // Still an exportable runtime.
     let contacts = 0
-    const unexpected = () => { contacts++; throw new Error('must not stage or contact transport') }
-    await assert.rejects(run(opts, { preflightLocal: local, stageBundle: unexpected,
-      get transport() { return unexpected() },
-    }), /STOCK_INVOKE_FOREGROUND_UNSAMPLED/)
+    const start = sha => run(opts, {
+      preflightLocal: args => preflightLocal({ ...args, sha }),
+      stageBundle() { assert.fail('unexpected staging') },
+      get transport() { contacts++; throw new Error('OFFLINE_TRANSPORT_SENTINEL') },
+    })
+    await assert.rejects(start(p => p.endsWith('dsh-cua-windows.exe') ? '0'.repeat(64) : fakeSha(p)),
+      /runtime fingerprint mismatch/)
     assert.equal(contacts, 0)
+    await assert.rejects(start(fakeSha), /OFFLINE_TRANSPORT_SENTINEL/)
+    assert.equal(contacts, 1)
     assert.ok(!existsSync(opts.workDir) && !existsSync(opts.evidenceDir))
   })
 }

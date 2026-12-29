@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import { writeFileSync } from 'node:fs'
 import { execFileSync } from 'node:child_process'
-import { checkDoctor } from '../../../rc4/host/guard.mjs'
+import { checkInteractiveDoctor } from '../../../rc4/host/guard.mjs'
 import { sampleDesktopAsync } from '../../../harness/desktop.mjs'
 
 // Runs inside the guest under plain node.exe before any task host starts.
@@ -18,7 +18,7 @@ export async function collectDoctor(execImpl = execFileSync) {
   const session = JSON.parse(sessionRaw)
   session.busy = session.busy == null ? [] : Array.isArray(session.busy) ? session.busy : [session.busy]
   const doctor = { machine: process.env.COMPUTERNAME, feature: 'doctor', ready: true, desktop, session }
-  checkDoctor(doctor)
+  checkInteractiveDoctor(doctor)
   return doctor
 }
 

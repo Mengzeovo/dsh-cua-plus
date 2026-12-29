@@ -21,7 +21,8 @@ async function trial(side, scenario, fault) {
   const { defineTool } = await host.load('dsh-tools')
   const bridge = pathToFileURL(join(process.env.DSH_INSTALL_DIR, '../dsh-cua/lib/bridge.js')).href
   const methods = []
-  const confirmationFault = ['invoke-foreground', 'invoke-absent', 'invoke-invalid', 'after-idle'].includes(fault)
+  const lowIdle = ['invoke-foreground', 'invoke-absent', 'invoke-null', 'invoke-invalid', 'after-idle'].includes(fault)
+  const expectedVerified = !fault || (lowIdle && fault !== 'invoke-invalid')
   let released, report
   try {
     ctx.ptcRuntime.registerEnvironmentInitializer(
@@ -41,6 +42,7 @@ async function trial(side, scenario, fault) {
         if (method === 'getState') value.windows = [window]
         if (fault === 'invoke-foreground' && method === 'invoke') value.foregroundChanged = true
         if (fault === 'invoke-absent' && method === 'invoke') delete value.foregroundChanged
+        if (fault === 'invoke-null' && method === 'invoke') value.foregroundChanged = null
         if (fault === 'invoke-invalid' && method === 'invoke') value.foregroundChanged = 'PRIVATE_FLAG'
         if (fault === 'cancel' && method === 'setValue') controller.abort()
         return value
@@ -54,10 +56,11 @@ async function trial(side, scenario, fault) {
     if (fault === 'mixed') live.helpers[0].path = 'C:/Other/provider.exe'
     if (fault === 'window') window.windowId = '777'
     if (fault === 'cleanup') probe.close = () => { throw new Error('No exit') }
-    if (confirmationFault) {
+    if (lowIdle) {
       let n = 0
       const desktop = probe.desktop
-      probe.desktop = async () => ++n === 3 ? { ...await desktop(), idleMs: 1219 } : desktop()
+      const idleMs = fault === 'invoke-absent' ? 1234 : 1219
+      probe.desktop = async () => ++n === 3 ? { ...await desktop(), idleMs } : desktop()
     }
     if (fault === 'stale') {
       const read = probe.read
@@ -75,12 +78,17 @@ async function trial(side, scenario, fault) {
   assert.equal(summary.userToFinalAnswerMs, null)
   assert.equal(summary.driverToIndependentReceiptMs, null)
   assert.equal(summary.mainActualSends, 0)
-  assert.equal(summary.verified, !fault, JSON.stringify({ side, scenario, fault, reason: report.reason, methods, observed: report.observations.length }))
+  assert.equal(report.verificationScope, 'functional')
+  assert.equal(summary.verified, expectedVerified, JSON.stringify({ side, scenario, fault, reason: report.reason, methods, observed: report.observations.length }))
   assert.doesNotMatch(JSON.stringify(report.timeline), /PRIVATE_TREE|OK-R031|Card031[.]exe|app031/)
   const { writes, confirmations } = memory.sample.received
-  assert.equal(report.verified, !fault, report.reason ?? fault)
+  assert.equal(report.verified, expectedVerified, report.reason ?? fault)
   assert.ok(report.calls.length <= 2 && confirmations.length <= 1)
-  if (!fault || confirmationFault) {
+  if (!fault || lowIdle) {
+    assert.equal(report.after, 'passed')
+    assert.equal(report.events.filter(e => e.kind === 'receipt' && e.receipt === done).length, 1)
+    assert.equal(report.confirmation.resultObserved, true)
+    assert.equal(report.confirmation.dispatched, true)
     const events = report.timeline.events
     const start = events.filter(e => e.kind === 'tool-start')[1].at
     const end = events.filter(e => e.kind === 'tool-end')[1].at
@@ -90,7 +98,11 @@ async function trial(side, scenario, fault) {
     assert.ok(end <= report.elapsedOriginMs + after.desktopWindow.start, 'desktop after business')
     assert.ok(report.elapsedOriginMs + after.desktopWindow.end <= cleanup, 'desktop before cleanup')
   }
-  if (!fault) {
+  if (expectedVerified) {
+    if (lowIdle) {
+      // The registered Plus tool reads the initial state twice before its first edit.
+      assert.deepEqual(report.observations.map(o => o.writes), side === 'P' ? [0, 0, 1, 2, 3, 4] : [0, 1, 2, 3, 4])
+    }
     assert.ok(summary.validation.ok, JSON.stringify(summary.validation.issues))
     assert.equal(report.cleanup.verified, true)
     assert.equal(summary.tools.started, 2)
@@ -112,11 +124,11 @@ async function trial(side, scenario, fault) {
     assert.equal(report.receiptAt, 18000) // fixture clock, not a driver duration
     assert.ok(summary.driverToNotificationMs > 0 && summary.notificationAt <= released.at)
     assert.deepEqual(report.calls.map(c => c.name), ['cua_run_code', side === 'S' ? 'cua_run_code' : 'cua_fast_form'])
-  } else if (confirmationFault) {
+  } else if (fault === 'invoke-invalid') {
+    // Malformed protocol data still fails the installed object bridge.
     assert.equal(report.reason, 'business')
     assert.doesNotMatch(JSON.stringify(report), /PRIVATE_FLAG/)
-    assert.equal(report.events.filter(e => e.kind === 'receipt' && e.receipt === done).length, 1)
-    assert.deepEqual(report.observations.map(o => o.writes), fault === 'after-idle' ? [0, 1, 2, 3, 4] : [0, 1, 2, 3])
+    assert.deepEqual(report.observations.map(o => o.writes), [0, 1, 2, 3])
     assert.equal(summary.driverToNotificationMs, null)
     assert.equal(summary.tools.started, 2)
   } else if (fault === 'stale' || fault === 'cleanup') {
@@ -127,7 +139,10 @@ async function trial(side, scenario, fault) {
     assert.equal(confirmations.length, 0)
   }
   console.log(JSON.stringify({ hostVersion, side, scenario, fault, verified: report.verified, reason: report.reason,
-    businessFailure: report.businessFailure,
+    verificationScope: report.verificationScope, confirmation: report.confirmation, businessFailure: report.businessFailure,
+    after: report.after,
+    afterIdleMs: report.samples.find(s => s.stage === 'after')?.desktop.idleMs, frames: report.observations.length,
+    receipts: report.events.filter(e => e.kind === 'receipt' && e.receipt === done).length,
     writes: writes.length, confirms: confirmations.length, methods, cleanup: report.cleanup.verified, released, timeline: report.timeline }))
 }
 

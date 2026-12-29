@@ -3,7 +3,7 @@ import { spawn as nodeSpawn } from 'node:child_process'
 import { existsSync, mkdirSync, readFileSync, realpathSync, readdirSync } from 'node:fs'
 import { win32 } from 'node:path'
 import { pathToFileURL } from 'node:url'
-import { checkDoctor } from '../../../rc4/host/guard.mjs'
+import { checkInteractiveDoctor } from '../../../rc4/host/guard.mjs'
 import { createMcpStdioClient } from './mcp-stdio.mjs'
 import { createCardElicitMatcher } from './elicit.mjs'
 import { offlineEnv } from '../../../rc4/host/plus.mjs'
@@ -44,7 +44,7 @@ function validateGuestInput(raw) {
   assert.match(raw.revision, /^[0-9a-f]{40}$/, 'REVISION')
   assert.equal(raw.signalTimeoutMs ?? OUTER_SIGNAL_MS, OUTER_SIGNAL_MS, 'OUTER_SIGNAL_MUST_BE_45000')
   const hostEntryRel = assertHostEntryRel(raw.hostEntryRel)
-  checkDoctor(raw.doctor)
+  checkInteractiveDoctor(raw.doctor)
   assert.ok(raw.doctor.machine === 'DSH-CUA-WIN11', 'DOCTOR_MACHINE')
   return { ...raw, hostEntryRel, signalTimeoutMs: OUTER_SIGNAL_MS }
 }
