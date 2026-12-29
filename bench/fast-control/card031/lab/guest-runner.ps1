@@ -53,26 +53,43 @@ function Stop-TaskLink([hashtable]$Step, [string]$Reason) {
   $Step.reason = $Reason
   throw 'Invalid task link'
 }
-# Windows PowerShell 5.1 may follow directory junctions during recursive removal.
+# pnpm 11 prefers relative directory symlinks on Windows, falling back to absolute
+# junctions on EPERM. Match the literal pair, never resolve an untrusted target.
+function Get-PnpmLink($Entry, [string]$TaskRoot, [bool]$Plus, [hashtable]$Step) {
+  $rel = $Entry.FullName.Substring($TaskRoot.Length + 1).Replace('\','/')
+  if ([string]::Equals($rel, 'home/profiles/cua-mcp/node_modules/dsh-cua-plus', [StringComparison]::Ordinal)) {
+    $expected = Join-Path $TaskRoot 'plus'
+    $relative = '..\..\..\..\plus'
+  } elseif ($rel -cmatch '^home/store/v11/projects/[a-f0-9]{32}\z') {
+    $expected = Join-Path $TaskRoot 'home\profiles\cua-mcp'
+    $relative = '..\..\..\profiles\cua-mcp'
+  } else { Stop-TaskLink $Step 'UNKNOWN_LINK' }
+
+  $type = $Entry.LinkType
+  if ([string]::IsNullOrEmpty($type)) { Stop-TaskLink $Step 'LINK_TYPE_UNAVAILABLE' }
+  if (!$Entry.PSIsContainer -or !($Entry.Attributes -band [IO.FileAttributes]::Directory)) { Stop-TaskLink $Step 'WRONG_LINK_TYPE' }
+  $symlink = $Plus -and $type -ceq 'SymbolicLink'
+  if (!$symlink -and $type -cne 'Junction') { Stop-TaskLink $Step 'WRONG_LINK_TYPE' }
+  $targets = @($Entry.Target)
+  if ($targets.Count -ne 1 -or $targets[0] -isnot [string]) { Stop-TaskLink $Step 'WRONG_TARGET_COUNT' }
+  if ($symlink) {
+    if (![string]::Equals($targets[0], $relative, [StringComparison]::Ordinal)) { Stop-TaskLink $Step 'WRONG_SYMLINK_TARGET' }
+  } elseif (![string]::Equals($targets[0], $expected, [StringComparison]::OrdinalIgnoreCase)) {
+    Stop-TaskLink $Step 'WRONG_JUNCTION_TARGET'
+  }
+  [pscustomobject]@{ Path = $Entry.FullName; Symlink = $symlink; Expected = $expected }
+}
+# Windows PowerShell 5.1 may follow directory links during recursive removal.
 # Walk ordinary directories only, and validate the entire set before detaching any link.
-function Get-TaskLinks([string]$Path, [string]$TaskRoot, [hashtable]$Step) {
+function Get-TaskLinks([string]$Path, [string]$TaskRoot, [hashtable]$Step, [bool]$Plus) {
   try { $item = Get-Item -Force -LiteralPath $Path } catch { $Step.operation = 'Get-Item'; throw }
   if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-TaskLink $Step 'UNEXPECTED_ROOT_LINK' }
   try { $children = Get-ChildItem -LiteralPath $Path -Force } catch { $Step.operation = 'Get-ChildItem'; throw }
   foreach ($entry in $children) {
     if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
-      $rel = $entry.FullName.Substring($TaskRoot.Length + 1).Replace('\','/')
-      if ($rel -eq 'home/profiles/cua-mcp/node_modules/dsh-cua-plus') {
-        $expected = Join-Path $TaskRoot 'plus'
-      } elseif ($rel -match '^home/store/v11/projects/[a-f0-9]{32}$') {
-        $expected = Join-Path $TaskRoot 'home\profiles\cua-mcp'
-      } else { Stop-TaskLink $Step 'UNKNOWN_LINK' }
-      if ($entry.LinkType -ne 'Junction') { Stop-TaskLink $Step 'WRONG_LINK_TYPE' }
-      if (@($entry.Target).Count -ne 1) { Stop-TaskLink $Step 'WRONG_TARGET_COUNT' }
-      if (@($entry.Target)[0] -ne $expected) { Stop-TaskLink $Step 'WRONG_JUNCTION_TARGET' }
-      $entry.FullName
+      Get-PnpmLink $entry $TaskRoot $Plus $Step
     } elseif ($entry.PSIsContainer) {
-      Get-TaskLinks $entry.FullName $TaskRoot $Step
+      Get-TaskLinks $entry.FullName $TaskRoot $Step $Plus
     }
   }
 }
@@ -226,9 +243,20 @@ try {
     if ($rp -eq $root -and (Split-Path -Leaf $rp) -eq ('card031-' + $task.taskId) -and (Split-Path -Parent $rp) -eq $GuestBaseDir.TrimEnd('\')) {
       try {
         $step = @{ stage = 'validate-links'; operation = 'UNKNOWN' }
-        $links = @(Get-TaskLinks $root $root $step)
-        $step = @{ stage = 'detach-junction'; operation = 'Directory.Delete' }
-        foreach ($link in $links) { [IO.Directory]::Delete($link, $false) }
+        $links = @(Get-TaskLinks $root $root $step ($task.side -ceq 'P'))
+        # Only inspect fixed in-tree destinations after rejecting all unexpected reparse points.
+        foreach ($link in $links) {
+          if ($link.Symlink -and ![IO.Directory]::Exists($link.Expected)) {
+            $step.operation = 'Directory.Exists'
+            $step.reason = 'UNVERIFIED_LINK_DESTINATION'
+            throw 'Unverified link destination'
+          }
+        }
+        foreach ($link in $links) {
+          $stage = if ($link.Symlink) { 'detach-symlink' } else { 'detach-junction' }
+          $step = @{ stage = $stage; operation = 'Directory.Delete' }
+          [IO.Directory]::Delete($link.Path, $false)
+        }
         $step = @{ stage = 'remove-tree'; operation = 'Remove-Item' }
         Remove-Item -LiteralPath $root -Recurse -Force
       } catch {

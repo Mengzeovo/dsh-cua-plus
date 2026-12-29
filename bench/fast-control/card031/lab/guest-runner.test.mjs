@@ -25,7 +25,7 @@ const FAKE_DOCTOR = [
 
 const FAKE_GUEST = [
   "import { existsSync, mkdirSync, readFileSync, symlinkSync, writeFileSync } from 'node:fs'",
-  "import { join } from 'node:path'",
+  "import { dirname, join, relative } from 'node:path'",
   "const idx = process.argv.indexOf('--input')",
   "const raw = readFileSync(process.argv[idx + 1], 'utf8')",
   "if (raw.charCodeAt(0) === 0xFEFF) throw new Error('BOM found in lab-input.json')",
@@ -36,13 +36,21 @@ const FAKE_GUEST = [
   "mkdirSync(input.root + '/home')",
   "writeFileSync(join(input.root, 'home/state.txt'), 'fresh')",
   "const mode = process.env.FAKE_GUEST_MODE || 'ok'",
-  "if (mode === 'linked' || mode === 'unexpected') {",
+  "if (['linked', 'unexpected', 'pnpm', 'missing-profile', 'unlisted'].includes(mode)) {",
   "  const profile = join(input.root, 'home/profiles/cua-mcp')",
   "  const projects = join(input.root, 'home/store/v11/projects')",
-  "  mkdirSync(join(profile, 'node_modules'), { recursive: true })",
+  "  if (mode !== 'missing-profile') mkdirSync(join(profile, 'node_modules'), { recursive: true })",
   "  mkdirSync(projects, { recursive: true })",
-  "  symlinkSync(join(input.root, 'plus'), join(profile, 'node_modules/dsh-cua-plus'), 'junction')",
-  "  symlinkSync(mode === 'linked' ? profile : join(input.root, 'plus'), join(projects, 'a'.repeat(32)), 'junction')",
+  "  function link(target, path) {",
+  "    if (mode === 'pnpm') {",
+  "      try { return symlinkSync(relative(dirname(path), target), path, 'dir') }",
+  "      catch (error) { if (error.code !== 'EPERM') throw error }",
+  "    }",
+  "    symlinkSync(target, path, 'junction')",
+  "  }",
+  "  if (mode !== 'missing-profile') link(join(input.root, 'plus'), join(profile, 'node_modules/dsh-cua-plus'))",
+  "  link(['unexpected', 'missing-profile'].includes(mode) ? join(input.root, 'plus') : profile, join(projects, 'a'.repeat(32)))",
+  "  if (mode === 'unlisted') link(profile, join(input.root, 'home/unlisted'))",
   "}",
   "const ok = mode !== 'fail'",
   "writeFileSync(join(input.root, 'events.jsonl'), JSON.stringify({ ev: 'ready' }) + String.fromCharCode(10) + JSON.stringify({ ev: 'done' }) + String.fromCharCode(10))",
@@ -86,7 +94,28 @@ function makeLocalBundle() {
 const taskRoot = (bundle, taskIndex) => join(bundle.guestBase, 'card031-' + bundle.tasks[taskIndex - 1].taskId)
 const statePath = (bundle, taskIndex) => join(taskRoot(bundle, taskIndex), 'home/state.txt')
 
-function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = false } = {}) {
+// Project only the two directory entries returned to this test process. The underlying
+// junctions and the runner's actual non-recursive detach remain real on restricted hosts.
+const projectLinkMetadata = `
+  $views = $env:CARD031_TEST_LINKS | ConvertFrom-Json
+  function Get-ChildItem {
+    param([string]$LiteralPath, [switch]$Force)
+    foreach ($item in (Microsoft.PowerShell.Management\\Get-ChildItem @PSBoundParameters)) {
+      if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) {
+        $view = if ($item.Name -eq 'dsh-cua-plus') { $views.package } else { $views.store }
+        if ($view) {
+          if ($item.LinkType -ne 'Junction' -or !$item.PSIsContainer) { throw 'Bad link fixture' }
+          $attributes = if ($view.file) { [IO.FileAttributes]::ReparsePoint } else { $item.Attributes }
+          $item = [pscustomobject]@{ FullName = $item.FullName; Attributes = $attributes; PSIsContainer = !$view.file;
+            LinkType = $view.type; Target = $view.target }
+        }
+      }
+      $item
+    }
+  }
+`
+
+function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = false, views } = {}) {
   const script = resolve('bench/fast-control/card031/lab/guest-runner.ps1')
   const nodeExe = resolveNodeExe()
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === k.toUpperCase()))
@@ -118,7 +147,8 @@ function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = fal
     `]
   }
   const deny = mode === 'Get-Item' || mode === 'Get-ChildItem'
-  if (mode === 'locked' || deny) {
+  if (mode === 'locked' || deny || views) {
+    if (views) env.CARD031_TEST_LINKS = JSON.stringify(views)
     // Shadow only the selected cmdlet in this test process, never change directory permissions.
     const inject = deny ? `
       function ${mode} {
@@ -130,7 +160,7 @@ function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = fal
         }
         Microsoft.PowerShell.Management\\${mode} @PSBoundParameters
       }
-    ` : ''
+    ` : views ? projectLinkMetadata : ''
     env.CARD031_TEST_SCRIPT = script
     env.CARD031_TEST_STATE = statePath(bundle, taskIndex)
     env.CARD031_TEST_FLAGS = JSON.stringify(stockOnce ? { ...flags, StockOnce: true } : flags)
@@ -235,24 +265,55 @@ test('guest-runner.ps1 on PowerShell 5.1: tampered source.tar rejected before gu
     assert.equal(r.cleanup.cleaned, true)
   } finally { b.cleanup() }
 })
-for (const mode of ['linked', 'unexpected']) {
-  test('PowerShell 5.1 checks both pnpm junctions before removing a guest tree: ' + mode, () => {
+
+function assertTeardown(result, bundle, index, failure) {
+  assert.equal(result.status, 0)
+  assert.equal(result.evidence.labReceipt.ok, true)
+  assert.equal(result.cleanup.guestExitCode, 0)
+  assert.deepEqual(result.cleanup.remaining, [])
+  assert.deepEqual(result.runnerErrors, failure ? ['TASK_CLEANUP_REFUSED'] : [])
+  assert.deepEqual(result.cleanup.taskCleanupFailure, failure)
+  assert.equal(result.cleanup.cleaned, !failure)
+  assert.equal(result.cleanup.baseCleaned, !failure)
+  assert.equal(existsSync(bundle.guestBase), !!failure)
+  if (failure) assert.equal(readFileSync(statePath(bundle, index), 'utf8'), 'fresh')
+}
+
+// pnpm 11.28.5 requests these relative directory links; EPERM selects junctions instead.
+const packageView = { type: 'SymbolicLink', target: ['..\\..\\..\\..\\plus'] }
+const storeView = { type: 'SymbolicLink', target: ['..\\..\\..\\profiles\\cua-mcp'] }
+const relativeViews = { package: packageView, store: storeView }
+for (const { name, mode = 'linked', views, reason, operation = 'Get-TaskLinks', index = 2 } of [
+  { name: 'junctions' },
+  { name: 'native preferred type with EPERM fallback', mode: 'pnpm' },
+  { name: 'wrong junction', mode: 'unexpected', reason: 'WRONG_JUNCTION_TARGET' },
+  { name: 'both relative directory links', views: relativeViews },
+  { name: 'junction plus relative store link', views: { store: storeView } },
+  { name: 'stock never installs Plus', views: relativeViews, reason: 'WRONG_LINK_TYPE', index: 1 },
+  { name: 'unreadable type', views: { store: { ...storeView, type: null } }, reason: 'LINK_TYPE_UNAVAILABLE' },
+  { name: 'unknown type', views: { package: { ...packageView, type: 'UnknownFixture' } }, reason: 'WRONG_LINK_TYPE' },
+  { name: 'file symlink', views: { package: { ...packageView, file: true } }, reason: 'WRONG_LINK_TYPE' },
+  { name: 'extra target', views: { store: { ...storeView, target: [...storeView.target, 'extra'] } }, reason: 'WRONG_TARGET_COUNT' },
+  { name: 'unlisted location', mode: 'unlisted', views: relativeViews, reason: 'UNKNOWN_LINK' },
+  { name: 'missing profile', mode: 'missing-profile', views: { store: storeView }, operation: 'Directory.Exists', reason: 'UNVERIFIED_LINK_DESTINATION' },
+  { name: 'missing target', views: { package: { ...packageView, target: [] } }, reason: 'WRONG_TARGET_COUNT' },
+  { name: 'absolute target', views: { package: { ...packageView, target: ['C:\\private-fixture'] } }, reason: 'WRONG_SYMLINK_TARGET' },
+  { name: 'wrong second link', views: { ...relativeViews, store: packageView }, reason: 'WRONG_SYMLINK_TARGET' },
+  { name: 'extra traversal', views: { package: { ...packageView, target: ['..\\' + packageView.target[0]] } }, reason: 'WRONG_SYMLINK_TARGET' },
+]) {
+  test('PowerShell 5.1 validates all pnpm links before guest teardown: ' + name, () => {
     const b = makeLocalBundle()
-    const root = taskRoot(b, 2)
+    const root = taskRoot(b, index)
     const paths = [join(root, 'home/profiles/cua-mcp/node_modules/dsh-cua-plus'), join(root, 'home/store/v11/projects', 'a'.repeat(32))]
+    if (mode === 'missing-profile') paths.shift()
+    if (mode === 'unlisted') paths.push(join(root, 'home/unlisted'))
     try {
-      const r = runPs1(b, 2, mode)
-      assert.equal(r.evidence.labReceipt.ok, true)
-      assert.equal(r.cleanup.cleaned, mode === 'linked')
-      assert.equal(r.cleanup.baseCleaned, mode === 'linked')
-      if (mode === 'unexpected') {
-        assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
-        assert.deepEqual(r.cleanup.taskCleanupFailure, { stage: 'validate-links', operation: 'Get-TaskLinks', reason: 'WRONG_JUNCTION_TARGET' })
+      const r = runPs1(b, index, mode, { views })
+      assertTeardown(r, b, index, reason ? { stage: 'validate-links', operation, reason } : undefined)
+      if (reason) {
+        assert.doesNotMatch(r.stdout + r.stderr, /private-fixture|UnknownFixture/)
         for (const p of paths) assert.ok(lstatSync(p).isSymbolicLink())
         assert.equal(readFileSync(join(root, 'plus/dev/cua-mcp.patch.yml'), 'utf8'), 'patch')
-      } else {
-        assert.deepEqual(r.runnerErrors, [])
-        assert.equal(r.cleanup.taskCleanupFailure, undefined)
       }
     } finally {
       for (const p of paths) if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) rmdirSync(p)
@@ -265,15 +326,7 @@ test('PowerShell 5.1 reports a sharing violation separately from link validation
   const b = makeLocalBundle()
   try {
     const r = runPs1(b, 2, 'locked')
-    assert.equal(r.status, 0)
-    assert.equal(r.evidence.labReceipt.ok, true)
-    assert.equal(r.cleanup.guestExitCode, 0)
-    assert.deepEqual(r.cleanup.remaining, [])
-    assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
-    assert.equal(r.cleanup.cleaned, false)
-    assert.equal(r.cleanup.baseCleaned, false)
-    assert.equal(readFileSync(statePath(b, 2), 'utf8'), 'fresh')
-    assert.deepEqual(r.cleanup.taskCleanupFailure, { stage: 'remove-tree', operation: 'Remove-Item', reason: 'SHARING_VIOLATION' })
+    assertTeardown(r, b, 2, { stage: 'remove-tree', operation: 'Remove-Item', reason: 'SHARING_VIOLATION' })
   } finally { b.cleanup() }
 })
 
@@ -282,15 +335,8 @@ for (const operation of ['Get-Item', 'Get-ChildItem']) {
     const b = makeLocalBundle()
     try {
       const r = runPs1(b, 2, operation)
-      assert.equal(r.status, 0)
-      assert.equal(r.evidence.labReceipt.ok, true)
-      assert.equal(r.cleanup.guestExitCode, 0)
-      assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
-      assert.equal(r.cleanup.cleaned, false)
-      assert.equal(r.cleanup.baseCleaned, false)
-      assert.equal(readFileSync(statePath(b, 2), 'utf8'), 'fresh')
+      assertTeardown(r, b, 2, { stage: 'validate-links', operation, reason: 'ACCESS_DENIED' })
       assert.doesNotMatch(r.stdout + r.stderr, /private-fixture:|Wrong junction target/)
-      assert.deepEqual(r.cleanup.taskCleanupFailure, { stage: 'validate-links', operation, reason: 'ACCESS_DENIED' })
     } finally { b.cleanup() }
   })
 }
