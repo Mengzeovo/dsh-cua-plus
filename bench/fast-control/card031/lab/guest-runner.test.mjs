@@ -88,11 +88,10 @@ function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = fal
   const nodeExe = resolveNodeExe()
   const env = Object.fromEntries(Object.entries(process.env).filter(([k]) => k === k.toUpperCase()))
   env.FAKE_GUEST_MODE = mode
-  const expectedMachine = hostname()
+  const flags = { BundleShare: bundle.share, GuestBaseDir: bundle.guestBase, TaskIndex: String(taskIndex),
+    NodeExe: nodeExe, ExpectedMachine: hostname(), GuestScriptRel: 'lab-test/fake-guest.mjs', DoctorScriptRel: 'lab-test/fake-doctor.mjs' }
   const args = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', script,
-    '-BundleShare', bundle.share, '-GuestBaseDir', bundle.guestBase, '-TaskIndex', String(taskIndex),
-    '-NodeExe', nodeExe, '-ExpectedMachine', expectedMachine,
-    '-GuestScriptRel', 'lab-test/fake-guest.mjs', '-DoctorScriptRel', 'lab-test/fake-doctor.mjs']
+    ...Object.entries(flags).flatMap(([key, value]) => ['-' + key, value])]
   if (stockOnce) args.push('-StockOnce')
   assert.ok(args.every(a => typeof a === 'string' && a.length > 0))
   let command = args
@@ -113,6 +112,27 @@ function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = fal
         & powershell.exe @runnerArgs
         exit $LASTEXITCODE
       } finally { foreach ($handle in $opened) { $handle.Dispose() } }
+    `]
+  }
+  // Capture the evidence line synchronously in the runner's pipeline, before cleanup.
+  if (mode === 'locked') {
+    env.CARD031_TEST_SCRIPT = script
+    env.CARD031_TEST_STATE = join(bundle.guestBase, 'card031-' + bundle.tasks[taskIndex - 1].taskId, 'home/state.txt')
+    env.CARD031_TEST_FLAGS = JSON.stringify(stockOnce ? { ...flags, StockOnce: true } : flags)
+    command = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-Command', `
+      $ErrorActionPreference = 'Stop'
+      $params = @{}
+      ($env:CARD031_TEST_FLAGS | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $params[$_.Name] = $_.Value }
+      $handle = $null
+      try {
+        & $env:CARD031_TEST_SCRIPT @params | ForEach-Object {
+          if (!$handle -and $_ -like 'CUA:*') {
+            $handle = [IO.File]::Open($env:CARD031_TEST_STATE, 'Open', 'Read', 'ReadWrite')
+          }
+          $_
+        }
+        exit $LASTEXITCODE
+      } finally { if ($handle) { $handle.Dispose() } }
     `]
   }
   const r = spawnSync('powershell.exe', command, { encoding: 'utf8', timeout: 60000, env })
@@ -211,12 +231,32 @@ for (const mode of ['linked', 'unexpected']) {
       assert.equal(r.cleanup.baseCleaned, mode === 'linked')
       if (mode === 'unexpected') {
         assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
+        assert.deepEqual(r.cleanup.taskCleanupFailure, { stage: 'validate-links', operation: 'Get-TaskLinks', reason: 'WRONG_JUNCTION_TARGET' })
         for (const p of paths) assert.ok(lstatSync(p).isSymbolicLink())
         assert.equal(readFileSync(join(root, 'plus/dev/cua-mcp.patch.yml'), 'utf8'), 'patch')
-      } else assert.deepEqual(r.runnerErrors, [])
+      } else {
+        assert.deepEqual(r.runnerErrors, [])
+        assert.equal(r.cleanup.taskCleanupFailure, undefined)
+      }
     } finally {
       for (const p of paths) if (lstatSync(p, { throwIfNoEntry: false })?.isSymbolicLink()) rmdirSync(p)
       b.cleanup()
     }
   })
 }
+
+test('PowerShell 5.1 reports a sharing violation separately from link validation without exposing paths', () => {
+  const b = makeLocalBundle()
+  try {
+    const r = runPs1(b, 2, 'locked')
+    assert.equal(r.status, 0)
+    assert.equal(r.evidence.labReceipt.ok, true)
+    assert.equal(r.cleanup.guestExitCode, 0)
+    assert.deepEqual(r.cleanup.remaining, [])
+    assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
+    assert.equal(r.cleanup.cleaned, false)
+    assert.equal(r.cleanup.baseCleaned, false)
+    assert.equal(readFileSync(join(b.guestBase, 'card031-c031-bt1-2/home/state.txt'), 'utf8'), 'fresh')
+    assert.deepEqual(r.cleanup.taskCleanupFailure, { stage: 'remove-tree', operation: 'Remove-Item', reason: 'SHARING_VIOLATION' })
+  } finally { b.cleanup() }
+})

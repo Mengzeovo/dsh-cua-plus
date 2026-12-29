@@ -59,11 +59,32 @@ function Get-TaskLinks([string]$Path, [string]$TaskRoot) {
       } elseif ($rel -match '^home/store/v11/projects/[a-f0-9]{32}$') {
         $expected = Join-Path $TaskRoot 'home\profiles\cua-mcp'
       } else { throw 'Unknown link' }
-      if ($entry.LinkType -ne 'Junction' -or @($entry.Target).Count -ne 1 -or @($entry.Target)[0] -ne $expected) { throw 'Wrong junction target' }
+      if ($entry.LinkType -ne 'Junction') { throw 'Wrong link type' }
+      if (@($entry.Target).Count -ne 1) { throw 'Wrong target count' }
+      if (@($entry.Target)[0] -ne $expected) { throw 'Wrong junction target' }
       $entry.FullName
     } elseif ($entry.PSIsContainer) {
       Get-TaskLinks $entry.FullName $TaskRoot
     }
+  }
+}
+# Keep the transfer receipt free of error messages, target names and paths.
+function Get-TaskCleanupReason([System.Exception]$Exception) {
+  switch -CaseSensitive ($Exception.Message) {
+    'Unexpected root link' { return 'UNEXPECTED_ROOT_LINK' }
+    'Unknown link' { return 'UNKNOWN_LINK' }
+    'Wrong link type' { return 'WRONG_LINK_TYPE' }
+    'Wrong target count' { return 'WRONG_TARGET_COUNT' }
+    'Wrong junction target' { return 'WRONG_JUNCTION_TARGET' }
+  }
+  # Match complete HRESULTs, including errors wrapped by Directory.Delete.
+  switch ($Exception.GetBaseException().HResult.ToString('X8')) {
+    '80070005' { return 'ACCESS_DENIED' }
+    '80070020' { return 'SHARING_VIOLATION' }
+    '80070021' { return 'LOCK_VIOLATION' }
+    '80070091' { return 'DIRECTORY_NOT_EMPTY' }
+    '800700CE' { return 'PATH_TOO_LONG' }
+    default { return 'OTHER' }
   }
 }
 function Emit-Base64Chunks([string]$Text) {
@@ -198,14 +219,22 @@ try {
   $parentId = (Get-CimInstance Win32_Process -Filter "ProcessId=$PID").ParentProcessId
   $running = @(Get-CimInstance Win32_Process | Where-Object { $_.ProcessId -ne $self -and $_.ProcessId -ne $parentId -and (( $_.ExecutablePath -and $_.ExecutablePath.StartsWith($root + '\', [System.StringComparison]::OrdinalIgnoreCase) ) -or ( $_.CommandLine -and $_.CommandLine.Contains($root) ) -or $_.Name -eq 'Card031.exe' ) })
   $remainingIds = @($running | ForEach-Object { [int]$_.ProcessId })
+  $taskCleanupFailure = $null
   if ($remainingIds.Count -eq 0 -and (Test-Path -LiteralPath $root)) {
     $rp = (Resolve-Path -LiteralPath $root).ProviderPath
     if ($rp -eq $root -and (Split-Path -Leaf $rp) -eq ('card031-' + $task.taskId) -and (Split-Path -Parent $rp) -eq $GuestBaseDir.TrimEnd('\')) {
       try {
+        $step = @{ stage = 'validate-links'; operation = 'Get-TaskLinks' }
         $links = @(Get-TaskLinks $root $root)
+        $step = @{ stage = 'detach-junction'; operation = 'Directory.Delete' }
         foreach ($link in $links) { [IO.Directory]::Delete($link, $false) }
+        $step = @{ stage = 'remove-tree'; operation = 'Remove-Item' }
         Remove-Item -LiteralPath $root -Recurse -Force
-      } catch { Write-Output 'RUNNER-ERROR:TASK_CLEANUP_REFUSED' }
+      } catch {
+        Write-Output 'RUNNER-ERROR:TASK_CLEANUP_REFUSED'
+        $taskCleanupFailure = $step
+        $taskCleanupFailure['reason'] = Get-TaskCleanupReason $_.Exception
+      }
     }
   }
   $cleaned = -not (Test-Path -LiteralPath $root)
@@ -218,6 +247,7 @@ try {
   $dailyUntouched = (($before | ConvertTo-Json -Compress) -eq ($after | ConvertTo-Json -Compress))
   if ($ExpectedMachine -eq 'DSH-CUA-WIN11' -and $before.Values -contains $null) { $dailyUntouched = $false }
   $end = @{ taskId = $task.taskId; batchId = $plan.batchId; remaining = @($remainingIds); cleaned = $cleaned; baseCleaned = $baseCleaned; dailyUntouched = $dailyUntouched; guestExitCode = $guestExit; guestDurationMs = [int64]$sw.ElapsedMilliseconds }
+  if ($taskCleanupFailure) { $end['taskCleanupFailure'] = $taskCleanupFailure }
   Write-Output ('END:' + ($end | ConvertTo-Json -Compress))
 }
 exit 0
