@@ -47,36 +47,37 @@ function Invoke-Native([string]$Exe, [string[]]$Arguments, [string]$WorkDir, [st
   if ($ErrFile) { Write-Utf8NoBom $ErrFile $et.Result }
   return [int]$code
 }
+# Only an explicit policy refusal can set a link reason. Never infer it from exception text.
+function Stop-TaskLink([hashtable]$Step, [string]$Reason) {
+  $Step.operation = 'Get-TaskLinks'
+  $Step.reason = $Reason
+  throw 'Invalid task link'
+}
 # Windows PowerShell 5.1 may follow directory junctions during recursive removal.
 # Walk ordinary directories only, and validate the entire set before detaching any link.
-function Get-TaskLinks([string]$Path, [string]$TaskRoot) {
-  if ((Get-Item -Force -LiteralPath $Path).Attributes -band [IO.FileAttributes]::ReparsePoint) { throw 'Unexpected root link' }
-  foreach ($entry in (Get-ChildItem -LiteralPath $Path -Force)) {
+function Get-TaskLinks([string]$Path, [string]$TaskRoot, [hashtable]$Step) {
+  try { $item = Get-Item -Force -LiteralPath $Path } catch { $Step.operation = 'Get-Item'; throw }
+  if ($item.Attributes -band [IO.FileAttributes]::ReparsePoint) { Stop-TaskLink $Step 'UNEXPECTED_ROOT_LINK' }
+  try { $children = Get-ChildItem -LiteralPath $Path -Force } catch { $Step.operation = 'Get-ChildItem'; throw }
+  foreach ($entry in $children) {
     if ($entry.Attributes -band [IO.FileAttributes]::ReparsePoint) {
       $rel = $entry.FullName.Substring($TaskRoot.Length + 1).Replace('\','/')
       if ($rel -eq 'home/profiles/cua-mcp/node_modules/dsh-cua-plus') {
         $expected = Join-Path $TaskRoot 'plus'
       } elseif ($rel -match '^home/store/v11/projects/[a-f0-9]{32}$') {
         $expected = Join-Path $TaskRoot 'home\profiles\cua-mcp'
-      } else { throw 'Unknown link' }
-      if ($entry.LinkType -ne 'Junction') { throw 'Wrong link type' }
-      if (@($entry.Target).Count -ne 1) { throw 'Wrong target count' }
-      if (@($entry.Target)[0] -ne $expected) { throw 'Wrong junction target' }
+      } else { Stop-TaskLink $Step 'UNKNOWN_LINK' }
+      if ($entry.LinkType -ne 'Junction') { Stop-TaskLink $Step 'WRONG_LINK_TYPE' }
+      if (@($entry.Target).Count -ne 1) { Stop-TaskLink $Step 'WRONG_TARGET_COUNT' }
+      if (@($entry.Target)[0] -ne $expected) { Stop-TaskLink $Step 'WRONG_JUNCTION_TARGET' }
       $entry.FullName
     } elseif ($entry.PSIsContainer) {
-      Get-TaskLinks $entry.FullName $TaskRoot
+      Get-TaskLinks $entry.FullName $TaskRoot $Step
     }
   }
 }
 # Keep the transfer receipt free of error messages, target names and paths.
 function Get-TaskCleanupReason([System.Exception]$Exception) {
-  switch -CaseSensitive ($Exception.Message) {
-    'Unexpected root link' { return 'UNEXPECTED_ROOT_LINK' }
-    'Unknown link' { return 'UNKNOWN_LINK' }
-    'Wrong link type' { return 'WRONG_LINK_TYPE' }
-    'Wrong target count' { return 'WRONG_TARGET_COUNT' }
-    'Wrong junction target' { return 'WRONG_JUNCTION_TARGET' }
-  }
   # Match complete HRESULTs, including errors wrapped by Directory.Delete.
   switch ($Exception.GetBaseException().HResult.ToString('X8')) {
     '80070005' { return 'ACCESS_DENIED' }
@@ -224,16 +225,16 @@ try {
     $rp = (Resolve-Path -LiteralPath $root).ProviderPath
     if ($rp -eq $root -and (Split-Path -Leaf $rp) -eq ('card031-' + $task.taskId) -and (Split-Path -Parent $rp) -eq $GuestBaseDir.TrimEnd('\')) {
       try {
-        $step = @{ stage = 'validate-links'; operation = 'Get-TaskLinks' }
-        $links = @(Get-TaskLinks $root $root)
+        $step = @{ stage = 'validate-links'; operation = 'UNKNOWN' }
+        $links = @(Get-TaskLinks $root $root $step)
         $step = @{ stage = 'detach-junction'; operation = 'Directory.Delete' }
         foreach ($link in $links) { [IO.Directory]::Delete($link, $false) }
         $step = @{ stage = 'remove-tree'; operation = 'Remove-Item' }
         Remove-Item -LiteralPath $root -Recurse -Force
       } catch {
         Write-Output 'RUNNER-ERROR:TASK_CLEANUP_REFUSED'
+        if (!$step.ContainsKey('reason')) { $step.reason = Get-TaskCleanupReason $_.Exception }
         $taskCleanupFailure = $step
-        $taskCleanupFailure['reason'] = Get-TaskCleanupReason $_.Exception
       }
     }
   }

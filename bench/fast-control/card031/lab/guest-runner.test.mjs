@@ -83,6 +83,9 @@ function makeLocalBundle() {
   return { base, share, guestBase, tasks, cleanup: () => rmSync(base, { recursive: true, force: true }) }
 }
 
+const taskRoot = (bundle, taskIndex) => join(bundle.guestBase, 'card031-' + bundle.tasks[taskIndex - 1].taskId)
+const statePath = (bundle, taskIndex) => join(taskRoot(bundle, taskIndex), 'home/state.txt')
+
 function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = false } = {}) {
   const script = resolve('bench/fast-control/card031/lab/guest-runner.ps1')
   const nodeExe = resolveNodeExe()
@@ -114,19 +117,32 @@ function runPs1(bundle, taskIndex, mode, { stockOnce = false, checkSharing = fal
       } finally { foreach ($handle in $opened) { $handle.Dispose() } }
     `]
   }
-  // Capture the evidence line synchronously in the runner's pipeline, before cleanup.
-  if (mode === 'locked') {
+  const deny = mode === 'Get-Item' || mode === 'Get-ChildItem'
+  if (mode === 'locked' || deny) {
+    // Shadow only the selected cmdlet in this test process, never change directory permissions.
+    const inject = deny ? `
+      function ${mode} {
+        param([string]$LiteralPath, [switch]$Force)
+        if ($LiteralPath -eq (Split-Path -Parent $env:CARD031_TEST_STATE)) {
+          # One message collides with the old policy text. Neither may determine the reason.
+          if ($env:FAKE_GUEST_MODE -eq 'Get-Item') { throw [UnauthorizedAccessException]::new('Wrong junction target') }
+          throw [UnauthorizedAccessException]::new('private-fixture:' + $LiteralPath)
+        }
+        Microsoft.PowerShell.Management\\${mode} @PSBoundParameters
+      }
+    ` : ''
     env.CARD031_TEST_SCRIPT = script
-    env.CARD031_TEST_STATE = join(bundle.guestBase, 'card031-' + bundle.tasks[taskIndex - 1].taskId, 'home/state.txt')
+    env.CARD031_TEST_STATE = statePath(bundle, taskIndex)
     env.CARD031_TEST_FLAGS = JSON.stringify(stockOnce ? { ...flags, StockOnce: true } : flags)
     command = ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-NonInteractive', '-Command', `
       $ErrorActionPreference = 'Stop'
       $params = @{}
       ($env:CARD031_TEST_FLAGS | ConvertFrom-Json).PSObject.Properties | ForEach-Object { $params[$_.Name] = $_.Value }
+      ${inject}
       $handle = $null
       try {
         & $env:CARD031_TEST_SCRIPT @params | ForEach-Object {
-          if (!$handle -and $_ -like 'CUA:*') {
+          if ($env:FAKE_GUEST_MODE -eq 'locked' -and !$handle -and $_ -like 'CUA:*') {
             $handle = [IO.File]::Open($env:CARD031_TEST_STATE, 'Open', 'Read', 'ReadWrite')
           }
           $_
@@ -222,7 +238,7 @@ test('guest-runner.ps1 on PowerShell 5.1: tampered source.tar rejected before gu
 for (const mode of ['linked', 'unexpected']) {
   test('PowerShell 5.1 checks both pnpm junctions before removing a guest tree: ' + mode, () => {
     const b = makeLocalBundle()
-    const root = join(b.guestBase, 'card031-c031-bt1-2')
+    const root = taskRoot(b, 2)
     const paths = [join(root, 'home/profiles/cua-mcp/node_modules/dsh-cua-plus'), join(root, 'home/store/v11/projects', 'a'.repeat(32))]
     try {
       const r = runPs1(b, 2, mode)
@@ -256,7 +272,25 @@ test('PowerShell 5.1 reports a sharing violation separately from link validation
     assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
     assert.equal(r.cleanup.cleaned, false)
     assert.equal(r.cleanup.baseCleaned, false)
-    assert.equal(readFileSync(join(b.guestBase, 'card031-c031-bt1-2/home/state.txt'), 'utf8'), 'fresh')
+    assert.equal(readFileSync(statePath(b, 2), 'utf8'), 'fresh')
     assert.deepEqual(r.cleanup.taskCleanupFailure, { stage: 'remove-tree', operation: 'Remove-Item', reason: 'SHARING_VIOLATION' })
   } finally { b.cleanup() }
 })
+
+for (const operation of ['Get-Item', 'Get-ChildItem']) {
+  test('PowerShell 5.1 identifies a denied nested validation call without leaking its message: ' + operation, () => {
+    const b = makeLocalBundle()
+    try {
+      const r = runPs1(b, 2, operation)
+      assert.equal(r.status, 0)
+      assert.equal(r.evidence.labReceipt.ok, true)
+      assert.equal(r.cleanup.guestExitCode, 0)
+      assert.deepEqual(r.runnerErrors, ['TASK_CLEANUP_REFUSED'])
+      assert.equal(r.cleanup.cleaned, false)
+      assert.equal(r.cleanup.baseCleaned, false)
+      assert.equal(readFileSync(statePath(b, 2), 'utf8'), 'fresh')
+      assert.doesNotMatch(r.stdout + r.stderr, /private-fixture:|Wrong junction target/)
+      assert.deepEqual(r.cleanup.taskCleanupFailure, { stage: 'validate-links', operation, reason: 'ACCESS_DENIED' })
+    } finally { b.cleanup() }
+  })
+}
